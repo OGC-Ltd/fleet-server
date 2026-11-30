@@ -4,6 +4,7 @@ import { requirePermission, requireVehicleInScope } from '../../middleware/autho
 import { validateQuery } from '../../middleware/validate.js'
 import { telemetryListQuerySchema, trackQuerySchema, playbackQuerySchema, daySeriesQuerySchema } from './telemetry.schema.js'
 import * as ctrl from './telemetry.controller.js'
+import { activeVehiclesQuerySchema, getActiveVehiclesHandler } from './active-vehicles.js'
 import { getTripReportHandler, getTripReportPdfHandler, getDayTripsHandler, getDayReportPdfHandler } from '../trips/trip-report.controller.js'
 
 const router = Router({ mergeParams: true })
@@ -15,6 +16,8 @@ router.get('/vehicles/snapshot', requirePermission('telemetry:read'), ctrl.getFl
 router.get('/alerts/active', requirePermission('notification:read'),  ctrl.getActiveAlertsHandler)
 router.get('/alerts/history', requirePermission('notification:read'), ctrl.getAlertHistoryHandler)
 router.get('/maintenance/history', requirePermission('vehicle:read'), ctrl.getMaintenanceHistoryHandler)
+// Which units sent any reading in a window: the Monthly report leaves the silent ones out.
+router.get('/telemetry/active-vehicles', requirePermission('telemetry:read'), validateQuery(activeVehiclesQuerySchema), getActiveVehiclesHandler)
 
 router.get('/vehicles/:vehicleId/telemetry', requirePermission('telemetry:read'), requireVehicleInScope, validateQuery(telemetryListQuerySchema), ctrl.getTelemetryHistory)
 // The vehicle panel's fuel & overspeed chart: one fleet day, chart columns only.
