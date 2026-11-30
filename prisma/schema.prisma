@@ -338,6 +338,7 @@ model Organisation {
   driverConductCases   DriverConductCase[]
   operatorIncidents    OperatorIncident[]
   reportDrafts         ReportDraft[]
+  reportFiles          ReportFile[]
   dashcamAlarmFeedback DashcamAlarmFeedback[]
   dashcamAlarms        DashcamAlarm[]
   dashcamCaptureDays   DashcamCaptureDay[]
@@ -4221,4 +4222,31 @@ model ReportDraft {
 
   @@index([organisationId, kind, period])
   @@map("report_drafts")
+}
+
+/// A finished report filed by someone, its PDF kept in S3 (lib/uploads, UPLOADS_S3_BUCKET) under
+/// {UPLOADS_S3_PREFIX}/reports/ (operator, 1 Dec 2026). A filed report is a record: never saved over.
+model ReportFile {
+  id             String   @id @default(cuid())
+  organisationId String   @map("organisation_id")
+  /// Which report: "monthly2".
+  kind           String
+  /// The period it covers, as the report names it ("2026-11").
+  period         String
+  title          String   @default("")
+  /// The name it downloads under
+  fileName       String   @map("file_name")
+  fileKey        String   @map("file_key")
+  fileSize       Int      @map("file_size")
+  fileSha256     String   @map("file_sha256")
+  /// The draft it was made from, if any (no link: a draft may be deleted, the filed report stays)
+  draftId        String?  @map("draft_id")
+  savedById      String?  @map("saved_by_id")
+  savedBy        String   @default("") @map("saved_by")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+
+  @@index([organisationId, kind, period])
+  @@map("report_files")
 }
