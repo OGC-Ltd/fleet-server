@@ -58,7 +58,7 @@ const CACHE_MS = 10 * 60_000
 /** A haulage unit with no stated type carries a tank at least this big. */
 const HAULAGE_TANK_L = 300
 export { ROAD_PLATE, vehicleHeading, isPrimeMover, PRIME_MOVERS } from './vehicle-kind.js'
-import { ROAD_PLATE, vehicleHeading, isPrimeMover, PRIME_MOVERS } from './vehicle-kind.js'
+import { ROAD_PLATE, vehicleHeading, PRIME_MOVERS, primeMoverTest } from './vehicle-kind.js'
 /** Whose fences read together: West Kenya's trucks deliver to each other's mills. */
 const FENCE_FAMILIES: readonly (readonly string[])[] = [['WESTSUGAR', 'KABRAS', 'NZOIA']]
 /** A mill's fence is named for a factory; this one is drawn over KABRAS FACTORY -WKS and wider, where the road passes. */
@@ -454,9 +454,11 @@ async function buildReport(orgId: string, day: string, allowed: Set<string> | nu
     }
   }
   const hasTicket = new Set(ticketed.map(t => t.vehicleId))
+  // Prime movers: the organisation's own list where it gave one (Sukari), else by name
+  const isPrime = primeMoverTest(org?.code)
   const units: Unit[] = vehicles
     .map(v => ({
-      id: v.id, name: v.name, plate: v.registrationPlate, type: v.vehicleType, base: baseOf(v.name, site), prime: isPrimeMover(v.name),
+      id: v.id, name: v.name, plate: v.registrationPlate, type: v.vehicleType, base: baseOf(v.name, site), prime: isPrime({ plate: v.registrationPlate, name: v.name }),
       tankL: v.tankCapacityLitres == null ? null : Number(v.tankCapacityLitres),
     }))
     .filter(u => onRoster(u, wasDispatched.has(u.id) || trips.has(u.id), hasTicket.has(u.id)))
