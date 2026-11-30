@@ -25,6 +25,12 @@ export default defineConfig({
     },
     // Separate pools prevent module-mock bleed between test files
     pool: 'forks',
+    // The defaults (5 s a test, 10 s a hook) are too tight for the full suite
+    // on a loaded machine: a test's first fresh import of a module graph
+    // (vi.resetModules + import) alone ran past 5 s with two suites side by
+    // side, failing tests that pass alone. A real hang still fails, later.
+    testTimeout: 20_000,
+    hookTimeout: 30_000,
   },
   resolve: {
     alias: { '@': resolve(import.meta.dirname, './src') },

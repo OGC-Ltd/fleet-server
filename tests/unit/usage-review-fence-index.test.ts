@@ -97,6 +97,9 @@ describe('the fence index', () => {
     }
     const t0 = performance.now()
     siteVisits(points, [], fences)
-    expect(performance.now() - t0).toBeLessThan(5_000)
-  })
+    // About 2 s alone and up to ~6 s with the whole suite beside it; checking
+    // every fence for every fix (720 million tests) takes minutes. 20 s keeps
+    // that apart from a busy machine.
+    expect(performance.now() - t0).toBeLessThan(20_000)
+  }, 60_000)
 })

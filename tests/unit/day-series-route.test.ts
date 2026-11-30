@@ -60,6 +60,14 @@ describe('the day route and the shared day cache', () => {
 
   it('survives a restart: the disk copy serves when memory is empty', async () => {
     await call({ day: '2026-09-04' })
+    // keepDay writes behind the response. Wait for the file itself (renamed
+    // into place, not the temporary): on a busy machine the write outlasts
+    // call()'s 50 ms and the "restart" below found nothing on disk.
+    const unit = path.join(dir, 'veh1')
+    await vi.waitFor(() => {
+      const kept = fs.existsSync(unit) && fs.readdirSync(unit).some((f) => f.startsWith('2026-09-04') && f.endsWith('.json.gz'))
+      if (!kept) throw new Error('day not on disk yet')
+    }, { timeout: 10_000, interval: 20 })
     cache._clearDayMemory()
     await call({ day: '2026-09-04' })
     expect(daySeries).toHaveBeenCalledTimes(1)
