@@ -52,14 +52,19 @@ const plateKey = (s: string | null | undefined) => String(s ?? '').toUpperCase()
 const PLATE_IN_NAME = /\bK[A-Z]{2}\s*\d{3}\s*[A-Z]\b/i
 
 /**
- * The organisation's prime mover test: on its list by plate (the registration, else the plate in
- * the name) where it has one; by name everywhere else. Pure.
+ * The organisation's prime mover test: on its list by plate where it has one; by name everywhere
+ * else. A unit with a registration is judged by it alone: Sukari's trailers carry their prime
+ * mover's plate in their names ("SUKARI-TRAILER 60m-ZH1581-KDL 244X", operator 30 Nov 2026), and
+ * are not prime movers. The plate in the name only stands in for a missing registration. Pure.
  */
 export function primeMoverTest(orgCode: string | null | undefined): (v: { plate: string | null; name: string }) => boolean {
   const list = PRIME_MOVER_LISTS[String(orgCode ?? '').toUpperCase()]
   if (!list) return (v) => isPrimeMover(v.name)
   const keys = new Set(list.map(plateKey))
-  return (v) => keys.has(plateKey(v.plate)) || keys.has(plateKey(v.name.match(PLATE_IN_NAME)?.[0]))
+  return (v) => {
+    const own = plateKey(v.plate)
+    return own ? keys.has(own) : keys.has(plateKey(v.name.match(PLATE_IN_NAME)?.[0]))
+  }
 }
 
 /** Named a light vehicle, whatever its plate or type says. */

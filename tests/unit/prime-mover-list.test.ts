@@ -23,6 +23,11 @@ describe('prime movers', () => {
     expect(sukari({ plate: null, name: 'Bell 38 tractor' })).toBe(false)
   })
 
+  it("a trailer named with its prime mover's plate is not a prime mover", () => {
+    expect(sukari({ plate: 'ZH 1581', name: 'SUKARI-TRAILER 60m-ZH1581-KDL 244X' })).toBe(false)
+    expect(sukari({ plate: 'ZH 1590', name: 'SUKARI-TRAILER 60m-ZH1590-KDL 201X' })).toBe(false)
+  })
+
   it('every other organisation keeps the name rule', () => {
     const other = primeMoverTest('WESTSUGAR')
     expect(other({ plate: 'KCX 796S', name: 'Faw Prime Mover CA4181 KCX 796S' })).toBe(true)
