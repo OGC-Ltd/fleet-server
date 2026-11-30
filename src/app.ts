@@ -116,6 +116,8 @@ export function createApp() {
   app.use(/^\/api\/v1\/organisations\/[^/]+\/fleet-list$/, express.json({ limit: '8mb' }))
   // A saved report draft (Monthly report 2): a month's figures, up to 3 MB of JSON (report-drafts.schema).
   app.use(/^\/api\/v1\/organisations\/[^/]+\/report-drafts(?:\/[^/]+)?$/, express.json({ limit: '4mb' }))
+  // A filed report (Monthly report: Save to reports): the PDF itself, raw, up to 20 MB (report-files.schema).
+  app.use(/^\/api\/v1\/organisations\/[^/]+\/report-files$/, express.raw({ type: 'application/pdf', limit: '21mb' }))
   app.use(express.json({
     limit: '1mb',
     verify: (req, _res, buf) => { (req as { rawBody?: Buffer }).rawBody = buf },

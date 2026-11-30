@@ -24,6 +24,8 @@ import * as conduct from './driver-conduct.controller.js'
 import * as ranged from './range-reports.controller.js'
 import * as drafts from './report-drafts.controller.js'
 import { listDraftsQuerySchema, createDraftSchema, updateDraftSchema } from './report-drafts.schema.js'
+import * as filed from './report-files.controller.js'
+import { listReportFilesQuerySchema, createReportFileQuerySchema } from './report-files.schema.js'
 import { reportGate, getReportJob, getReportJobFile } from '../../lib/offload/report-jobs.js'
 import {
   foundCasesSchema, importCasesSchema, caseActionSchema, listCasesQuerySchema,
@@ -96,6 +98,11 @@ router.post('/report-drafts', draftUse, validateBody(createDraftSchema), drafts.
 router.get('/report-drafts/:draftId', draftUse, drafts.getDraft)
 router.put('/report-drafts/:draftId', draftUse, validateBody(updateDraftSchema), drafts.updateDraft)
 router.delete('/report-drafts/:draftId', draftUse, drafts.deleteDraft)
+// Filed reports (Monthly report: Save to reports): the finished PDF kept in S3 under {prefix}/reports/.
+// The same people as the drafts; no delete, a filed report is a record.
+router.get('/report-files', draftUse, validateQuery(listReportFilesQuerySchema), filed.listReportFiles)
+router.post('/report-files', draftUse, validateQuery(createReportFileQuerySchema), filed.createReportFile)
+router.get('/report-files/:fileId/download', draftUse, filed.downloadReportFile)
 router.get('/driver-conduct/cases', conductRead, validateQuery(listCasesQuerySchema), conduct.listCases)
 router.get('/driver-conduct/cases/pending-count', conductRead, conduct.pendingCount)
 router.post('/driver-conduct/cases/found', conductRead, validateBody(foundCasesSchema), conduct.mergeFound)
