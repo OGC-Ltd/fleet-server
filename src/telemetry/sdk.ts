@@ -133,7 +133,12 @@ export function startTelemetry(): NodeSDK {
       new IORedisInstrumentation({ requireParentSpan: true, dbStatementSerializer: (cmd) => cmd }),
       new UndiciInstrumentation(),
       new PinoInstrumentation(),
-      new RuntimeNodeInstrumentation({ monitoringPrecision: 5000 }),
+      // monitoringPrecision is perf_hooks.monitorEventLoopDelay's resolution:
+      // the sampling timer's period, which every recorded delay includes.
+      // At 5000 every reading was ~5 s, idle or not, and FleetEventLoopDelay
+      // (> 0.5 s) fired for good from 2026-11-24. 10 ms is the library
+      // default: an idle loop reads ~10-16 ms, so the alert means real lag.
+      new RuntimeNodeInstrumentation({ monitoringPrecision: 10 }),
     ],
   })
   sdk.start()
