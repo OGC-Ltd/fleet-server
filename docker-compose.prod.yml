@@ -100,10 +100,14 @@ services:
     # dashcam_alarms and the Redis day cache the Alarms page reads
     # (src/vss-worker.ts). ONE only: VSS paces searches per account, in-process.
     # Holds a day's alarms at a time and the alarm-type lookups (~50k ids).
-    command: ["node", "--max-old-space-size=256", "dist/src/vss-worker.js"]
+    # 512 MB heap in 768m since 30 Nov 2026: at 256/384m it aborted with
+    # "JavaScript heap out of memory" (exit 134) six times in 28-30 Nov, every
+    # 5-10 h. The same 256 MB of room over the heap as the report worker keeps.
+    # Change both numbers together.
+    command: ["node", "--max-old-space-size=512", "dist/src/vss-worker.js"]
     # No HTTP port; the image's /health check would mark it unhealthy forever.
     healthcheck: { disable: true }
-    mem_limit: 384m
+    mem_limit: 768m
     cpus: 0.5
     pids_limit: 128
 
