@@ -27,8 +27,16 @@ const row = (over: any = {}) => ({
 })
 
 describe('a report run\'s cases', () => {
+  // A case as stored, matching found(unit) exactly unless overridden.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const held = (unit: string, over: any = {}) => ({
+    caseKey: `${unit}|2026-11-01`, day: '2026-11-01', unitKey: unit, plate: unit, groupName: 'Tankers', driver: 'John Sialo',
+    accel: 1, brake: 0, seatbelt: 0, phone: 2, covered: 0, corner: 0, openedAt: new Date(T), ...over,
+  })
+  const storedOf = (...rows: ReturnType<typeof held>[]) => new Map(rows.map(({ caseKey, ...s }) => [caseKey, s]))
+
   it('opens the new ones and updates the counts of the known, keeping the earlier opening', () => {
-    const stored = new Map([['A|2026-11-01', { openedAt: new Date(T - 3_600_000) }]])
+    const stored = storedOf(held('A', { openedAt: new Date(T - 3_600_000) }))
     const { create, update } = planFound(stored, [found('A', '2026-11-01', { phone: 5, openedAt: T }), found('B')])
     expect(create.map((c) => c.id)).toEqual(['B|2026-11-01'])
     expect(update).toHaveLength(1)
@@ -37,16 +45,50 @@ describe('a report run\'s cases', () => {
     expect(Object.keys(update[0]!.data)).not.toEqual(expect.arrayContaining(['status', 'action', 'note', 'actedBy', 'actedAt']))
   })
 
-  it('writes them in one transaction and answers with every case', async () => {
+  it('leaves a known case alone when the run would write it back as it is', () => {
+    const stored = storedOf(held('A'), held('B', { openedAt: new Date(T - 60_000) }), held('C'), held('D'), held('E'))
+    const { create, update } = planFound(stored, [
+      found('A'),                                   // identical
+      found('B'),                                   // opened later than stored: the earlier opening stands, so identical
+      found('C', '2026-11-01', { driver: 'Ann W' }), // driver changed
+      found('D', '2026-11-01', { group: null }),     // group dropped
+      found('E', '2026-11-01', { openedAt: T - 1 }), // opened earlier
+    ])
+    expect(create).toEqual([])
+    expect(update.map((u) => u.caseKey)).toEqual(['C|2026-11-01', 'D|2026-11-01', 'E|2026-11-01'])
+  })
+
+  it('writes the changed ones in a single statement, beside the new ones, and answers with every case', async () => {
     prismaMock.driverConductCase.findMany
-      .mockResolvedValueOnce([{ caseKey: 'KCK345G|2026-11-01', openedAt: new Date(T) }] as never)
+      .mockResolvedValueOnce([held('KCK345G', { phone: 1 }), held('KDA001A')] as never)
       .mockResolvedValueOnce([row({ status: 'done', action: 'Driver called' })] as never)
-    const all = await mergeFound('org1', [found('KCK345G'), found('KBT114R')])
+    const all = await mergeFound('org1', [found('KCK345G'), found('KDA001A'), found('KBT114R')])
     expect(prismaMock.driverConductCase.createMany).toHaveBeenCalledWith(expect.objectContaining({
       data: [expect.objectContaining({ organisationId: 'org1', caseKey: 'KBT114R|2026-11-01', phone: 2 })], skipDuplicates: true,
     }))
-    expect(prismaMock.driverConductCase.update).toHaveBeenCalledTimes(1)
+    // No per-case UPDATE any more: one bulk statement for the one changed case
+    expect(prismaMock.driverConductCase.update).not.toHaveBeenCalled()
+    expect(prismaMock.$executeRaw).toHaveBeenCalledOnce()
+    const [sql, ...values] = (prismaMock.$executeRaw as unknown as { mock: { calls: [string[], ...unknown[]][] } }).mock.calls[0]!
+    expect(sql.join('?')).toMatch(/UPDATE driver_conduct_cases[\s\S]*FROM unnest\(/)
+    expect(values).toContainEqual(['KCK345G|2026-11-01'])
+    expect(values).toContainEqual([2]) // the new phone count
+    expect(values).toContainEqual([new Date(T).toISOString()])
+    expect(values).toContain('org1')
+    expect(prismaMock.$transaction).toHaveBeenCalledOnce()
+    expect((prismaMock.$transaction.mock.calls[0]![0] as unknown as unknown[]).length).toBe(2)
     expect(all[0]).toMatchObject({ id: 'KCK345G|2026-11-01', status: 'done', action: 'Driver called', openedAt: T })
+  })
+
+  it('writes nothing when the run changes nothing', async () => {
+    prismaMock.driverConductCase.findMany
+      .mockResolvedValueOnce([held('KCK345G')] as never)
+      .mockResolvedValueOnce([row()] as never)
+    const all = await mergeFound('org1', [found('KCK345G')])
+    expect(prismaMock.$transaction).not.toHaveBeenCalled()
+    expect(prismaMock.$executeRaw).not.toHaveBeenCalled()
+    expect(prismaMock.driverConductCase.createMany).not.toHaveBeenCalled()
+    expect(all).toHaveLength(1)
   })
 
   it('counts what is pending, for the sidebar', async () => {
