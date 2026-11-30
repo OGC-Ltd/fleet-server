@@ -31,10 +31,13 @@ describe('CpuPool', () => {
   it('runs a task on a thread while the event loop stays free', async () => {
     // Warm the thread up first: its start-up (tsx compiling the worker) is not the point here
     await shared.run('test.spin', { ms: 1 })
-    const { value, lagMs } = await worstLag(shared.run('test.spin', { ms: 400 }))
+    const { value, lagMs } = await worstLag(shared.run('test.spin', { ms: 1_500 }))
     expect([...value]).toEqual([1, 2, 3])
-    // 400 ms of synchronous work on the thread; the loop never waits anywhere near that
-    expect(lagMs).toBeLessThan(100)
+    // 1.5 s of synchronous work on the thread. Run on the loop, it would hold
+    // it the whole 1.5 s; off it, the worst pause is scheduling noise. Half
+    // the work tells the two apart even with every other test file running
+    // beside this one (a 100 ms bound against 400 ms of work did not).
+    expect(lagMs).toBeLessThan(750)
   }, 60_000)
 
   it('runs at most `size` at once and refuses beyond the queue', async () => {
