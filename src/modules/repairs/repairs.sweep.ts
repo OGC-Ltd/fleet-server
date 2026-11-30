@@ -30,7 +30,7 @@ import {
   escalationDue, escalationsOf, lastEscalation, DAY_MS,
   type EscalationEvent,
 } from './repairs.escalation.js'
-import { escalationRecipients, reportEscalation, reportOpenDigest } from './repairs.notify.js'
+import { controltechMemberIds, escalationRecipients, reportEscalation, reportOpenDigest } from './repairs.notify.js'
 import { humanKind, repairRecipients } from './repairs.service.js'
 import { workflowSweep } from './repairs.workflow.js'
 
@@ -89,8 +89,18 @@ export async function runRepairSweep(now = new Date()): Promise<SweepResult> {
   })
 
   const pol = policy(now)
+  // Escalations go to the ControlTech group's members in the job's organisation
+  // (operator, 2026-11-30), plus REPAIR_ESCALATION_EMAILS when it is set. The
+  // repair list is the fallback only where an organisation has neither, so an
+  // escalation is never silently sent nowhere.
+  const own = escalationRecipients([])
   const fallback = repairRecipients()
-  const to = escalationRecipients(fallback)
+  const members = new Map<string, Promise<string[]>>()
+  const membersOf = (orgId: string) => {
+    let m = members.get(orgId)
+    if (!m) { m = controltechMemberIds(orgId); members.set(orgId, m) }
+    return m
+  }
 
   let escalated = 0
   /** Per org, for the digest below: counted from the same rows the escalation
@@ -119,6 +129,7 @@ export async function runRepairSweep(now = new Date()): Promise<SweepResult> {
     // two halves of one pass disagreeing.
     if (!lastEscalation(item.stageHistory)) tally.escalated += 1
 
+    const ids = await membersOf(item.organisationId)
     await reportEscalation(
       {
         itemId: item.id,
@@ -127,7 +138,8 @@ export async function runRepairSweep(now = new Date()): Promise<SweepResult> {
         label:  humanKind(item.faultKind),
       },
       event,
-      to,
+      own.length || ids.length ? own : fallback,
+      ids,
     )
   }
 

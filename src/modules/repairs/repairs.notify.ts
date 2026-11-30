@@ -32,6 +32,7 @@
 
 import { env } from '../../config/env.js'
 import { logger } from '../../lib/logger.js'
+import { prisma } from '../../lib/prisma.js'
 import { publishNotificationDurable } from '../../lib/notifications/notification.store.js'
 import { enqueueNotification } from '../../lib/queues/outbound.js'
 import { pushService } from '../notifications/notifications.service.js'
@@ -47,6 +48,38 @@ export function escalationRecipients(fallback: string[]): string[] {
   const own = env.REPAIR_ESCALATION_EMAILS
     .split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
   return own.length ? [...new Set(own)] : fallback
+}
+
+/** "ControlTech", "Control Tech", "control-tech": a group's slug without its dashes. */
+export const CONTROLTECH_GROUP = 'controltech'
+
+/**
+ * Every member of the ControlTech user group available in `orgId`: who hears
+ * about an escalation (operator, 2026-11-30). Until then it went to the
+ * REPAIR_NOTIFY_EMAILS address alone, which had no account, so 531 escalations
+ * in two days were pushed to nobody. By user id, so a member with no email
+ * still gets it; the group is matched by name because it is made in IAM, not
+ * seeded. Never throws: an escalation still reaches the feed without it.
+ */
+export async function controltechMemberIds(orgId: string): Promise<string[]> {
+  try {
+    const groups = await prisma.userGroup.findMany({
+      where:  { OR: [{ organisationId: orgId }, { organisations: { some: { organisationId: orgId } } }] },
+      select: {
+        slug:  true,
+        users: {
+          where:  { user: { deletedAt: null, status: { notIn: ['SUSPENDED', 'TERMINATED'] } } },
+          select: { userId: true },
+        },
+      },
+    })
+    return [...new Set(groups
+      .filter((g) => g.slug.replace(/-/g, '') === CONTROLTECH_GROUP)
+      .flatMap((g) => g.users.map((u) => u.userId)))]
+  } catch (err) {
+    logger.error({ err, orgId }, 'repair: could not read the ControlTech group')
+    return []
+  }
 }
 
 /** What a notification is about, in the words the feed uses. */
@@ -82,10 +115,15 @@ async function feed(
  *  `failed` is the addresses with no account, which have no devices. */
 async function push(
   ref: TicketRef, to: string[], tag: string, title: string, body: string,
+  userIds: string[] = [],
 ): Promise<{ sent: string[]; failed: string[] }> {
-  if (to.length === 0) return { sent: [], failed: [] }
+  if (to.length === 0 && userIds.length === 0) return { sent: [], failed: [] }
   try {
-    const { ids, unmatched } = await pushService.usersForEmails(to)
+    const { ids: byEmail, unmatched } = to.length
+      ? await pushService.usersForEmails(to)
+      : { ids: [] as string[], unmatched: [] as string[] }
+    // One send, so a member who is also on the list is not told twice.
+    const ids = [...new Set([...userIds, ...byEmail])]
     await pushService.sendToUsers(ids, {
       title, body, tag, icon: '/logo-icon.png',
       data: { url: '/', orgId: ref.orgId, itemId: ref.itemId },
@@ -171,7 +209,7 @@ export async function reportResolution(
  * does not arrive looking like the first.
  */
 export async function reportEscalation(
-  ref: TicketRef, event: EscalationEvent, recipients: string[],
+  ref: TicketRef, event: EscalationEvent, recipients: string[], userIds: string[] = [],
 ): Promise<void> {
   const at = new Date(event.at)
   const phrase = escalationPhrase(event)
@@ -190,9 +228,13 @@ export async function reportEscalation(
     ref, recipients, `repair-escalation-${ref.itemId}-${event.level}`,
     `Escalation (level ${event.level}): ${ref.plate}`,
     `${ref.label} — ${phrase}. The job is still open and has not been closed.`,
+    userIds,
   )
   if (failed.length) {
     logger.warn({ itemId: ref.itemId, level: event.level, sent, failed }, 'repair: escalation not pushed to everyone')
+  }
+  if (userIds.length === 0 && sent.length === 0) {
+    logger.warn({ itemId: ref.itemId, orgId: ref.orgId, level: event.level }, 'repair: escalation pushed to nobody (no ControlTech group members here)')
   }
 }
 
