@@ -337,6 +337,7 @@ model Organisation {
   fuelTheftFollowUps   FuelTheftFollowUp[]
   driverConductCases   DriverConductCase[]
   operatorIncidents    OperatorIncident[]
+  reportDrafts         ReportDraft[]
   dashcamAlarmFeedback DashcamAlarmFeedback[]
   dashcamAlarms        DashcamAlarm[]
   dashcamCaptureDays   DashcamCaptureDay[]
@@ -4196,4 +4197,28 @@ model GateAcknowledgement {
 
   @@unique([organisationId, eventId])
   @@map("gate_acknowledgements")
+}
+
+/// A report made on the site and saved as it stood, so anyone in the organisation can open it and
+/// carry on without reading the month again (operator, 30 Nov 2026: Monthly report 2's drafts).
+/// `data` is the page's own: the figures as read, the corrections and the key notes. The server
+/// keeps it as given and never reads into it.
+model ReportDraft {
+  id             String   @id @default(cuid())
+  organisationId String   @map("organisation_id")
+  /// Which report: "monthly2".
+  kind           String
+  /// The period it covers, as the report names it ("2026-11").
+  period         String
+  title          String   @default("")
+  data           Json
+  savedById      String?  @map("saved_by_id")
+  savedBy        String   @default("") @map("saved_by")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+
+  @@index([organisationId, kind, period])
+  @@map("report_drafts")
 }

@@ -22,6 +22,8 @@ import {
 import * as ctrl from './report.controller.js'
 import * as conduct from './driver-conduct.controller.js'
 import * as ranged from './range-reports.controller.js'
+import * as drafts from './report-drafts.controller.js'
+import { listDraftsQuerySchema, createDraftSchema, updateDraftSchema } from './report-drafts.schema.js'
 import { reportGate, getReportJob, getReportJobFile } from '../../lib/offload/report-jobs.js'
 import {
   foundCasesSchema, importCasesSchema, caseActionSchema, listCasesQuerySchema,
@@ -86,6 +88,14 @@ router.post('/summaries/refresh/:periodId', requirePermission('report:create'), 
 // analytics:read, as the Reports page itself: whoever runs the report records
 // the follow-up.
 const conductRead = requirePermission('analytics:read')
+
+// Saved report drafts (Monthly report 2): whoever may make the report may keep its drafts
+const draftUse = requirePermission('telemetry:read')
+router.get('/report-drafts', draftUse, validateQuery(listDraftsQuerySchema), drafts.listDrafts)
+router.post('/report-drafts', draftUse, validateBody(createDraftSchema), drafts.createDraft)
+router.get('/report-drafts/:draftId', draftUse, drafts.getDraft)
+router.put('/report-drafts/:draftId', draftUse, validateBody(updateDraftSchema), drafts.updateDraft)
+router.delete('/report-drafts/:draftId', draftUse, drafts.deleteDraft)
 router.get('/driver-conduct/cases', conductRead, validateQuery(listCasesQuerySchema), conduct.listCases)
 router.get('/driver-conduct/cases/pending-count', conductRead, conduct.pendingCount)
 router.post('/driver-conduct/cases/found', conductRead, validateBody(foundCasesSchema), conduct.mergeFound)

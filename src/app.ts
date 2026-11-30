@@ -114,6 +114,8 @@ export function createApp() {
   app.use(/^\/api\/v1\/organisations\/[^/]+\/planner\/sheets(?:\/preview)?$/, express.json({ limit: '3mb' }))
   // A fleet list Excel, base64, kept in S3 as uploaded (fleet-list): up to 5 MB of file.
   app.use(/^\/api\/v1\/organisations\/[^/]+\/fleet-list$/, express.json({ limit: '8mb' }))
+  // A saved report draft (Monthly report 2): a month's figures, up to 3 MB of JSON (report-drafts.schema).
+  app.use(/^\/api\/v1\/organisations\/[^/]+\/report-drafts(?:\/[^/]+)?$/, express.json({ limit: '4mb' }))
   app.use(express.json({
     limit: '1mb',
     verify: (req, _res, buf) => { (req as { rawBody?: Buffer }).rawBody = buf },
