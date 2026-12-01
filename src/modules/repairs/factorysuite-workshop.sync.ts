@@ -647,3 +647,30 @@ export async function workshopBoard(orgId: string, days = 7) {
     },
   }
 }
+
+/**
+ * The job cards that were in the workshop at any time over `from`..`to`
+ * (East Africa days, both inclusive): checked in before the range ended and
+ * not released before it began. For the monthly report's Repairs block
+ * (operator, 1 Dec 2026: "repairs this month should reflect what is from
+ * FactorySuite"), which counts from these the cards opened, released and
+ * still in at the end. Raw rows stay on the server.
+ */
+export async function jobCardsBetween(orgId: string, from: string, to: string) {
+  const start = new Date(`${from}T00:00:00+03:00`)
+  const end = new Date(new Date(`${to}T00:00:00+03:00`).getTime() + 86_400_000)
+  const rows = await prisma.factorySuiteJobCard.findMany({
+    where: {
+      organisationId: orgId,
+      checkedInAt: { lt: end },
+      OR: [{ releasedAt: null }, { releasedAt: { gte: start } }],
+    },
+    orderBy: { checkedInAt: 'asc' },
+    select: {
+      id: true, cardNumber: true, machine: true, vehicleId: true, status: true, source: true, priority: true, category: true,
+      reportedFault: true, checkedInAt: true, workCompletedAt: true, releasedAt: true, isService: true,
+      vehicle: { select: { registrationPlate: true } },
+    },
+  })
+  return { from, to, cards: rows }
+}
