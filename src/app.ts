@@ -39,6 +39,7 @@ import apiKeyRoutes from './modules/api-keys/api-key.routes.js'
 import analyticsRoutes from './modules/analytics/analytics.routes.js'
 import incidentsRoutes     from './modules/incidents/incidents.routes.js'
 import repairRoutes       from './modules/repairs/repairs.routes.js'
+import workStateRoutes    from './modules/work-state/work-state.routes.js'
 import dashboardRoutes from './modules/dashboard/dashboard.routes.js'
 import plannerRoutes from './modules/planner/planner.routes.js'
 import fleetListRoutes from './modules/fleet-list/fleet-list.routes.js'
@@ -116,6 +117,8 @@ export function createApp() {
   app.use(/^\/api\/v1\/organisations\/[^/]+\/fleet-list$/, express.json({ limit: '8mb' }))
   // A saved report draft (Monthly report 2): a month's figures, up to 3 MB of JSON (report-drafts.schema).
   app.use(/^\/api\/v1\/organisations\/[^/]+\/report-drafts(?:\/[^/]+)?$/, express.json({ limit: '4mb' }))
+  // Work in progress (modules/work-state): a page's unsaved work, a built report among it, up to 4 MB of JSON.
+  app.use(/^\/api\/v1\/organisations\/[^/]+\/work-state\/[^/]+$/, express.json({ limit: '5mb' }))
   // A filed report (Monthly report: Save to reports): the PDF itself, raw, up to 20 MB (report-files.schema).
   app.use(/^\/api\/v1\/organisations\/[^/]+\/report-files$/, express.raw({ type: 'application/pdf', limit: '21mb' }))
   app.use(express.json({
@@ -332,6 +335,7 @@ export function createApp() {
   app.use(`${orgBase}/analytics`, analyticsRoutes)
   app.use(`${orgBase}/incidents`, incidentsRoutes)
   app.use(`${orgBase}/repairs`, repairRoutes)
+  app.use(`${orgBase}/work-state`, workStateRoutes)
   app.use(`${orgBase}/dashboard`, dashboardRoutes)
   app.use(`${orgBase}/planner`, plannerRoutes)
   // The client's fleet list, one per organisation for every user (operator, 2026-11-13)

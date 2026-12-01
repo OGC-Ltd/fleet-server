@@ -650,6 +650,8 @@ const schema = z.object({
   // period never changes, so a report built once is served to everyone.
   REPORT_STORE_DIR: z.string().optional().default(''),
   REPORT_STORE_MAX_MB: z.coerce.number().int().min(50).optional().default(2048),
+  // Work in progress kept per user in Redis (modules/work-state): days a page's unsaved work is kept.
+  WORK_STATE_TTL_DAYS: z.coerce.number().int().min(1).max(60).optional().default(7),
   // Connections the report reads hold, apart from the live pool (lib/report-db),
   // so a wave of reports queues on its own and never starves telemetry ingest.
   REPORT_DB_POOL_MAX: z.coerce.number().int().min(1).max(20).optional().default(4),
