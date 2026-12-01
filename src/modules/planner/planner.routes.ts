@@ -37,6 +37,9 @@ router.get('/factory-fuel/refills', requirePermission('fuel_filling:read'), vali
 // Its Probe used column: each machine's fuel burned over its planned shifts,
 // by its probe, with the hours run (fuel-shifts.ts)
 router.get('/factory-fuel/shifts', requirePermission('fuel_filling:read'), validateQuery(factoryFuelQuerySchema), ctrl.factoryFuelShifts)
+// The kept shift figures (fuel-befores) of a range, one quick read: the
+// Monthly report's machinery against the work plan, a month at a time
+router.get('/factory-fuel/kept', requirePermission('fuel_filling:read'), validateQuery(factoryFuelQuerySchema), ctrl.factoryFuelKept)
 // Reports › Fuel › Fuelling Plan: one day's plans and requests against the
 // pumps (fuelling-plan.ts), as figures and as the PDF
 router.get('/fuelling-plan', requirePermission('fuel_filling:read'), validateQuery(fuellingPlanQuerySchema), ctrl.fuellingPlan)

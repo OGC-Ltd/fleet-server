@@ -1,7 +1,7 @@
 import type { RequestHandler } from 'express'
 import { sendSuccess } from '../../core/response/response.js'
 import * as svc from './planner.service.js'
-import { workPlansForMap, usualPumpsFor, factoryFuelFor, factoryFuelRefillsFor, factoryFuelShiftsFor, factoryOperatorsFor, factorySupervisorsFor, planSubmissionsFor } from './work-plans.service.js'
+import { workPlansForMap, usualPumpsFor, factoryFuelFor, factoryFuelRefillsFor, factoryFuelShiftsFor, keptShiftsFor, factoryOperatorsFor, factorySupervisorsFor, planSubmissionsFor } from './work-plans.service.js'
 import { tankDays as tankDaysFor } from './tank-days.js'
 import { workPlanUpdatesFor } from './work-plan-watch.js'
 import type { PreviewSheet, SaveSheet, PlanListQuery, StopUpdate, PlanList, CustomerFence, WorkPlansQuery, PlanSubmissionsQuery, FactoryFuelQuery, FactoryFuelRefillsQuery, FuellingPlanQuery } from './planner.schema.js'
@@ -99,6 +99,14 @@ export const factoryFuelShifts: RequestHandler = async (req, res, next) => {
   try {
     const q = req.query as unknown as FactoryFuelQuery
     sendSuccess(res, await factoryFuelShiftsFor(p(req, 'orgId'), q.from, q.to, req.authz?.vehicleIds ?? null))
+  } catch (err) { next(err) }
+}
+
+/** The kept shift figures of a range: hours run and fuel per past plan line (Monthly report's machinery). */
+export const factoryFuelKept: RequestHandler = async (req, res, next) => {
+  try {
+    const q = req.query as unknown as FactoryFuelQuery
+    sendSuccess(res, await keptShiftsFor(p(req, 'orgId'), q.from, q.to, req.authz?.vehicleIds ?? null))
   } catch (err) { next(err) }
 }
 

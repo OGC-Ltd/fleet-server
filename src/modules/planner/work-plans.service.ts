@@ -560,6 +560,60 @@ async function readRefillTanks(fuel: FactoryFuel, scope: ReadonlySet<string> | n
   return new Map(refills.map(r => [r.issueId, r.tank ?? null]))
 }
 
+/**
+ * The kept shift figures of `from`..`to` (fuel-befores): for each past plan
+ * line, the shift window it was read for and what the machine's tracker gave
+ * over it, the engine hours run, the fuel issued in it and used. Kept day by
+ * day once a day has settled (keepFuelBefores), so a month is one quick read
+ * where measuring it again from the telemetry runs past a minute (Monthly
+ * report, 1 Dec 2026: factory-supervisors for November, 61 s and a 500). Lines
+ * that share a merged window carry that window's figures each. A unit outside
+ * the caller's vehicles (`scope`) comes with no figures. Empty when the table
+ * is not there yet.
+ */
+export interface KeptShift {
+  lineId: string
+  day: string
+  machine: string
+  vehicleId: string | null
+  windowStart: string | null
+  windowEnd: string | null
+  hours: number | null
+  km: number | null
+  issuedL: number | null
+  consumedL: number | null
+  probeUsedL: number | null
+}
+
+export async function keptShiftsFor(
+  orgId: string, from: string, to: string, scope: ReadonlySet<string> | null = null,
+): Promise<{ from: string; to: string; shifts: KeptShift[] }> {
+  let rows: Array<{ lineId: string; day: string; machine: string; vehicleId: string | null; windowStart: Date | null; windowEnd: Date | null; hours: number | null; km: number | null; issuedL: number | null; consumedL: number | null; probeUsedL: number | null }>
+  try {
+    rows = await reportDb().factorySuiteFuelBefore.findMany({
+      where: { organisationId: orgId, day: { gte: from, lte: to } },
+      select: { lineId: true, day: true, machine: true, vehicleId: true, windowStart: true, windowEnd: true, hours: true, km: true, issuedL: true, consumedL: true, probeUsedL: true },
+      orderBy: [{ day: 'asc' }, { machine: 'asc' }],
+    })
+  } catch (err) {
+    if (missingTable(err)) return { from, to, shifts: [] }
+    throw err
+  }
+  const hidden = (vid: string | null) => vid != null && scope != null && !scope.has(vid)
+  return {
+    from, to,
+    shifts: rows.map(r => {
+      const out = hidden(r.vehicleId)
+      return {
+        lineId: r.lineId, day: r.day, machine: r.machine, vehicleId: out ? null : r.vehicleId,
+        windowStart: r.windowStart?.toISOString() ?? null, windowEnd: r.windowEnd?.toISOString() ?? null,
+        hours: out ? null : r.hours, km: out ? null : r.km, issuedL: r.issuedL,
+        consumedL: out ? null : r.consumedL, probeUsedL: out ? null : r.probeUsedL,
+      }
+    }),
+  }
+}
+
 /** A missing table: the fuel-befores migration not applied yet. */
 const missingTable = (err: unknown) => {
   const e = err as { code?: unknown; meta?: { code?: unknown }; message?: unknown } | null
