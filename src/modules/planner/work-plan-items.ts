@@ -93,18 +93,22 @@ export function itemEdits(prev: Pick<WorkPlanItem, 'status' | 'day' | 'line'>, n
 
 /*
  * Duplicate plan lines (operator 2026-11-19: "let it be dynamic but ensure
- * that we don't get a duplicated on the plan line"). A machine can be on any
- * number of plans and shifts, but two lines for the same machine, day and
- * shift are one piece of work keyed twice: on 19 Nov WP-261119-CIV-2 (draft)
- * repeated all 14 machine-shifts of the approved WP-261119-CIV, so every
- * Civil machine read as two shifts and as "pending". The screens that read
- * plans (map, Fuel, Operators, Supervisors) keep one line per machine-shift,
- * keyed like FactorySuite keys a fuel request (requestKey), and the line that
- * stands is decided by:
- *   1. approved (or released) over pending (draft, submitted) over rejected
- *      over cancelled;
- *   2. between equals, the newer plan (reviewed, then submitted, then the
- *      later plan code: CIV-2 after CIV).
+ * that we don't get a duplicated on the plan line"). On 19 Nov WP-261119-CIV-2
+ * (draft) repeated all 14 machine-shifts of the approved WP-261119-CIV, so
+ * every Civil machine read as two shifts and as "pending". The screens that
+ * read plans (map, Fuel, Operators, Supervisors, the monthly report) take out
+ * a line that only copies work standing on a better plan, keyed like
+ * FactorySuite keys a fuel request (requestKey: machine, day, shift):
+ * approved (or released) over pending (draft, submitted) over rejected over
+ * cancelled.
+ *
+ * Lines of the same standing all stand. A shift can hold two operations that
+ * run on different hours (operator 2026-12-01: "in a shift there could be two
+ * operation hence we need to capture those since they run on diffrent
+ * hours"): DG-15 on 28 Nov ran 08:01 for 7 h on one approved plan and 16:00
+ * for 14 h on another, and FactorySuite counts both, so the month's planned
+ * hours are its own (Mufindi, November: 20,465.5 h on 1,904 approved lines,
+ * where keeping one line a machine-shift had shown 19,822.5 h).
  * The watch's own table still keeps every FactorySuite line as it is.
  */
 
@@ -117,45 +121,29 @@ const STATUS_RANK: Record<string, number> = {
 }
 export const statusRank = (status: string | null | undefined) => STATUS_RANK[String(status ?? '').toUpperCase()] ?? 3
 
-const planCodeOrder = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true })
-
-/** > 0 when plan `a`'s line should stand over plan `b`'s for the same machine-shift. */
-export function standsOver(a: RaiFactorySuiteWorkPlanRow, b: RaiFactorySuiteWorkPlanRow): number {
-  return statusRank(a.status) - statusRank(b.status)
-    || String(a.reviewedAt ?? '').localeCompare(String(b.reviewedAt ?? ''))
-    || String(a.submittedAt ?? '').localeCompare(String(b.submittedAt ?? ''))
-    || planCodeOrder(a.planCode, b.planCode)
-}
-
 /**
- * The plans with no duplicate line: a line another plan's line stands over for
- * the same machine, day and shift is taken out of its plan, and a plan left
- * with no active line by that is dropped. Plans are one day each; the key uses
- * startDate. Returns the same array when nothing was duplicated.
+ * The plans with no line that copies better-standing work: a line whose
+ * machine, day and shift a better plan also holds is taken out of its plan,
+ * and a plan left with no active line by that is dropped. Plans are one day
+ * each; the key uses startDate. Returns the same array when nothing was taken.
  */
 export function collapsePlans(plans: RaiFactorySuiteWorkPlanRow[]): RaiFactorySuiteWorkPlanRow[] {
-  const winner = new Map<string, { plan: RaiFactorySuiteWorkPlanRow; lineId: string }>()
-  let dup = false
+  const best = new Map<string, number>()
   for (const p of plans) {
     for (const l of p.lines ?? []) {
       if (l.active === false) continue
       const k = requestKey(l.machine, p.startDate, l.shiftNo)
-      const cur = winner.get(k)
-      if (!cur) { winner.set(k, { plan: p, lineId: l.id }); continue }
-      dup = true
-      if (standsOver(p, cur.plan) > 0) winner.set(k, { plan: p, lineId: l.id })
+      best.set(k, Math.max(best.get(k) ?? 0, statusRank(p.status)))
     }
   }
-  if (!dup) return plans
+  const stands = (p: RaiFactorySuiteWorkPlanRow, l: RaiFactorySuiteWorkPlanLine) =>
+    l.active === false || statusRank(p.status) >= (best.get(requestKey(l.machine, p.startDate, l.shiftNo)) ?? 0)
+  if (plans.every(p => (p.lines ?? []).every(l => stands(p, l)))) return plans
 
   const out: RaiFactorySuiteWorkPlanRow[] = []
   for (const p of plans) {
     const all = p.lines ?? []
-    const lines = all.filter(l => {
-      if (l.active === false) return true
-      const w = winner.get(requestKey(l.machine, p.startDate, l.shiftNo))
-      return w?.plan === p && w.lineId === l.id
-    })
+    const lines = all.filter(l => stands(p, l))
     if (lines.length === all.length) { out.push(p); continue }
     if (lines.some(l => l.active !== false)) out.push({ ...p, lines })
   }

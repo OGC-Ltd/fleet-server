@@ -45,6 +45,21 @@ describe('buildFactoryFuel', () => {
     ])
   })
 
+  it('two operations in one shift: both listed, the shift’s request and what it issued on the first only (DG-15, 28 Nov)', () => {
+    const plans = [
+      { ...plan('2026-11-28', [{ id: 'late', machine: 'DG-15', shiftNo: 1, shiftStart: '16:00:00', plannedHours: 14, litresRequested: 60 }]), id: 'p-FAC', planCode: 'WP-261128-FAC' },
+      { ...plan('2026-11-28', [{ id: 'early', machine: 'DG-15', shiftNo: 1, shiftStart: '08:01:00', plannedHours: 7, fullTank: true }]), id: 'p-FAC-5', planCode: 'WP-261128-FAC-5' },
+    ]
+    const requests = [{ id: 'r9', machine: 'DG-15', planDate: '2026-11-28', shift: 1, status: 'APPROVED', fullTank: true, litresRequested: 200 }]
+    const issues = [{ id: 'i9', machine: 'DG-15', issueDate: '2026-11-28', requestId: 'r9', completed: true, quantityIssued: 150 }]
+    const out = buildFactoryFuel('MUFINDI PAPER MILLS', '2026-11-28', '2026-11-28', plans, requests, issues, register, units)
+    const byId = new Map(out.lines.map(l => [l.lineId, l]))
+    expect(out.lines.map(l => l.plannedHours).sort()).toEqual([14, 7])
+    expect(byId.get('early')).toMatchObject({ requestId: 'r9', requestLitres: 200, issuedLitres: 150 })
+    expect(byId.get('late')).toMatchObject({ requestId: null, requestLitres: null, issuedLitres: 0, litresRequested: 60 })
+    expect(out.vehicleRequests).toEqual([])
+  })
+
   it("carries the voucher, the fuelling's start and FactorySuite's own probe check (EX-17, 19 Nov)", () => {
     const issues = [
       {
