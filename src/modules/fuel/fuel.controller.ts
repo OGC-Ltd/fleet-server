@@ -1,7 +1,6 @@
 import type { RequestHandler } from 'express'
 import { getInvestigation } from './fuel-investigation.js'
 import { getProbeFills } from './probe-fills.service.js'
-import { fileRecords, listUploads, removeUpload } from './record-fills.service.js'
 import { sendSuccess } from '../../core/response/response.js'
 import * as service from './fuel.service.js'
 import * as followUps from './fuel-followup.service.js'
@@ -13,7 +12,7 @@ import { fleetDayStart } from '../../lib/provider-time.js'
 import * as signals from './fuel-signal-alerts.service.js'
 import { getPerformanceReview, getUnitPerformance, reviewPeriod } from './fuel-performance-review.service.js'
 import { NotFoundError } from '../../core/errors/errors.js'
-import type { CreateFillingDto, ListFillingQuery, CreateTheftDto, ListTheftQuery, ListFollowUpQuery, FollowUpNoteDto, AssignFollowUpDto, RecallFollowUpDto, TheftOutcomesQuery, ReviewTheftDto, SignalAlertQuery, EvaluateSignalsDto, EscalateFollowUpDto, ProbeFillsDto, RecordFillsDto } from './fuel.schema.js'
+import type { CreateFillingDto, ListFillingQuery, CreateTheftDto, ListTheftQuery, ListFollowUpQuery, FollowUpNoteDto, AssignFollowUpDto, RecallFollowUpDto, TheftOutcomesQuery, ReviewTheftDto, SignalAlertQuery, EvaluateSignalsDto, EscalateFollowUpDto, ProbeFillsDto } from './fuel.schema.js'
 
 const p = (req: Parameters<RequestHandler>[0], key: string) => req.params[key] as string
 
@@ -325,34 +324,6 @@ export const unitPerformance: RequestHandler = async (req, res, next) => {
 export const theftInvestigation: RequestHandler = async (req, res, next) => {
   try {
     sendSuccess(res, await getInvestigation(p(req, 'orgId'), p(req, 'theftId')))
-  } catch (err) { next(err) }
-}
-
-/**
- * POST fuel/record-fills — the organisation's OWN records off a reconciliation
- * sheet (record-fills.service). Filed against the account that sent them: the
- * figures become everybody's, so it is recorded whose they were.
- */
-export const fileRecordFills: RequestHandler = async (req, res, next) => {
-  try {
-    const body = req.body as RecordFillsDto
-    sendSuccess(res, await fileRecords(p(req, 'orgId'), body,
-      { id: req.user?.id ?? null, name: req.user?.fullName ?? '' },
-      req.authz?.vehicleIds ?? null))
-  } catch (err) { next(err) }
-}
-
-/** DELETE fuel/record-fills/:uploadId — take one filing back, rows and all. */
-export const removeRecordFills: RequestHandler = async (req, res, next) => {
-  try {
-    sendSuccess(res, await removeUpload(p(req, 'orgId'), p(req, 'uploadId'), req.user?.id ?? null))
-  } catch (err) { next(err) }
-}
-
-/** GET fuel/record-fills — what has been filed, newest first. */
-export const listRecordUploads: RequestHandler = async (req, res, next) => {
-  try {
-    sendSuccess(res, await listUploads(p(req, 'orgId')))
   } catch (err) { next(err) }
 }
 

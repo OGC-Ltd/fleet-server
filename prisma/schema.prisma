@@ -339,8 +339,6 @@ model Organisation {
   operatorIncidents    OperatorIncident[]
   reportDrafts         ReportDraft[]
   reportFiles          ReportFile[]
-  fuelRecordUploads    FuelRecordUpload[]
-  fuelRecordFills      FuelRecordFill[]
   dashcamAlarmFeedback DashcamAlarmFeedback[]
   dashcamAlarms        DashcamAlarm[]
   dashcamCaptureDays   DashcamCaptureDay[]
@@ -4251,72 +4249,4 @@ model ReportFile {
 
   @@index([organisationId, kind, period])
   @@map("report_files")
-}
-
-/**
- * One upload of an organisation's own fuel records: the reconciliation sheet
- * somebody filed, not what it said. Every FuelRecordFill points at the upload
- * it came from, so a figure on the Analytics page can be traced to a file and
- * a person, and one wrong file can be taken back whole.
- */
-model FuelRecordUpload {
-  id             String    @id @default(cuid())
-  organisationId String    @map("organisation_id")
-  fileName       String    @map("file_name")
-  /// The workbook's digest, so the same file uploaded twice is recognisable.
-  fileSha256     String    @map("file_sha256")
-  /// The sheets taken from it, as the workbook names them.
-  sheetNames     String[]  @map("sheet_names")
-  rowCount       Int       @map("row_count")
-  /// The span the rows cover, Nairobi days. Null on an upload that landed empty.
-  fromDay        String?   @map("from_day")
-  toDay          String?   @map("to_day")
-  /// Rows whose Reg No matched no unit of this organisation.
-  unmatchedCount Int       @default(0) @map("unmatched_count")
-  uploadedById   String?   @map("uploaded_by_id")
-  uploadedBy     String    @default("") @map("uploaded_by")
-  createdAt      DateTime  @default(now()) @map("created_at")
-  /// When it was taken back, and by whom. The row stays: that it happened is
-  /// part of the record.
-  removedAt      DateTime? @map("removed_at")
-  removedById    String?   @map("removed_by_id")
-
-  organisation Organisation     @relation(fields: [organisationId], references: [id], onDelete: Cascade)
-  fills        FuelRecordFill[]
-
-  @@index([organisationId, createdAt])
-  @@map("fuel_record_uploads")
-}
-
-/**
- * What an organisation's OWN records say was filled, as uploaded on a
- * reconciliation sheet. Not a reading: a claim, kept beside the probe ledger
- * (FuelFilling) so the two can be put against each other day by day.
- */
-model FuelRecordFill {
-  id             String   @id @default(cuid())
-  organisationId String   @map("organisation_id")
-  /// The unit, where the plate matched one. Null keeps an unmatched row
-  /// countable in the fleet total without guessing which unit it was.
-  vehicleId      String?  @map("vehicle_id")
-  /// The Reg No exactly as the sheet wrote it, and folded for matching.
-  plate          String
-  plateKey       String   @map("plate_key")
-  /// Nairobi day, as the sheet dates the fuelling.
-  day            String
-  litres         Decimal  @db.Decimal(10, 2)
-  /// Which sheet and which row, so a figure can be traced back to its cell.
-  sheetName      String   @map("sheet_name")
-  sheetRow       Int      @map("sheet_row")
-  uploadId       String   @map("upload_id")
-  createdAt      DateTime @default(now()) @map("created_at")
-
-  organisation Organisation     @relation(fields: [organisationId], references: [id], onDelete: Cascade)
-  upload       FuelRecordUpload @relation(fields: [uploadId], references: [id], onDelete: Cascade)
-
-  @@unique([organisationId, plateKey, day, sheetName, sheetRow])
-  @@index([organisationId, day])
-  @@index([organisationId, vehicleId, day])
-  @@index([uploadId])
-  @@map("fuel_record_fills")
 }
