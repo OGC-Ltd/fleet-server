@@ -18,6 +18,7 @@ import type {
   RaiFactorySuiteWorkPlanRow,
 } from '../../providers/raifactorysuite/raifactorysuite.client.js'
 import { foldName, needLitres, pumpIssue, requestKey, type PumpIssue } from './work-plan-match.js'
+import { statusRank } from './work-plan-items.js'
 
 export interface FuelUnitRef {
   id: string
@@ -172,6 +173,28 @@ export function buildFactoryFuel(
     if (i.requestId && i.quantityIssued != null) issuedFor.set(i.requestId, (issuedFor.get(i.requestId) ?? 0) + i.quantityIssued)
   }
 
+  // One fuel request a machine-shift, and a shift can hold two operations
+  // (work-plan-items): the request, its litres and what the pump issued on it
+  // go on the shift's first operation only (best plan, earliest start), so
+  // nothing adds them twice; the other operation plans its own litres.
+  type Holder = { rank: number; start: string; id: string }
+  /** < 0 when `a` holds the request before `b`. */
+  const first = (a: Holder, b: Holder) => (b.rank - a.rank) || a.start.localeCompare(b.start) || a.id.localeCompare(b.id)
+  const holder = new Map<string, Holder>()
+  for (const p of plans) {
+    for (let day = p.startDate; day <= p.endDate; day = nextDay(day)) {
+      if (day < from || day > to) continue
+      for (const l of p.lines ?? []) {
+        if (l.active === false) continue
+        const k = requestKey(l.machine, day, l.shiftNo)
+        const me: Holder = { rank: statusRank(p.status), start: String(l.shiftStart ?? ''), id: l.id }
+        const cur = holder.get(k)
+        if (!cur || first(me, cur) < 0) holder.set(k, me)
+      }
+    }
+  }
+  const given = new Set<string>()
+
   const lines: FuelPlanLine[] = []
   for (const p of plans) {
     // A plan is for one day today; a range is walked day by day in case one
@@ -180,7 +203,10 @@ export function buildFactoryFuel(
       if (day < from || day > to) continue
       for (const l of p.lines ?? []) {
         if (l.active === false) continue
-        const req = requestFor.get(requestKey(l.machine, day, l.shiftNo)) ?? null
+        const key = requestKey(l.machine, day, l.shiftNo)
+        const holds = holder.get(key)?.id === l.id && !given.has(key)
+        if (holds) given.add(key)
+        const req = holds ? requestFor.get(key) ?? null : null
         lines.push({
           lineId: l.id,
           taskId: l.taskId,

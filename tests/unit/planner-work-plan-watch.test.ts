@@ -58,11 +58,20 @@ describe('collapsePlans (no duplicate plan line)', () => {
     expect(collapsePlans(plans)).toBe(plans)
   })
 
-  it('between two pending copies the newer plan stands; a partly duplicated plan keeps its other lines', () => {
-    const older = plan('WP-FAC', 'SUBMITTED', [line('1'), line('2', { machine: 'WL-07' })])
-    const newer = plan('WP-FAC-3', 'SUBMITTED', [line('9')])
-    const out = collapsePlans([older, newer])
-    expect(out.map(p => [p.planCode, p.lines!.map(l => l.id)])).toEqual([['WP-FAC', ['2']], ['WP-FAC-3', ['9']]])
+  it('two operations in one shift on plans of the same standing both stand (DG-15, 28 Nov: 08:01 for 7 h and 16:00 for 14 h)', () => {
+    const a = plan('WP-261128-FAC-5', 'APPROVED', [line('a', { machine: 'DG-15', shiftStart: '08:01:00', plannedHours: 7 })])
+    const b = plan('WP-261128-FAC', 'APPROVED', [line('b', { machine: 'DG-15', shiftStart: '16:00:00', plannedHours: 14 })])
+    const plans = [a, b]
+    expect(collapsePlans(plans)).toBe(plans)
+    const pending = [plan('WP-FAC', 'SUBMITTED', [line('1')]), plan('WP-FAC-3', 'SUBMITTED', [line('9')])]
+    expect(collapsePlans(pending)).toBe(pending)
+  })
+
+  it('a copy below approved work is taken out; a partly copied plan keeps its other lines', () => {
+    const approved = plan('WP-FAC', 'APPROVED', [line('1')])
+    const draft = plan('WP-FAC-3', 'DRAFT', [line('9'), line('8', { machine: 'WL-07' })])
+    const out = collapsePlans([approved, draft])
+    expect(out.map(p => [p.planCode, p.lines!.map(l => l.id)])).toEqual([['WP-FAC', ['1']], ['WP-FAC-3', ['8']]])
   })
 
   it('approved beats pending beats rejected beats cancelled', () => {
