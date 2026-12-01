@@ -7,6 +7,7 @@ import {
   createFillingSchema, listFillingQuerySchema, createTheftSchema, listTheftQuerySchema,
   listFollowUpQuerySchema, followUpNoteSchema, assignFollowUpSchema, recallFollowUpSchema, theftOutcomesQuerySchema,
   reviewTheftSchema, signalAlertQuerySchema, evaluateSignalsSchema, escalateFollowUpSchema, probeFillsSchema,
+  recordFillsSchema,
 } from './fuel.schema.js'
 import * as ctrl from './fuel.controller.js'
 import { getFuelReportData, reportDataQuery } from './fuel-report-data.js'
@@ -28,6 +29,16 @@ router.get('/fillings/:fillingId', requirePermission('fuel_filling:read'), ctrl.
 // (probe-fills.service). One ledger read for the whole sheet; a POST for the plate list.
 router.post('/probe-fills', requirePermission('fuel_filling:read'), validateBody(probeFillsSchema), ctrl.probeFills)
 router.post('/fillings', requirePermission('fuel_filling:create'), ingestLimiter, validateBody(createFillingSchema), ctrl.createFilling)
+
+/* The organisation's OWN fuel records, filed off a reconciliation sheet
+ * (record-fills.service) so the Analytics page can draw them against the
+ * probes. `fuel_record:write`, not a read: an upload rewrites a figure the
+ * whole organisation sees, and removing one takes rows away. The list is a
+ * read of what has been filed, so it rides with the fillings.
+ */
+router.get('/record-fills', requirePermission('fuel_filling:read'), ctrl.listRecordUploads)
+router.post('/record-fills', requirePermission('fuel_record:write'), ingestLimiter, validateBody(recordFillsSchema), ctrl.fileRecordFills)
+router.delete('/record-fills/:uploadId', requirePermission('fuel_record:write'), ctrl.removeRecordFills)
 
 // Whole-fleet, no pagination: the FSL table draws every vehicle at once.
 router.get('/tank-state', requirePermission('fuel_filling:read'), ctrl.listTankState)

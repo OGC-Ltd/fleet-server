@@ -168,3 +168,24 @@ export const probeFillsSchema = z.object({
   to: day,
 })
 export type ProbeFillsDto = z.infer<typeof probeFillsSchema>
+
+// ── Record fills: an organisation's OWN records off a reconciliation sheet ──
+// The rows arrive parsed — see record-fills.service for why. Blank and
+// headingless rows are dropped there rather than refused here: a sheet always
+// carries some, and refusing the upload over one would be useless strictness.
+const recordRowSchema = z.object({
+  row: z.number().int().min(0).max(1_000_000),
+  plate: z.string().trim().min(1).max(40),
+  day,
+  litres: z.number().finite().min(0).max(100_000),
+})
+export const recordFillsSchema = z.object({
+  fileName: z.string().trim().min(1).max(260),
+  /** The workbook's digest, so the same file filed twice is recognisable. */
+  fileSha256: z.string().trim().regex(/^[0-9a-f]{64}$/i, 'a sha256, 64 hex characters'),
+  sheets: z.array(z.object({
+    name: z.string().trim().min(1).max(120),
+    rows: z.array(recordRowSchema).max(10_000),
+  })).min(1).max(20),
+})
+export type RecordFillsDto = z.infer<typeof recordFillsSchema>
