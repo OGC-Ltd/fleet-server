@@ -109,6 +109,8 @@ router.get('/workshops', requirePermission('repair:read'), wf.workshops)
 // and the stores part picker with stock. Read-only; the sync writes the jobs.
 router.get('/factorysuite/board', requirePermission('repair:read'), fsw.board)
 router.get('/factorysuite/parts', requirePermission('repair:read'), fsw.parts)
+// The cards in the workshop over a range of days (the monthly report's Repairs block)
+router.get('/factorysuite/job-cards', requirePermission('repair:read'), fsw.jobCards)
 router.get('/factorysuite/vehicles/:vehicleId/job-cards', requirePermission('repair:read'), fsw.vehicleJobCards)
 router.get('/workshops/:workshopId/availability', requirePermission('repair:read'), validateQuery(availabilityQuerySchema), wf.availability)
 router.get('/workshops/:workshopId/day', requirePermission('repair:read'), validateQuery(dayQuerySchema), wf.workshopDay)
