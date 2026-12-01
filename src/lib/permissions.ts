@@ -132,12 +132,6 @@ export const PERMISSION_CATALOGUE = {
 
   'fuel_filling:read':     'View fuel refills',
   'fuel_filling:create':   'Record a fuel refill',
-  // File an organisation's OWN fuel records, read off a reconciliation sheet
-  // (2026-12-01), so the Analytics page can put them beside the probes. NOT
-  // folded into `fuel_filling:read`: an upload rewrites a figure the whole
-  // organisation reads, and taking one back removes rows. Granted to existing
-  // roles by migration 20261201200100_fuel_record_write.
-  'fuel_record:write':     'File fuel records from a reconciliation sheet',
   'fuel_theft:read':       'View fuel loss investigations',
   'fuel_theft:create':     'Raise a fuel loss case',
   // Accept a deleted alert's follow-up and escalate or de-escalate it. NOT in
@@ -326,7 +320,7 @@ const ORG_EVERYTHING: PermissionSlug[] = [
   'report:read', 'report:create', 'report:export', 'report:operations',
   'driver:read', 'driver:export',
   'weighbridge:read', 'weighbridge:create', 'weighbridge:update', 'weighbridge:export',
-  'fuel_filling:read', 'fuel_filling:create', 'fuel_record:write', 'fuel_review:read',
+  'fuel_filling:read', 'fuel_filling:create', 'fuel_review:read',
   'fuel_theft:read', 'fuel_theft:create',
   'sensor:read', 'logbook:read', 'planner:read', 'planner:write',
   // The office reads what technicians file. A repair report nobody upstream
