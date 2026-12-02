@@ -40,6 +40,10 @@ router.get('/factory-fuel/shifts', requirePermission('fuel_filling:read'), valid
 // The kept shift figures (fuel-befores) of a range, one quick read: the
 // Monthly report's machinery against the work plan, a month at a time
 router.get('/factory-fuel/kept', requirePermission('fuel_filling:read'), validateQuery(factoryFuelQuerySchema), ctrl.factoryFuelKept)
+// Reports › Operations performance (Mufindi): the month's pump vouchers, plan
+// headers, planned output, field records and work locations' fences
+// (factory-ops.ts). A fuel report, so the fuel fillings' right.
+router.get('/factory-ops', requirePermission('fuel_filling:read'), validateQuery(factoryFuelQuerySchema), ctrl.factoryOps)
 // Reports › Fuel › Fuelling Plan: one day's plans and requests against the
 // pumps (fuelling-plan.ts), as figures and as the PDF
 router.get('/fuelling-plan', requirePermission('fuel_filling:read'), validateQuery(fuellingPlanQuerySchema), ctrl.fuellingPlan)

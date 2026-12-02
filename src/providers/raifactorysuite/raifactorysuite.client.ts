@@ -415,6 +415,60 @@ export interface RaiFactorySuitePartRow {
   active?:         boolean | null
 }
 
+/**
+ * A pump fill's voucher — `GET /fuel/sivs?from&to` (`factoryCode` honoured, at
+ * most 1000 rows a read). Read off the live endpoint 2026-12-02: the window
+ * filters on `issue.issueDate` and `to` is INCLUSIVE (15–15 Nov gave the one
+ * fill of the 15th, 1–30 Nov the 536 the pump issued). Each row carries the
+ * `/fuel/issues` row it voices (plus its `shift`), and what only the voucher
+ * holds:
+ *   • `people.dispenser` is the fuel point that dispensed it, a bowser
+ *     ("DB-03"), the tanker ("DT-03") or a Logistics pump (spelt
+ *     "Logisitics 1 pump"); the issue's `location` is the site, not the point.
+ *   • `people.guard` witnessed the fill, `people.roundConfirmedBy` confirmed its
+ *     round in the control room, and `operatorConfirmed` says how the operator
+ *     was identified (face, face, enrolled, supervisor, collector_photo, null).
+ *   • `flags` are the voucher's own checks (11 kinds seen: "Sensor mismatch",
+ *     "Bowser meter gap", "Over planned litres", "Guard not posted here" …),
+ *     not the issue's three pump flags.
+ *   • `photos` are labelled ("Meter", "Bowser meter before", …).
+ * FactorySuite's attendant is not recorded anywhere.
+ */
+export interface RaiFactorySuiteSivRow {
+  siv:          string | null
+  factoryCode?: string | null
+  issue:        RaiFactorySuiteFuelIssueRow & { shift?: number | null }
+  flags?:       string[] | null
+  people?: {
+    operator?:          string | null
+    operatorConfirmed?: string | null
+    dispenser?:         string | null
+    guard?:             string | null
+    planId?:            string | null
+    planApprovedBy?:    string | null
+    roundConfirmedBy?:  string | null
+  } | null
+  photos?:      { label?: string | null; url?: string | null; at?: string | null }[] | null
+  bowser?:      string | null
+  checks?:      { ok?: boolean | null; check?: string | null }[] | null
+}
+
+/**
+ * FactorySuite's field records — `GET /field/audits`, `/field/checks` and
+ * `/field/sightings` (`from`/`to` needed). Only counted here: in November 2026
+ * every audit and check was entered by "Test Data". Dates are offsetless EAT.
+ */
+export interface RaiFactorySuiteFieldRow {
+  id:           string
+  factoryCode?: string | null
+  auditDate?:   string | null
+  recordedAt?:  string | null
+  seenAt?:      string | null
+  auditor?:     string | null
+  checkedBy?:   string | null
+  [field: string]: unknown
+}
+
 export class RaiFactorySuiteClient {
   constructor(
     private readonly baseUrl: string = raiFactorySuiteApi.url,
@@ -534,6 +588,21 @@ export class RaiFactorySuiteClient {
     const q = new URLSearchParams({ from, to, limit: '1000' })
     if (factoryCode) q.set('factoryCode', factoryCode)
     return this.get<RaiFactorySuiteFuelIssueRow>(`/fuel/issues?${q}`)
+  }
+
+  /** Pump fill vouchers whose fill day falls in `from`..`to` (both inclusive)
+   *  — see RaiFactorySuiteSivRow. At most 1000 rows a read. */
+  async listSivs(from: string, to: string, factoryCode?: string): Promise<RaiFactorySuiteSivRow[]> {
+    const q = new URLSearchParams({ from, to, limit: '1000' })
+    if (factoryCode) q.set('factoryCode', factoryCode)
+    return this.get<RaiFactorySuiteSivRow>(`/fuel/sivs?${q}`)
+  }
+
+  /** Field audits, checks or sightings over `from`..`to` — see RaiFactorySuiteFieldRow. */
+  async listFieldRecords(kind: 'audits' | 'checks' | 'sightings', from: string, to: string, factoryCode?: string): Promise<RaiFactorySuiteFieldRow[]> {
+    const q = new URLSearchParams({ from, to, limit: '1000' })
+    if (factoryCode) q.set('factoryCode', factoryCode)
+    return this.get<RaiFactorySuiteFieldRow>(`/field/${kind}?${q}`)
   }
 
   /** Every workshop job card (the feed ignores any window). */

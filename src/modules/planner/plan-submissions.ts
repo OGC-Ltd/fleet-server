@@ -101,12 +101,13 @@ const SENT: SubmissionState[] = ['approved', 'approved_late', 'sent', 'sent_late
 const ON_TIME: SubmissionState[] = ['approved', 'sent']
 
 /**
- * The board for the WINDOW_DAYS days ending on `day`. `plans` may cover more
- * days than that: every department seen in them gets a row, so a department
- * that sent nothing in the window still shows as not started.
+ * The board for the `windowDays` days (WINDOW_DAYS on the Maintenance page)
+ * ending on `day`. `plans` may cover more days than that: every department
+ * seen in them gets a row, so a department that sent nothing in the window
+ * still shows as not started.
  */
-export function buildPlanSubmissions(factory: string, day: string, plans: RaiFactorySuiteWorkPlanRow[]): PlanSubmissions {
-  const days = Array.from({ length: WINDOW_DAYS }, (_, i) => addDays(day, i - WINDOW_DAYS + 1))
+export function buildPlanSubmissions(factory: string, day: string, plans: RaiFactorySuiteWorkPlanRow[], windowDays = WINDOW_DAYS): PlanSubmissions {
+  const days = Array.from({ length: windowDays }, (_, i) => addDays(day, i - windowDays + 1))
   const inWindow = new Set(days)
 
   const departments = new Set<string>()

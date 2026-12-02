@@ -32,6 +32,14 @@ describe('filed reports', () => {
     expect(reportFileKey('monthly2', 'org1', '2026-11', 'a.pdf', at, 'ndoo')).not.toBe(reportFileKey('monthly2', 'org1', '2026-11', 'a.pdf', at, 'ndoo'))
   })
 
+  it('keeps the Operations performance report under reports/operations/, beside the monthly ones', () => {
+    const at = new Date('2026-12-02T09:00:00Z')
+    expect(reportFileKey('opsperf', 'org1', '2026-11', 'Operations-Performance-Report-KASULU-2026-11.pdf', at, 'ndoo'))
+      .toMatch(/^ndoo\/reports\/operations\/org1\/2026-11\/20261202-090000-[0-9a-f]{12}-[\w.-]+\.pdf$/)
+    expect(createReportFileQuerySchema.safeParse({ ...q, kind: 'opsperf' }).success).toBe(true)
+    expect(listReportFilesQuerySchema.safeParse({ kind: 'opsperf', period: '2026-11' }).success).toBe(true)
+  })
+
   it('names end .pdf and are safe; only a PDF is a PDF', () => {
     expect(pdfName('../x/Report (Nov)')).toBe('Report_Nov_.pdf')
     expect(pdfName('Report.PDF')).toBe('Report.PDF')
