@@ -1,7 +1,7 @@
 import type { RequestHandler } from 'express'
 import { sendSuccess } from '../../core/response/response.js'
 import * as svc from './planner.service.js'
-import { workPlansForMap, usualPumpsFor, factoryFuelFor, factoryFuelRefillsFor, factoryFuelShiftsFor, keptShiftsFor, factoryOperatorsFor, factorySupervisorsFor, planSubmissionsFor } from './work-plans.service.js'
+import { workPlansForMap, usualPumpsFor, factoryFuelFor, factoryFuelRefillsFor, factoryFuelShiftsFor, keptShiftsFor, factoryOperatorsFor, factorySupervisorsFor, planSubmissionsFor, factoryOpsFor } from './work-plans.service.js'
 import { tankDays as tankDaysFor } from './tank-days.js'
 import { workPlanUpdatesFor } from './work-plan-watch.js'
 import type { PreviewSheet, SaveSheet, PlanListQuery, StopUpdate, PlanList, CustomerFence, WorkPlansQuery, PlanSubmissionsQuery, FactoryFuelQuery, FactoryFuelRefillsQuery, FuellingPlanQuery } from './planner.schema.js'
@@ -114,6 +114,14 @@ export const factoryFuel: RequestHandler = async (req, res, next) => {
   try {
     const q = req.query as unknown as FactoryFuelQuery
     sendSuccess(res, await factoryFuelFor(p(req, 'orgId'), q.from, q.to))
+  } catch (err) { next(err) }
+}
+
+/** Reports › Operations performance: FactorySuite's vouchers, plans, output and field records of a month (factory-ops.ts). */
+export const factoryOps: RequestHandler = async (req, res, next) => {
+  try {
+    const q = req.query as unknown as FactoryFuelQuery
+    sendSuccess(res, await factoryOpsFor(p(req, 'orgId'), q.from, q.to))
   } catch (err) { next(err) }
 }
 

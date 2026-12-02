@@ -43,6 +43,7 @@ import type { RefillTank } from './fuel-refills.js'
 import { Prisma } from '../../../generated/prisma/client.js'
 import { addDays, buildPlanSubmissions, type PlanSubmissions } from './plan-submissions.js'
 import { issueChunks, issueReadFrom, keptIssues, mergeIssues, ISSUE_ROW_LIMIT } from './fuel-issues.js'
+import { buildFactoryOps, dayChunks, requestFrom, OPS_ROW_LIMIT, type FactoryOps } from './factory-ops.js'
 
 const FACTORY_OF_ORG: Record<string, string> = Object.fromEntries(
   Object.entries(MACHINE_FACTORY_TO_ORG).map(([factory, org]) => [org, factory]),
@@ -127,7 +128,7 @@ const str = (v: unknown) => (typeof v === 'string' && v ? v : null)
 export async function workPlansChanged(event: string, data: unknown): Promise<number> {
   const factory = eventFactory(data)
   const factories = factory ? [factory] : Object.keys(MACHINE_FACTORY_TO_ORG)
-  for (const c of [cache, extrasCache, fuelCache, submissionsCache]) {
+  for (const c of [cache, extrasCache, fuelCache, submissionsCache, opsCache]) {
     for (const key of c.keys()) {
       if (factories.some(f => key.startsWith(`${f}|`))) c.delete(key)
     }
@@ -250,6 +251,62 @@ export async function factoryFuelFor(orgId: string, from: string, to: string): P
     out.catch(() => fuelCache.delete(key))
   }
   const out = await fuelCache.get(key)!.out
+  return { ...out, fetchedAt: new Date().toISOString() }
+}
+
+/**
+ * Reports › Operations performance (Mufindi, operator 2026-12-02): the month's
+ * pump fill vouchers with the requests they answered, the plan headers and
+ * the plans sent on time, planned output, field records and the work
+ * locations' fences, and the machine register (factory-ops.ts). The fills and requests are read a week
+ * at a time, under the feeds' 1000-row limit; a read that still comes back
+ * full is named in `capped`. The vouchers, plans and requests are the report,
+ * so their failure is an error; a field feed that fails counts as unknown.
+ * Cached like the Fuel page's read and cleared by the same work plan hooks.
+ */
+const opsCache = new Map<string, { at: number; out: Promise<FactoryOps> }>()
+export type FactoryOpsForPage = (FactoryOps & { fetchedAt: string }) | { factory: null; from: string; to: string }
+
+export async function factoryOpsFor(orgId: string, from: string, to: string): Promise<FactoryOpsForPage> {
+  const org = await prisma.organisation.findUnique({ where: { id: orgId }, select: { code: true } })
+  const factory = org ? FACTORY_OF_ORG[org.code] : undefined
+  if (!factory || !client().isConfigured) return { factory: null, from, to }
+
+  const key = `${factory}|${from}|${to}|${orgId}`
+  const hit = opsCache.get(key)
+  if (!hit || Date.now() - hit.at >= CACHE_MS) {
+    const capped: string[] = []
+    const chunked = <T>(what: string, start: string, read: (a: string, b: string) => Promise<T[]>): Promise<T[]> =>
+      Promise.all(dayChunks(start, to).map(([a, b]) => read(a, b).then((rows) => {
+        if (rows.length >= OPS_ROW_LIMIT) capped.push(`${what} ${a} to ${b}`)
+        return rows
+      }))).then(parts => parts.flat())
+    const soft = <T>(read: Promise<T[]>, what: string): Promise<T[] | null> => read.catch((err: unknown) => {
+      logger.warn({ err, factory, from, to }, `FactorySuite ${what} unavailable for the Operations report`)
+      return null
+    })
+    const out = Promise.all([
+      chunked('fills', from, (a, b) => client().listSivs(a, b, factory)),
+      chunked('requests', requestFrom(from), (a, b) => client().listFuelRequests(a, b, factory)),
+      client().listWorkPlans(from, to, factory),
+      soft(client().listFieldRecords('audits', from, to, factory), 'field audits'),
+      soft(client().listFieldRecords('checks', from, to, factory), 'field checks'),
+      soft(client().listFieldRecords('sightings', from, to, factory), 'field sightings'),
+      prisma.geofence.findMany({
+        where: { organisationId: orgId, ...LIVE_FENCE },
+        select: { id: true, name: true, isActive: true, type: true, polygonCoords: true, centerLat: true, centerLng: true, radiusM: true },
+      }),
+      client().listMachines(),
+    ]).then(([sivs, requests, plans, audits, checks, sightings, fences, machines]) => buildFactoryOps({
+      factory, from, to, sivs, requests, plans, audits, checks, sightings,
+      fences: fences.map(f => ({ ...f, type: String(f.type) })),
+      machines,
+      capped,
+    }))
+    opsCache.set(key, { at: Date.now(), out })
+    out.catch(() => opsCache.delete(key))
+  }
+  const out = await opsCache.get(key)!.out
   return { ...out, fetchedAt: new Date().toISOString() }
 }
 

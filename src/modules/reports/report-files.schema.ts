@@ -4,8 +4,9 @@
  */
 import { z } from 'zod'
 
-/** The reports that can be filed, and the folder each is kept under in {prefix}/reports/. */
-export const REPORT_FILE_FOLDERS = { monthly2: 'monthly' } as const
+/** The reports that can be filed, and the folder each is kept under in {prefix}/reports/: the Monthly
+ *  report, and Mufindi's Operations performance report (2 Dec 2026). */
+export const REPORT_FILE_FOLDERS = { monthly2: 'monthly', opsperf: 'operations' } as const
 export const REPORT_FILE_KINDS = Object.keys(REPORT_FILE_FOLDERS) as [keyof typeof REPORT_FILE_FOLDERS, ...(keyof typeof REPORT_FILE_FOLDERS)[]]
 
 /** The most a filed PDF may weigh. A month's executive report on the letterhead is a few MB. */
