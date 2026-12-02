@@ -43,6 +43,7 @@
     "preview:work-plans": "cross-env DOTENV_CONFIG_PATH=.env tsx prisma/preview-factorysuite-work-plans.ts",
     "sync:drivers": "cross-env DOTENV_CONFIG_PATH=.env tsx prisma/sync-drivers.ts",
     "seed:org": "cross-env DOTENV_CONFIG_PATH=.env tsx prisma/seed-org.ts",
+    "sync:gpsiot": "cross-env DOTENV_CONFIG_PATH=.env tsx prisma/sync-gpsiot.ts",
     "sync:wialon": "cross-env DOTENV_CONFIG_PATH=.env tsx prisma/sync-wialon.ts --org=KASULU",
     "sync:menengai": "cross-env DOTENV_CONFIG_PATH=.env tsx prisma/sync-wialon.ts --org=MENENGAI",
     "sync:westsugar": "cross-env DOTENV_CONFIG_PATH=.env tsx prisma/sync-wialon.ts --org=WESTSUGAR",
