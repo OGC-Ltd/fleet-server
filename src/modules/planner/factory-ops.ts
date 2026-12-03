@@ -115,8 +115,15 @@ export interface FactoryOps {
   field: OpsField
   places: OpsPlace[]
   roads: { name: string; line: [number, number][] }[]
-  /** Every machine on the register: its category, and its rate (L/h for HOUR, km/L for KM_PER_LITRE) */
-  register: { reference: string; category: string | null; basis: string | null; rate: number | null }[]
+  /**
+   * Every machine on the register: its category, its rate (L/h for HOUR, km/L for KM_PER_LITRE), and its
+   * status now ("AVAILABLE", "BROKEN_DOWN", "IN_WORKSHOP") with the day it went down and why. The status is
+   * the register's at the read, so a machine repaired since shows no down day.
+   */
+  register: {
+    reference: string; category: string | null; basis: string | null; rate: number | null
+    status: string | null; downSince: string | null; downReason: string | null
+  }[]
   /** A read came back at the row limit, so a figure may be short */
   capped: string[]
 }
@@ -316,6 +323,7 @@ export function buildFactoryOps(o: {
     roads,
     register: (o.machines ?? []).filter(mine).filter(m => text(m.reference)).map(m => ({
       reference: m.reference.trim(), category: text(m.category), basis: text(m.consumptionBasis), rate: num(m.expectedConsumption),
+      status: text(m.status), downSince: text(m.downSince), downReason: text(m.downReason),
     })),
     capped: o.capped ?? [],
   }

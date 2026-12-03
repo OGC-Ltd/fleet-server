@@ -157,15 +157,16 @@ describe('buildFactoryOps', () => {
     expect(out.roads).toEqual([{ name: 'Main Haulage road from Factory to Zone3', line: [[30.4, -4.0], [30.41, -4.01]] }])
   })
 
-  it('carries the register’s category and rate for every machine of the factory', () => {
+  it('carries the register’s category, rate and down status for every machine of the factory', () => {
     const machines = [
-      { id: 'm1', factoryCode: F, reference: 'EX-05 ', category: 'Excavator', consumptionBasis: 'HOUR', expectedConsumption: 15 },
-      { id: 'm2', factoryCode: F, reference: 'T895DSZ', category: null, consumptionBasis: 'KM_PER_LITRE', expectedConsumption: null },
+      { id: 'm1', factoryCode: F, reference: 'EX-05 ', category: 'Excavator', consumptionBasis: 'HOUR', expectedConsumption: 15,
+        status: 'BROKEN_DOWN', downSince: '2026-11-16', downReason: 'Final drive problem' },
+      { id: 'm2', factoryCode: F, reference: 'T895DSZ', category: null, consumptionBasis: 'KM_PER_LITRE', expectedConsumption: null, status: 'AVAILABLE' },
       { id: 'm3', factoryCode: 'SANDBOX', reference: 'X-1', category: 'Truck', consumptionBasis: 'HOUR', expectedConsumption: 9 },
     ]
     expect(buildFactoryOps({ ...base, machines }).register).toEqual([
-      { reference: 'EX-05', category: 'Excavator', basis: 'HOUR', rate: 15 },
-      { reference: 'T895DSZ', category: null, basis: 'KM_PER_LITRE', rate: null },
+      { reference: 'EX-05', category: 'Excavator', basis: 'HOUR', rate: 15, status: 'BROKEN_DOWN', downSince: '2026-11-16', downReason: 'Final drive problem' },
+      { reference: 'T895DSZ', category: null, basis: 'KM_PER_LITRE', rate: null, status: 'AVAILABLE', downSince: null, downReason: null },
     ])
   })
 
