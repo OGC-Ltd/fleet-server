@@ -8,12 +8,17 @@
  * FactorySuite's board for 8–21 Nov 2026:
  *  - CANCELLED plans do not count.
  *  - The furthest stage wins: approved, then sent, then sent back, then draft.
+ *    "Sent" is a SUBMITTED plan, or one FactorySuite marks MISSED (its day
+ *    passed before anyone decided it): the department sent it either way
+ *    (user 2026-12-03; before, a MISSED plan read as no plan at all).
  *    "Sent back" is a REJECTED or WITHDRAWN plan, or a DRAFT that was sent
  *    once (it carries submittedAt), i.e. sent and returned, not sent again.
  *  - Late: a plan at that stage was sent after 16:00 the day before. FactorySuite
  *    stamps submittedAt in its local wall clock (EAT) with no offset, so it is
  *    compared as text with `${dayBefore}T16:00`.
  *  - On time: days a department's plan was sent (or approved) and not late.
+ *  - First on time: the stage's first plan was sent by 16:00, so on a late day
+ *    only a plan added after the cut-off was late (user 2026-12-03).
  */
 
 import type { RaiFactorySuiteWorkPlanRow } from '../../providers/raifactorysuite/raifactorysuite.client.js'
@@ -42,6 +47,8 @@ export interface SubmissionCell {
   state:       SubmissionState
   /** The latest send among the plans at that stage (local wall clock). */
   submittedAt: string | null
+  /** The stage's first plan was sent by the cut-off: a late day whose own plan was on time. */
+  firstOnTime: boolean
   plans:       SubmissionPlan[]
 }
 
@@ -76,25 +83,27 @@ const isSentBack = (p: RaiFactorySuiteWorkPlanRow) =>
 const lateFor = (day: string, submittedAt: string | null | undefined) =>
   Boolean(submittedAt) && submittedAt!.slice(0, 16) > `${addDays(day, -1)}T${String(DUE_HOUR).padStart(2, '0')}:00`
 
-export function cellState(day: string, plans: RaiFactorySuiteWorkPlanRow[]): { state: SubmissionState; submittedAt: string | null } {
+export function cellState(day: string, plans: RaiFactorySuiteWorkPlanRow[]): { state: SubmissionState; submittedAt: string | null; firstOnTime: boolean } {
   const live = plans.filter(p => p.status !== 'CANCELLED')
   const latest = (ps: RaiFactorySuiteWorkPlanRow[]) =>
     ps.map(p => p.submittedAt ?? null).filter((s): s is string => Boolean(s)).sort().at(-1) ?? null
+  // Any plan at the stage sent by the cut-off means its first one was
+  const firstOnTime = (ps: RaiFactorySuiteWorkPlanRow[]) => ps.some(p => !lateFor(day, p.submittedAt))
 
   const approved = live.filter(p => p.status === 'APPROVED')
   if (approved.length) {
     const late = approved.some(p => lateFor(day, p.submittedAt))
-    return { state: late ? 'approved_late' : 'approved', submittedAt: latest(approved) }
+    return { state: late ? 'approved_late' : 'approved', submittedAt: latest(approved), firstOnTime: firstOnTime(approved) }
   }
-  const sent = live.filter(p => p.status === 'SUBMITTED')
+  const sent = live.filter(p => p.status === 'SUBMITTED' || p.status === 'MISSED')
   if (sent.length) {
     const late = sent.some(p => lateFor(day, p.submittedAt))
-    return { state: late ? 'sent_late' : 'sent', submittedAt: latest(sent) }
+    return { state: late ? 'sent_late' : 'sent', submittedAt: latest(sent), firstOnTime: firstOnTime(sent) }
   }
   const back = live.filter(isSentBack)
-  if (back.length) return { state: 'sent_back', submittedAt: latest(back) }
-  if (live.some(p => p.status === 'DRAFT')) return { state: 'draft', submittedAt: null }
-  return { state: 'none', submittedAt: null }
+  if (back.length) return { state: 'sent_back', submittedAt: latest(back), firstOnTime: false }
+  if (live.some(p => p.status === 'DRAFT')) return { state: 'draft', submittedAt: null, firstOnTime: false }
+  return { state: 'none', submittedAt: null, firstOnTime: false }
 }
 
 const SENT: SubmissionState[] = ['approved', 'approved_late', 'sent', 'sent_late']
@@ -134,7 +143,7 @@ export function buildPlanSubmissions(factory: string, day: string, plans: RaiFac
     onTime[dept] = 0
     for (const d of days) {
       const ps = byCell.get(`${dept}|${d}`) ?? []
-      const { state, submittedAt } = cellState(d, ps)
+      const { state, submittedAt, firstOnTime } = cellState(d, ps)
       if (ON_TIME.includes(state)) onTime[dept]! += 1
       if (SENT.includes(state)) sent[d]! += 1
       cells.push({
@@ -142,6 +151,7 @@ export function buildPlanSubmissions(factory: string, day: string, plans: RaiFac
         day: d,
         state,
         submittedAt,
+        firstOnTime,
         plans: ps
           .filter(p => p.status !== 'CANCELLED')
           .map(p => ({

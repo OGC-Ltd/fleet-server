@@ -17,12 +17,33 @@ describe('cellState', () => {
   it('approved but sent after 16:00 is late (FACTORY 19 Nov, 20:04)', () => {
     expect(cellState('2026-11-19', [plan('FACTORY', '2026-11-19', 'APPROVED', '2026-11-18T20:04:47.2')]).state).toBe('approved_late')
   })
-  it('one late plan makes the day late (ROADS 18 Nov)', () => {
+  it('one late plan makes the day late, though its first plan was on time (ROADS 18 Nov)', () => {
     const s = cellState('2026-11-18', [
       plan('ROADS', '2026-11-18', 'APPROVED', '2026-11-16T11:21:07'),
       plan('ROADS', '2026-11-18', 'APPROVED', '2026-11-17T20:43:19'),
     ])
-    expect(s).toEqual({ state: 'approved_late', submittedAt: '2026-11-17T20:43:19' })
+    expect(s).toEqual({ state: 'approved_late', submittedAt: '2026-11-17T20:43:19', firstOnTime: true })
+  })
+  it('first on time only when a plan at the deciding stage was sent by the cut-off (LAND DEV 25 Nov)', () => {
+    expect(cellState('2026-11-25', [
+      plan('LAND DEV', '2026-11-25', 'APPROVED', '2026-11-24T09:26:33.230849'),
+      plan('LAND DEV', '2026-11-25', 'APPROVED', '2026-11-25T17:00:23.908499'),
+    ])).toMatchObject({ state: 'approved_late', firstOnTime: true })
+    expect(cellState('2026-11-19', [plan('FACTORY', '2026-11-19', 'APPROVED', '2026-11-18T20:04:47.2')]).firstOnTime).toBe(false)
+    expect(cellState('2026-11-20', [plan('CIVIL', '2026-11-20', 'APPROVED', '2026-11-19T15:53:45.96')]).firstOnTime).toBe(true)
+    expect(cellState('2026-11-20', [plan('LAND DEV', '2026-11-20', 'DRAFT')]).firstOnTime).toBe(false)
+  })
+  it('a plan FactorySuite marks MISSED (no decision before its day) was sent: on time or late by when it was sent', () => {
+    expect(cellState('2026-11-13', [
+      plan('AGRICULTURE', '2026-11-13', 'MISSED', '2026-11-12T14:32:56.604006'),
+      plan('AGRICULTURE', '2026-11-13', 'MISSED', '2026-11-12T14:33:28.581337'),
+    ])).toEqual({ state: 'sent', submittedAt: '2026-11-12T14:33:28.581337', firstOnTime: true })
+    expect(cellState('2026-11-13', [plan('IRRIGATION', '2026-11-13', 'MISSED', '2026-11-12T23:07:50.243079')]).state).toBe('sent_late')
+    // an approved plan still decides the day
+    expect(cellState('2026-11-29', [
+      plan('AGRICULTURE', '2026-11-29', 'APPROVED', '2026-11-28T10:00:00'),
+      plan('AGRICULTURE', '2026-11-29', 'MISSED', '2026-11-29T15:18:43.465961'),
+    ]).state).toBe('approved')
   })
   it('sent and waiting: on time or late', () => {
     expect(cellState('2026-11-13', [plan('AGRICULTURE', '2026-11-13', 'SUBMITTED', '2026-11-12T14:33:28')]).state).toBe('sent')
@@ -75,6 +96,7 @@ describe('buildPlanSubmissions', () => {
   it('the cell carries its plans', () => {
     const c = b.cells.find(x => x.department === 'FACTORY' && x.day === '2026-11-20')!
     expect(c.state).toBe('approved_late')
+    expect(c.firstOnTime).toBe(false)
     expect(c.plans).toHaveLength(1)
     expect(c.plans[0]!.submittedAt).toBe('2026-11-19T21:19:52')
   })
