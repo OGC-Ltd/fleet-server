@@ -129,6 +129,21 @@ describe('buildFactoryOps', () => {
     ])
   })
 
+  it('gives the same planned output line by line, with the machine, activity and planned hours and km', () => {
+    const plans = [
+      plan('ROADS', '2026-11-20', 'APPROVED', null, [
+        line({ machine: 'WB-03 ', activity: 'Spraying Water', expectedOutput: 80000, outputUnit: 'Km', plannedHours: 8, plannedKm: 200 }),
+        line({ expectedOutput: 3, outputUnit: null, unit: 'Trips', plannedHours: null }),
+        line({ expectedOutput: 9, outputUnit: 'Mtrs', active: false }), line({ expectedOutput: 0, outputUnit: 'Mtrs' }),
+      ]),
+      plan('ROADS', '2026-11-21', 'DRAFT', null, [line({ expectedOutput: 1000, outputUnit: 'Mtrs' })]),
+    ]
+    expect(buildFactoryOps({ ...base, plans }).outputLines).toEqual([
+      { department: 'ROADS', day: '2026-11-20', machine: 'WB-03', activity: 'Spraying Water', unit: 'Km', quantity: 80000, plannedHours: 8, plannedKm: 200 },
+      { department: 'ROADS', day: '2026-11-20', machine: 'EX-01', activity: 'Digging', unit: 'Trips', quantity: 3, plannedHours: null, plannedKm: null },
+    ])
+  })
+
   it('counts field records in the month and those entered as Test Data; a feed that failed is unknown', () => {
     const out = buildFactoryOps({
       ...base,
