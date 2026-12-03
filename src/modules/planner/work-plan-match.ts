@@ -150,6 +150,29 @@ export interface MapWorkPlans {
   locations: Array<{ name: string; fenceId: string | null; fenceName: string | null }>
   /** Machines on the plans with no vehicle of ours (hired trucks, no GPS). */
   unplacedMachines: string[]
+  /** FactorySuite's own Control Room figures for the day. */
+  factorySuite: FactorySuiteDayFigures
+}
+
+/**
+ * FactorySuite's own figures for the day, as its Control Room and Work Plans
+ * print them (operator 2026-12-04: "factorysuite has 145", "you can see 148
+ * machines"). They count plan lines and fuel requests, one per machine per
+ * shift, over every department; the map counts machines. On 4 Dec: 148 lines,
+ * 145 approved for the day, 3 awaiting decision, 8 vehicle requests.
+ * The request figures are null when FactorySuite's requests could not be read.
+ */
+export interface FactorySuiteDayFigures {
+  /** Its Work Plans "machines": the lines on the day's approved plans. */
+  linesOnApproved: number
+  /** "Approved for the day": the day's approved fuel requests, plan lines' and vehicle requests'. */
+  approvedForDay: number | null
+  /** Of those, vehicle requests: no plan line of the day names their machine and shift. */
+  approvedVehicleRequests: number | null
+  /** "Awaiting decision": plan lines' fuel requests waiting in its approval queue. */
+  awaitingDecision: number | null
+  /** "Vehicle requests": vehicle requests waiting for a decision. */
+  vehicleRequests: number | null
 }
 
 export interface PumpIssue {
@@ -193,6 +216,44 @@ export function pumpIssue(i: RaiFactorySuiteFuelIssueRow): PumpIssue {
  *  and shift, not by the line's id. */
 export const requestKey = (machine: string, day: string, shift: number | null | undefined): string =>
   `${foldName(machine)}|${day}|${shift ?? 1}`
+
+/** Plan and fuel request statuses that are not approved: waiting, sent back or withdrawn. */
+const NOT_APPROVED = new Set(['', 'DRAFT', 'SUBMITTED', 'PENDING', 'REJECTED', 'CANCELLED', 'WITHDRAWN'])
+/**
+ * Whether a plan's or a fuel request's status is an approved one. The site's
+ * lib/workPlanMap approvedStatus mirrors it: change one, change the other.
+ */
+export const isApprovedStatus = (status: string | null | undefined): boolean =>
+  !NOT_APPROVED.has(String(status ?? '').trim().toUpperCase())
+/** A fuel request refused or withdrawn: out of FactorySuite's approval queue. */
+const SENT_BACK = /^(REJECTED|CANCELLED|WITHDRAWN)$/
+
+/** FactorySuite's own figures for the day (FactorySuiteDayFigures) from its plans and fuel requests. */
+export function factorySuiteFigures(
+  day: string,
+  plans: Array<Pick<MapWorkPlan, 'status'> & { lines: Array<Pick<MapWorkPlanLine, 'machine' | 'shiftNo'>> }>,
+  requests: RaiFactorySuiteFuelRequestRow[] | undefined,
+): FactorySuiteDayFigures {
+  let linesOnApproved = 0
+  for (const p of plans) if (isApprovedStatus(p.status)) linesOnApproved += p.lines.length
+  if (!requests) return { linesOnApproved, approvedForDay: null, approvedVehicleRequests: null, awaitingDecision: null, vehicleRequests: null }
+  // A request on a plan line is in its approval queue; one no line names is a
+  // vehicle request (Transport's buses, Security), as factory-fuel tells them apart
+  const onLine = new Set(plans.flatMap(p => p.lines.map(l => requestKey(l.machine, day, l.shiftNo))))
+  const out = { linesOnApproved, approvedForDay: 0, approvedVehicleRequests: 0, awaitingDecision: 0, vehicleRequests: 0 }
+  for (const r of requests) {
+    if (r.planDate !== day) continue
+    const planned = onLine.has(requestKey(r.machine, r.planDate, r.shift))
+    if (isApprovedStatus(r.status)) {
+      out.approvedForDay += 1
+      if (!planned) out.approvedVehicleRequests += 1
+    } else if (!SENT_BACK.test(String(r.status ?? '').trim().toUpperCase())) {
+      if (planned) out.awaitingDecision += 1
+      else out.vehicleRequests += 1
+    }
+  }
+  return out
+}
 
 /** The register's status as the card says it; AVAILABLE says nothing. */
 const STATUS_FLAG: Record<string, string> = { BROKEN_DOWN: 'Broken down', IN_WORKSHOP: 'In the workshop', WORKSHOP: 'In the workshop' }
@@ -320,5 +381,6 @@ export function buildMapWorkPlans(
     plans,
     locations: [...locations.values()].sort((a, b) => a.name.localeCompare(b.name)),
     unplacedMachines: [...unplaced].sort(),
+    factorySuite: factorySuiteFigures(day, plans, extras.requests),
   }
 }

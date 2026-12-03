@@ -149,3 +149,35 @@ describe('buildMapWorkPlans: the plan card', () => {
     expect(out.plans[0]!.lines[0]).toMatchObject({ flags: [], downReason: null })
   })
 })
+
+describe('buildMapWorkPlans: FactorySuite\'s own figures (operator 2026-12-04: "factorysuite has 145", "148 machines")', () => {
+  const line = (id: string, machine: string, shiftNo = 1) => ({
+    id, taskId: `T-${id}`, machine, activity: 'Haulage', workLocation: 'Zone 4', shiftNo,
+    shiftStart: shiftNo === 1 ? '06:00:00' : '18:00:00', plannedHours: 10, active: true,
+  })
+  const plan = (id: string, status: string, lines: Array<ReturnType<typeof line>>): RaiFactorySuiteWorkPlanRow => ({
+    id, factoryCode: 'M', planCode: `WP-${id}`, department: 'IRRIGATION', startDate: '2026-12-04', endDate: '2026-12-04', status, lines,
+  })
+  const req = (machine: string, status: string, shift = 1, planDate = '2026-12-04') => ({ id: `${machine}-${shift}-${status}`, machine, planDate, shift, status })
+
+  it('counts lines on approved plans, approved requests, and waiting requests on a plan line or on none (4 Dec: 148, 145, 3, 8)', () => {
+    const rows = [
+      plan('a', 'APPROVED', [line('1', 'EX-01', 1), line('2', 'EX-01', 2), line('3', 'EX-04'), line('4', 'FT-03')]),
+      plan('s', 'SUBMITTED', [line('5', 'GR-01')]),
+    ]
+    const requests = [
+      req('EX-01', 'APPROVED', 1), req('EX-01', 'APPROVED', 2),   // one machine on both shifts: two, as FactorySuite counts
+      req('EX-04', 'PENDING'),                                     // in the approval queue
+      req('FT-03', 'REJECTED'),                                    // sent back: in neither
+      req('T971AMZ', 'PENDING'), req('KSPBUS-01', 'APPROVED'),     // vehicle requests: no plan line names them
+      req('EX-09', 'APPROVED', 1, '2026-12-05'),                   // another day
+    ]
+    const out = buildMapWorkPlans('2026-12-04', 'M', rows, [], FENCES, { requests })
+    expect(out.factorySuite).toEqual({ linesOnApproved: 4, approvedForDay: 3, approvedVehicleRequests: 1, awaitingDecision: 1, vehicleRequests: 1 })
+  })
+
+  it('says nothing of fuel requests it could not read, rather than none', () => {
+    const out = buildMapWorkPlans('2026-12-04', 'M', [plan('a', 'APPROVED', [line('1', 'EX-01')])], [], FENCES)
+    expect(out.factorySuite).toEqual({ linesOnApproved: 1, approvedForDay: null, approvedVehicleRequests: null, awaitingDecision: null, vehicleRequests: null })
+  })
+})

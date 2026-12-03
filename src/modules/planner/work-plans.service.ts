@@ -65,25 +65,26 @@ export function eatToday(now = Date.now()): string {
 /** The register and the day's fuel requests, for the map's plan card. They
  *  share the plans' cache life, and a failure of either only leaves the card
  *  without what it would have added. */
-type Extras = { machines: RaiFactorySuiteMachineRow[]; requests: RaiFactorySuiteFuelRequestRow[]; issues: RaiFactorySuiteFuelIssueRow[] }
+/** The card's extras. `requests` is undefined when FactorySuite's could not be read, so the day's request figures say so rather than read 0. */
+type Extras = { machines: RaiFactorySuiteMachineRow[]; requests: RaiFactorySuiteFuelRequestRow[] | undefined; issues: RaiFactorySuiteFuelIssueRow[] }
 const extrasCache = new Map<string, { at: number; extras: Promise<Extras> }>()
 function extrasFor(factory: string, day: string): Promise<Extras> {
   const key = `${factory}|${day}`
   const hit = extrasCache.get(key)
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.extras
-  const soft = <T>(read: Promise<T[]>, what: string): Promise<T[]> => read.catch((err: unknown) => {
+  const soft = <T>(read: Promise<T[]>, what: string): Promise<T[] | undefined> => read.catch((err: unknown) => {
     logger.warn({ err, factory, day }, `FactorySuite ${what} unavailable for the work plan card`)
     extrasCache.delete(key)
-    return []
+    return undefined
   })
   const extras = Promise.all([
     soft(client().listMachines(), 'machine register'),
     soft(client().listFuelRequests(day, day, factory), 'fuel requests'),
     soft(client().listFuelIssues(day, day, factory), 'fuel issues'),
   ]).then(([machines, requests, issues]) => ({
-    machines: machines.filter(m => !m.factoryCode || m.factoryCode === factory),
+    machines: (machines ?? []).filter(m => !m.factoryCode || m.factoryCode === factory),
     requests,
-    issues,
+    issues: issues ?? [],
   }))
   extrasCache.set(key, { at: Date.now(), extras })
   return extras
