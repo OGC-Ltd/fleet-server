@@ -30,17 +30,13 @@
  */
 
 import type { FactoryFuel, FuelMachine } from './factory-fuel.js'
-import { foldName } from './work-plan-match.js'
+import { foldName, isApprovedStatus as approved } from './work-plan-match.js'
 
 export const FUELLING_STATUSES = ['Fuelling now', 'Short', 'Over', 'Not fuelled', 'As planned'] as const
 export type FuellingStatus = typeof FUELLING_STATUSES[number]
 
 /** Within this share of the planned litres is As planned. */
 export const AS_PLANNED_SHARE = 0.1
-
-/** Plan statuses that have not been approved, or were withdrawn: not planned. */
-const NOT_APPROVED = new Set(['', 'DRAFT', 'SUBMITTED', 'PENDING', 'REJECTED', 'CANCELLED', 'WITHDRAWN'])
-const approved = (status: string | null | undefined) => !NOT_APPROVED.has(String(status ?? '').trim().toUpperCase())
 
 export interface FuellingMachine {
   /** The day it was planned for (a range lists a machine once for each day it was planned). */
