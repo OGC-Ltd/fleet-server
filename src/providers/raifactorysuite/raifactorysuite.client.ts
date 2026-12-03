@@ -455,8 +455,10 @@ export interface RaiFactorySuiteSivRow {
 
 /**
  * FactorySuite's field records — `GET /field/audits`, `/field/checks` and
- * `/field/sightings` (`from`/`to` needed). Only counted here: in November 2026
- * every audit and check was entered by "Test Data". Dates are offsetless EAT.
+ * `/field/sightings` (`from`/`to` needed). Audits and checks are only counted
+ * here: in November 2026 every one was entered by "Test Data". A sighting is a
+ * supervisor seeing a machine at work, placed against its planned area. Dates
+ * are offsetless EAT.
  */
 export interface RaiFactorySuiteFieldRow {
   id:           string
@@ -466,6 +468,12 @@ export interface RaiFactorySuiteFieldRow {
   seenAt?:      string | null
   auditor?:     string | null
   checkedBy?:   string | null
+  department?:  string | null
+  supervisor?:  string | null
+  machine?:     string | null
+  /** A sighting inside the machine's planned area; null when the line named no area. */
+  insidePlannedArea?: boolean | null
+  metresOutside?:     number | null
   [field: string]: unknown
 }
 

@@ -93,7 +93,9 @@ describe('buildFactoryOps', () => {
     const plans = [
       plan('CIVIL', '2026-11-29', 'APPROVED', '2026-11-28T15:00:00', [], 'Dev Admin'),
       plan('CIVIL', '2026-11-30', 'APPROVED', '2026-11-29T18:00:00', [], 'Approver'),
+      plan('CIVIL', '2026-11-30', 'APPROVED', '2026-11-29T10:00:00', [], 'Approver'), // the day's first plan, on time
       plan('FACTORY', '2026-11-30', 'SUBMITTED', '2026-11-29T09:00:00'),
+      plan('FACTORY', '2026-11-29', 'MISSED', '2026-11-28T11:00:00'), // sent, never decided
       plan('FACTORY', '2026-11-28', 'CANCELLED', '2026-11-27T09:00:00'),
       plan('ROADS', '2026-10-31', 'APPROVED', '2026-10-30T09:00:00'),
     ]
@@ -101,12 +103,13 @@ describe('buildFactoryOps', () => {
     expect(out.onTime).toEqual({
       from: '2026-11-28', to: '2026-11-30', days: 3,
       departments: [
-        { department: 'CIVIL', onTime: 1, late: 1, none: 1 },
-        { department: 'FACTORY', onTime: 1, late: 0, none: 2 },
+        { department: 'CIVIL', onTime: 1, late: 1, lateAdded: 1, none: 1 },
+        { department: 'FACTORY', onTime: 2, late: 0, lateAdded: 0, none: 1 },
       ],
     })
     expect(out.plans.map(p => [p.day, p.status, p.reviewedBy])).toEqual([
-      ['2026-11-28', 'CANCELLED', null], ['2026-11-29', 'APPROVED', 'Dev Admin'], ['2026-11-30', 'APPROVED', 'Approver'], ['2026-11-30', 'SUBMITTED', null],
+      ['2026-11-28', 'CANCELLED', null], ['2026-11-29', 'APPROVED', 'Dev Admin'], ['2026-11-29', 'MISSED', null],
+      ['2026-11-30', 'APPROVED', 'Approver'], ['2026-11-30', 'APPROVED', 'Approver'], ['2026-11-30', 'SUBMITTED', null],
     ])
   })
 
@@ -151,7 +154,23 @@ describe('buildFactoryOps', () => {
       checks: [{ id: 'c1', recordedAt: '2026-11-05T08:00:00', checkedBy: 'Test Data' }],
       sightings: null,
     })
-    expect(out.field).toEqual({ audits: 2, auditsTest: 1, checks: 1, checksTest: 1, sightings: null })
+    expect(out.field).toEqual({ audits: 2, auditsTest: 1, checks: 1, checksTest: 1, sightings: null, sightingRows: null })
+  })
+
+  it('gives each sighting in the month, oldest first, with how far outside its planned area it was', () => {
+    const out = buildFactoryOps({
+      ...base,
+      sightings: [
+        { id: 's1', seenAt: '2026-11-17T11:29:08.926', department: 'IRRIGATION', supervisor: 'Sarah Mbago', machine: 'EX-21', insidePlannedArea: false, metresOutside: 5881 },
+        { id: 's2', seenAt: '2026-11-17T11:01:16.035', department: 'IRRIGATION', supervisor: ' Almachius Delisdedith ', machine: 'EX-03', insidePlannedArea: null, metresOutside: null },
+        { id: 's3', seenAt: '2026-10-31T09:00:00', department: 'ROADS', supervisor: 'Someone', machine: 'GR-01' },
+      ],
+    })
+    expect(out.field.sightings).toBe(2)
+    expect(out.field.sightingRows).toEqual([
+      { seenAt: '2026-11-17T11:01:16.035', department: 'IRRIGATION', supervisor: 'Almachius Delisdedith', machine: 'EX-03', inside: null, metresOutside: null },
+      { seenAt: '2026-11-17T11:29:08.926', department: 'IRRIGATION', supervisor: 'Sarah Mbago', machine: 'EX-21', inside: false, metresOutside: 5881 },
+    ])
   })
 
   it('places each approved work location at its fence, as the Live Map does, with road corridors beside', () => {

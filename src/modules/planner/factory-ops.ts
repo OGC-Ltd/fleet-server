@@ -15,7 +15,8 @@
  *    entered (`expectedOutput`, `outputUnit`), and line by line with the line's
  *    machine, activity and planned hours, so the report can judge each one.
  *  - Field audits, checks and sightings, counted, with those entered as
- *    "Test Data".
+ *    "Test Data"; and each sighting: when, the department, supervisor and
+ *    machine, and how far outside its planned area it was.
  *  - Each work location's geofence (work-plan-match.ts fenceForLocation, as the
  *    Live Map's Work plans places it) with its outline, and the organisation's
  *    road corridors, for the report's cover map.
@@ -86,7 +87,22 @@ export interface OpsOnTime {
   from: string
   to: string
   days: number
-  departments: { department: string; onTime: number; late: number; none: number }[]
+  /**
+   * `lateAdded`: late days whose first plan was on time, so only a plan added after the cut-off was late
+   * (user, 3 Dec 2026: 24 of November's 48 late days)
+   */
+  departments: { department: string; onTime: number; late: number; lateAdded: number; none: number }[]
+}
+
+/** A supervisor's sighting of a machine at work (EAT wall clock), against the machine's planned area */
+export interface OpsSighting {
+  seenAt: string
+  department: string | null
+  supervisor: string | null
+  machine: string | null
+  /** null: the line named no planned area */
+  inside: boolean | null
+  metresOutside: number | null
 }
 
 export interface OpsField {
@@ -95,6 +111,8 @@ export interface OpsField {
   checks: number | null
   checksTest: number | null
   sightings: number | null
+  /** The month's sightings one by one, oldest first (null: the feed failed) */
+  sightingRows: OpsSighting[] | null
 }
 
 /** One approved line's planned output as entered, with what the line planned for it */
@@ -273,6 +291,7 @@ export function buildFactoryOps(o: {
           department,
           onTime: cells.filter(c => c.state === 'approved' || c.state === 'sent').length,
           late: cells.filter(c => c.state === 'approved_late' || c.state === 'sent_late').length,
+          lateAdded: cells.filter(c => (c.state === 'approved_late' || c.state === 'sent_late') && c.firstOnTime).length,
           none: cells.filter(c => c.state === 'none' || c.state === 'draft' || c.state === 'sent_back').length,
         }
       }),
@@ -313,6 +332,16 @@ export function buildFactoryOps(o: {
     checks: checks?.length ?? null,
     checksTest: checks ? checks.filter(r => isTest(r.checkedBy)).length : null,
     sightings: sightings?.length ?? null,
+    sightingRows: sightings
+      ? sightings.map(r => ({
+        seenAt: String(r.seenAt ?? ''),
+        department: text(r.department),
+        supervisor: text(r.supervisor),
+        machine: text(r.machine),
+        inside: typeof r.insidePlannedArea === 'boolean' ? r.insidePlannedArea : null,
+        metresOutside: num(r.metresOutside),
+      })).sort((a, b) => a.seenAt.localeCompare(b.seenAt))
+      : null,
   }
 
   // Where the approved lines sent the machines: each location's fence, as the Live Map's Work plans places it
