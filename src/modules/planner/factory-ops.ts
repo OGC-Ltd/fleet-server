@@ -12,7 +12,8 @@
  *    departments' plans sent by 16:00 the day before (plan-submissions.ts),
  *    over every day from the month's first plan.
  *  - The approved lines' planned output, summed by department and unit as
- *    entered (`expectedOutput`, `outputUnit`).
+ *    entered (`expectedOutput`, `outputUnit`), and line by line with the line's
+ *    machine, activity and planned hours, so the report can judge each one.
  *  - Field audits, checks and sightings, counted, with those entered as
  *    "Test Data".
  *  - Each work location's geofence (work-plan-match.ts fenceForLocation, as the
@@ -96,6 +97,18 @@ export interface OpsField {
   sightings: number | null
 }
 
+/** One approved line's planned output as entered, with what the line planned for it */
+export interface OpsOutputLine {
+  department: string
+  day: string
+  machine: string | null
+  activity: string | null
+  unit: string | null
+  quantity: number
+  plannedHours: number | null
+  plannedKm: number | null
+}
+
 export interface OpsPlace {
   location: string
   fenceId: string
@@ -111,6 +124,11 @@ export interface FactoryOps {
   plans: OpsPlan[]
   /** Planned output on approved lines: department, the unit as entered, the quantity summed */
   output: { department: string; unit: string | null; quantity: number }[]
+  /**
+   * The same lines one by one, so a quantity no machine could deliver in its shift can be named (user, 3 Dec
+   * 2026: a water bowser's 80,000 km in 8 h, a pump's 24,000,000 L in 10 h)
+   */
+  outputLines: OpsOutputLine[]
   onTime: OpsOnTime | null
   field: OpsField
   places: OpsPlace[]
@@ -261,8 +279,9 @@ export function buildFactoryOps(o: {
     }
   }
 
-  // Planned output on the approved plans' active lines
+  // Planned output on the approved plans' active lines, summed and line by line
   const out = new Map<string, { department: string; unit: string | null; quantity: number }>()
+  const outputLines: OpsOutputLine[] = []
   for (const p of plans) {
     if (p.status !== 'APPROVED') continue
     for (const l of p.lines ?? []) {
@@ -274,6 +293,10 @@ export function buildFactoryOps(o: {
       const had = out.get(k)
       if (had) had.quantity += q
       else out.set(k, { department, unit, quantity: q })
+      outputLines.push({
+        department, day: p.startDate, machine: text(l.machine), activity: text(l.activity), unit, quantity: q,
+        plannedHours: num(l.plannedHours), plannedKm: num(l.plannedKm),
+      })
     }
   }
 
@@ -317,6 +340,7 @@ export function buildFactoryOps(o: {
     fills: [...fills.values()].sort((a, b) => a.day.localeCompare(b.day) || String(a.startedAt).localeCompare(String(b.startedAt))),
     plans: headers.sort((a, b) => a.day.localeCompare(b.day) || a.planCode.localeCompare(b.planCode)),
     output: [...out.values()],
+    outputLines,
     onTime,
     field,
     places,
