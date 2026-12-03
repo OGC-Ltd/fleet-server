@@ -5,7 +5,7 @@
  * drawn the way the Logbook's PDF is (usage-review.pdf): the two logos and a
  * cover head, a strip of the report's particulars, then
  *
- *   the opening sentence and five figure tiles;
+ *   the opening sentence and six figure tiles;
  *   Where Every Planned Machine Stands — the period's machines as one bar by status;
  *   Progress by Site — machines fuelled of machines planned, site by site;
  *   (no heading) Mufindi's planting plan, the estate drawing in black and white, each site
@@ -24,7 +24,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import PDFDocument from 'pdfkit'
-import { AS_PLANNED_SHARE, deliveredSub, fuellingLead, type FuellingPlan, type FuellingStatus } from './fuelling-plan.js'
+import { AS_PLANNED_SHARE, deliveredSub, fuellingLead, plannedSub, type FuellingPlan, type FuellingStatus } from './fuelling-plan.js'
 
 const C = {
   ink: '#121813',
@@ -255,23 +255,29 @@ export async function renderFuellingPlanPdf(p: FuellingPlan, o: { factoryName: s
     y = para(runs, y) + 8
   }
 
-  // ── five figure tiles ──
+  // ── six figure tiles ──
   {
     const tiles: { l: string; v: string; sub: string; c: string }[] = [
       { l: 'MACHINES FUELLED', v: nf(t.fuelled), sub: `${pct(t.fuelled, t.planned)} of ${nf(t.planned)} planned`, c: C.ink },
+      // The plan's litres beside what went in (operator 2026-12-03)
+      { l: 'LITRES PLANNED', v: nf(t.plannedL), sub: plannedSub(t), c: C.ink },
       { l: 'LITRES DELIVERED', v: nf(t.deliveredL), sub: deliveredSub(t), c: C.ink },
       { l: 'NOT FUELLED', v: nf(t.notFuelled), sub: t.fullTankWaiting ? `incl. ${nf(t.fullTankWaiting)} "full tank" plan${t.fullTankWaiting === 1 ? '' : 's'}` : t.fuellingNow ? `${nf(t.fuellingNow)} fuelling now` : `of ${nf(t.planned)} planned`, c: C.red },
       { l: 'FUELLED SHORT', v: nf(t.short), sub: t.short ? `${nf(t.shortfallL)} L under their plan` : 'none under plan', c: C.amberInk },
       { l: 'AS PLANNED', v: nf(t.asPlanned), sub: t.over ? `${nf(t.over)} over plan` : `within ${Math.round(AS_PLANNED_SHARE * 100)}% of plan`, c: C.green },
     ]
-    const gap = 8, cw = (W - gap * 4) / 5, ch = 66
+    // Six across: narrower than five, so the sub line may take three lines,
+    // and a long range's figure steps down a size rather than being cut short
+    const gap = 6, cw = (W - gap * (tiles.length - 1)) / tiles.length, ch = 74, tw = cw - 12
     tiles.forEach((tile, i) => {
       const x = M + i * (cw + gap)
       doc.rect(x, y, cw, ch).lineWidth(0.6).stroke(C.line)
       doc.rect(x, y, 3, ch).fill(tile.c)
-      line(tile.l, x + 10, y + 9, cw - 14, { font: F.bold, size: 6.6, color: C.sub })
-      line(tile.v, x + 10, y + 21, cw - 14, { font: F.bold, size: 21, color: tile.c })
-      doc.font(F.reg).fontSize(7).fillColor(C.sub).text(tile.sub, x + 10, y + 46, { width: cw - 16, height: 18, lineGap: 0.5 })
+      line(tile.l, x + 9, y + 9, tw, { font: F.bold, size: 6.6, color: C.sub })
+      let size = 21
+      while (size > 12 && doc.font(F.bold).fontSize(size).widthOfString(tile.v) > tw - 2) size -= 0.5
+      line(tile.v, x + 9, y + 21 + (21 - size) * 0.7, tw, { font: F.bold, size, color: tile.c })
+      doc.font(F.reg).fontSize(7).fillColor(C.sub).text(tile.sub, x + 9, y + 46, { width: tw - 2, height: 26, lineGap: 0.5 })
     })
     y += ch + 8
   }

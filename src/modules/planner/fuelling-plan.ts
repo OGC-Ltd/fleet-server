@@ -110,6 +110,8 @@ export interface FuellingPlan {
     fullTanks: number
     /** Litres planned on plans with a figure. */
     plannedL: number
+    /** Planned machines with a litre figure: the ones `plannedL` covers. */
+    withFigure: number
     /** Litres fuelled on every planned machine. */
     fuelledL: number
     /** Litres fuelled on plans with a figure: the share's top. */
@@ -289,6 +291,7 @@ export function buildFuellingPlan(
     fullTankWaiting: machines.filter(m => m.status === 'Not fuelled' && m.fullTank).length,
     fullTanks: machines.filter(m => m.fullTank).length,
     plannedL: sum(withFigure, m => m.plannedL ?? 0),
+    withFigure: withFigure.length,
     fuelledL: sum(machines, m => m.fuelledL),
     fuelledOnFiguresL: sum(withFigure, m => m.fuelledL),
     shortfallL: sum(machines.filter(m => m.status === 'Short'), m => -(m.diffL ?? 0)),
@@ -327,6 +330,16 @@ const fmt = (n: number) => Math.round(n).toLocaleString('en-GB')
  * litre went against a plan figure, else what the figure takes in besides
  * (25 Nov: 6,651 L, "incl. 691 L into full tanks").
  */
+/**
+ * The line under "Litres planned" (operator 2026-12-03: put the planned figure
+ * in the report): which machines the litres cover. A full tank has no figure,
+ * so it is left out of the total and said so.
+ */
+export function plannedSub(t: FuellingPlan['totals']): string {
+  if (t.fullTanks > 0) return `excl. ${fmt(t.fullTanks)} "full tank" plan${t.fullTanks === 1 ? '' : 's'}`
+  return `for ${fmt(t.withFigure)} machine${t.withFigure === 1 ? '' : 's'}`
+}
+
 export function deliveredSub(t: FuellingPlan['totals']): string {
   const intoFull = round(t.fuelledL - t.fuelledOnFiguresL)
   const extra = [

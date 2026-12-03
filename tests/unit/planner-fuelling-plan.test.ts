@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { foldName } from '../../src/modules/planner/work-plan-match.js'
 import { buildFactoryFuel, type FactoryFuel, type FuelIssue, type FuelPlanLine, type FuelVehicleRequest } from '../../src/modules/planner/factory-fuel.js'
-import { buildFuellingPlan, deliveredSub, fuellingLead, fuellingStatus, typeWords } from '../../src/modules/planner/fuelling-plan.js'
+import { buildFuellingPlan, deliveredSub, fuellingLead, plannedSub, fuellingStatus, typeWords } from '../../src/modules/planner/fuelling-plan.js'
 import { renderFuellingPlanPdf } from '../../src/modules/planner/fuelling-plan.pdf.js'
 
 const DAY = '2026-11-25'
@@ -131,6 +131,21 @@ describe('buildFuellingPlan', () => {
     expect(plan.totals).toMatchObject({ plannedL: 400, fuelledL: 593, fuelledOnFiguresL: 380, deliveredL: 593 })
     expect(deliveredSub(plan.totals)).toBe('incl. 213 L into full tanks')
     expect(fuellingLead(plan)).toContain('the pumps issued 593 litres: 380 against 400 litres planned and 213 into full tanks.')
+  })
+
+  it('says what the planned litres cover: full tanks left out, else the machines', () => {
+    const withFull = buildFuellingPlan(fuel({
+      lines: [line('EX-28', { litresRequested: 400 }), line('T895DSZ', { fullTank: true, litresRequested: null })],
+      issues: [],
+    }), DAY, Date.parse('2026-11-28T08:00:00Z'))
+    expect(withFull.totals).toMatchObject({ plannedL: 400, withFigure: 1, fullTanks: 1 })
+    expect(plannedSub(withFull.totals)).toBe('excl. 1 "full tank" plan')
+    const figures = buildFuellingPlan(fuel({
+      lines: [line('EX-28', { litresRequested: 400 }), line('EX-29', { litresRequested: 250 })],
+      issues: [],
+    }), DAY, Date.parse('2026-11-28T08:00:00Z'))
+    expect(figures.totals).toMatchObject({ plannedL: 650, withFigure: 2 })
+    expect(plannedSub(figures.totals)).toBe('for 2 machines')
   })
 
   it('keeps the requests no plan line asked for apart from the Fuel page lines', () => {
