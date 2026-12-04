@@ -43,7 +43,7 @@ import type { RefillTank } from './fuel-refills.js'
 import { Prisma } from '../../../generated/prisma/client.js'
 import { addDays, buildPlanSubmissions, type PlanSubmissions } from './plan-submissions.js'
 import { issueChunks, issueReadFrom, keptIssues, mergeIssues, ISSUE_ROW_LIMIT } from './fuel-issues.js'
-import { buildFactoryOps, dayChunks, requestFrom, OPS_ROW_LIMIT, type FactoryOps } from './factory-ops.js'
+import { buildFactoryOps, dayChunks, requestFrom, OPS_ROW_LIMIT, REQUEST_CHUNK_DAYS, type FactoryOps } from './factory-ops.js'
 
 const FACTORY_OF_ORG: Record<string, string> = Object.fromEntries(
   Object.entries(MACHINE_FACTORY_TO_ORG).map(([factory, org]) => [org, factory]),
@@ -218,6 +218,18 @@ export async function workPlansForMap(orgId: string, day = eatToday()): Promise<
 const fuelCache = new Map<string, { at: number; out: Promise<FactoryFuel> }>()
 export type FactoryFuelForPage = (FactoryFuel & { fetchedAt: string }) | { factory: null; from: string; to: string }
 
+/**
+ * The fuel requests of `from`..`to`, REQUEST_CHUNK_DAYS at a time: the feed
+ * stops at 1000 rows, and 21 Nov to 4 Dec held 2,503 (one read gave 1000). A
+ * read that still comes back full is logged.
+ */
+function fuelRequestsOver(factory: string, from: string, to: string): Promise<RaiFactorySuiteFuelRequestRow[]> {
+  return Promise.all(dayChunks(from, to, REQUEST_CHUNK_DAYS).map(([a, b]) => client().listFuelRequests(a, b, factory).then((rows) => {
+    if (rows.length >= OPS_ROW_LIMIT) logger.warn({ factory, from: a, to: b, rows: rows.length }, 'FactorySuite fuel requests came back at the row limit; some may be missing')
+    return rows
+  }))).then(parts => parts.flat())
+}
+
 export async function factoryFuelFor(orgId: string, from: string, to: string): Promise<FactoryFuelForPage> {
   const org = await prisma.organisation.findUnique({ where: { id: orgId }, select: { code: true } })
   const factory = org ? FACTORY_OF_ORG[org.code] : undefined
@@ -234,7 +246,7 @@ export async function factoryFuelFor(orgId: string, from: string, to: string): P
       // No duplicate plan line (planner/work-plan-items): the Fuel page,
       // Operators and Supervisors all read these lines.
       client().listWorkPlans(from, to, factory).then(collapsePlans),
-      soft(client().listFuelRequests(from, to, factory), 'fuel requests'),
+      soft(fuelRequestsOver(factory, from, to), 'fuel requests'),
       // The pump's fuellings, live, with the kept ones (planner/fuel-issues)
       // under them: a day's issued fuel stands when FactorySuite does not answer.
       Promise.all([soft(client().listFuelIssues(from, to, factory), 'fuel issues'), keptIssuesFor(factory, from, to)])
@@ -277,8 +289,8 @@ export async function factoryOpsFor(orgId: string, from: string, to: string): Pr
   const hit = opsCache.get(key)
   if (!hit || Date.now() - hit.at >= CACHE_MS) {
     const capped: string[] = []
-    const chunked = <T>(what: string, start: string, read: (a: string, b: string) => Promise<T[]>): Promise<T[]> =>
-      Promise.all(dayChunks(start, to).map(([a, b]) => read(a, b).then((rows) => {
+    const chunked = <T>(what: string, start: string, read: (a: string, b: string) => Promise<T[]>, days?: number): Promise<T[]> =>
+      Promise.all(dayChunks(start, to, days).map(([a, b]) => read(a, b).then((rows) => {
         if (rows.length >= OPS_ROW_LIMIT) capped.push(`${what} ${a} to ${b}`)
         return rows
       }))).then(parts => parts.flat())
@@ -288,7 +300,7 @@ export async function factoryOpsFor(orgId: string, from: string, to: string): Pr
     })
     const out = Promise.all([
       chunked('fills', from, (a, b) => client().listSivs(a, b, factory)),
-      chunked('requests', requestFrom(from), (a, b) => client().listFuelRequests(a, b, factory)),
+      chunked('requests', requestFrom(from), (a, b) => client().listFuelRequests(a, b, factory), REQUEST_CHUNK_DAYS),
       client().listWorkPlans(from, to, factory),
       soft(client().listFieldRecords('audits', from, to, factory), 'field audits'),
       soft(client().listFieldRecords('checks', from, to, factory), 'field checks'),

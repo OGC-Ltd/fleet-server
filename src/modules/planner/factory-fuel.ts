@@ -5,8 +5,11 @@
  * register and to our units. Pure, so it is tested without FactorySuite; the
  * page adds the rows up per machine and per day itself.
  *
- * FactorySuite ties a request to its plan line by machine, day and shift
- * (requestKey), and an issue to its request by `requestId`. An issue whose
+ * FactorySuite makes a fuel request for each released plan line and ties the
+ * two by the line's id, which its external feed leaves out, so the lines and
+ * requests of each machine, day and shift (requestKey) are paired one to one
+ * here (pairRequests); a request no line takes is listed with the vehicle
+ * requests. An issue goes to its request by `requestId`. An issue whose
  * request is not on any plan line in the range is kept: the pump fuelled the
  * machine, and the page lists it with the machine all the same.
  */
@@ -15,10 +18,10 @@ import type {
   RaiFactorySuiteFuelIssueRow,
   RaiFactorySuiteFuelRequestRow,
   RaiFactorySuiteMachineRow,
+  RaiFactorySuiteWorkPlanLine,
   RaiFactorySuiteWorkPlanRow,
 } from '../../providers/raifactorysuite/raifactorysuite.client.js'
-import { foldName, needLitres, pumpIssue, requestKey, type PumpIssue } from './work-plan-match.js'
-import { statusRank } from './work-plan-items.js'
+import { foldName, needLitres, pairLine, pairRequests, pumpIssue, requestKey, type PumpIssue } from './work-plan-match.js'
 
 export interface FuelUnitRef {
   id: string
@@ -112,7 +115,9 @@ export interface FuelMachine {
 
 /**
  * A fuel request no plan line asked for: FactorySuite's vehicle requests
- * (Transport's buses and hired vehicles, Security, 25 Nov 2026: 24 of 190).
+ * (Transport's buses and hired vehicles, Security, 25 Nov 2026: 24 of 190),
+ * and a request beside the one a planned machine-shift's line took (2 Dec:
+ * MTR-13's 50 L from Fuel operations, beside its Control Room line's).
  * Kept apart from `lines`, so the Fuel page counts plan lines as FactorySuite
  * does; the Fuelling Plan report counts them as planned (operator 2026-11-27,
  * after FactorySuite's own "plan vs actual": "approved work plan or vehicle
@@ -142,8 +147,6 @@ export interface FactoryFuel {
 }
 
 const QUIET_STATUS = new Set(['', 'AVAILABLE', 'ACTIVE', 'OPERATIONAL'])
-/** Which of two requests for one machine-shift stands: approved over pending over the rest. */
-const REQUEST_RANK: Record<string, number> = { APPROVED: 3, ISSUED: 3, FULFILLED: 3, COMPLETED: 3, PENDING: 2, REJECTED: 0, CANCELLED: 0, WITHDRAWN: 0 }
 
 export function buildFactoryFuel(
   factory: string,
@@ -159,90 +162,82 @@ export function buildFactoryFuel(
   for (const m of register) if (m.reference) machineByRef.set(foldName(m.reference), m)
   const unitByRef = new Map<string, FuelUnitRef>()
   for (const u of units) if (u.equipmentReference) unitByRef.set(foldName(u.equipmentReference), u)
-  const requestFor = new Map<string, RaiFactorySuiteFuelRequestRow>()
-  // Two requests for one machine-shift: the one that stands wins (DG-03, 25 Nov:
-  // a rejected request, then an approved one the pump filled).
-  const standing = (r: RaiFactorySuiteFuelRequestRow) => REQUEST_RANK[String(r.status ?? '').toUpperCase()] ?? 1
-  for (const r of requests) {
-    const k = requestKey(r.machine, r.planDate, r.shift)
-    const had = requestFor.get(k)
-    if (!had || standing(r) >= standing(had)) requestFor.set(k, r)
-  }
   const issuedFor = new Map<string, number>()
   for (const i of issueRows) {
     if (i.requestId && i.quantityIssued != null) issuedFor.set(i.requestId, (issuedFor.get(i.requestId) ?? 0) + i.quantityIssued)
   }
 
-  // One fuel request a machine-shift, and a shift can hold two operations
-  // (work-plan-items): the request, its litres and what the pump issued on it
-  // go on the shift's first operation only (best plan, earliest start), so
-  // nothing adds them twice; the other operation plans its own litres.
-  type Holder = { rank: number; start: string; id: string }
-  /** < 0 when `a` holds the request before `b`. */
-  const first = (a: Holder, b: Holder) => (b.rank - a.rank) || a.start.localeCompare(b.start) || a.id.localeCompare(b.id)
-  const holder = new Map<string, Holder>()
+  // Every line-day of the plans, each standing alone: a plan is for one day
+  // today, and a range is walked day by day in case one ever covers more.
+  type Slot = { p: RaiFactorySuiteWorkPlanRow; l: RaiFactorySuiteWorkPlanLine; day: string }
+  const slots: Slot[] = []
+  const slotsAt = new Map<string, number[]>()
   for (const p of plans) {
     for (let day = p.startDate; day <= p.endDate; day = nextDay(day)) {
       if (day < from || day > to) continue
       for (const l of p.lines ?? []) {
         if (l.active === false) continue
         const k = requestKey(l.machine, day, l.shiftNo)
-        const me: Holder = { rank: statusRank(p.status), start: String(l.shiftStart ?? ''), id: l.id }
-        const cur = holder.get(k)
-        if (!cur || first(me, cur) < 0) holder.set(k, me)
+        slotsAt.set(k, [...(slotsAt.get(k) ?? []), slots.length])
+        slots.push({ p, l, day })
       }
     }
   }
-  const given = new Set<string>()
+  // Each line's own fuel request (pairRequests); a request read twice counts once
+  const requestsAt = new Map<string, RaiFactorySuiteFuelRequestRow[]>()
+  const read = new Set<string>()
+  for (const r of requests) {
+    if (read.has(r.id)) continue
+    read.add(r.id)
+    const k = requestKey(r.machine, r.planDate, r.shift)
+    requestsAt.set(k, [...(requestsAt.get(k) ?? []), r])
+  }
+  const requestOf = new Map<number, RaiFactorySuiteFuelRequestRow>()
+  const paired = new Set<string>()
+  for (const [k, at] of slotsAt) {
+    const rs = requestsAt.get(k) ?? []
+    for (const [li, ri] of pairRequests(at.map(i => pairLine(slots[i].p, slots[i].l)), rs)) {
+      requestOf.set(at[li], rs[ri])
+      paired.add(rs[ri].id)
+    }
+  }
 
-  const lines: FuelPlanLine[] = []
-  for (const p of plans) {
-    // A plan is for one day today; a range is walked day by day in case one
-    // ever covers more, so each line-day stands alone.
-    for (let day = p.startDate; day <= p.endDate; day = nextDay(day)) {
-      if (day < from || day > to) continue
-      for (const l of p.lines ?? []) {
-        if (l.active === false) continue
-        const key = requestKey(l.machine, day, l.shiftNo)
-        const holds = holder.get(key)?.id === l.id && !given.has(key)
-        if (holds) given.add(key)
-        const req = holds ? requestFor.get(key) ?? null : null
-        lines.push({
-          lineId: l.id,
-          taskId: l.taskId,
-          planId: p.id,
-          planCode: p.planCode,
-          planStatus: p.status,
-          department: p.department,
-          day,
-          machine: l.machine,
-          activity: l.activity,
-          workLocation: l.workLocation ?? null,
-          fuelingLocation: l.fuelingLocation ?? null,
-          operator: l.operator ?? null,
-          operators: [l.operator, l.secondOperator, l.thirdOperator]
-            .map(o => String(o ?? '').trim()).filter(Boolean),
-          supervisor: l.supervisor?.trim() || null,
-          shiftNo: l.shiftNo ?? null,
-          shiftStart: l.shiftStart ?? null,
-          plannedHours: l.plannedHours ?? null,
-          plannedKm: l.plannedKm ?? null,
-          fullTank: l.fullTank === true,
-          litresRequested: l.fullTank ? null : l.litresRequested ?? null,
-          needLitres: needLitres(l, machineByRef.get(foldName(l.machine))),
-          requestStatus: req?.status ?? null,
-          requestId: req?.id ?? null,
-          requestLitres: req?.litresRequested ?? null,
-          issuedLitres: req ? issuedFor.get(req.id) ?? 0 : 0,
-        })
-      }
+  const lines: FuelPlanLine[] = slots.map(({ p, l, day }, i) => {
+    const req = requestOf.get(i) ?? null
+    return {
+      lineId: l.id,
+      taskId: l.taskId,
+      planId: p.id,
+      planCode: p.planCode,
+      planStatus: p.status,
+      department: p.department,
+      day,
+      machine: l.machine,
+      activity: l.activity,
+      workLocation: l.workLocation ?? null,
+      fuelingLocation: l.fuelingLocation ?? null,
+      operator: l.operator ?? null,
+      operators: [l.operator, l.secondOperator, l.thirdOperator]
+        .map(o => String(o ?? '').trim()).filter(Boolean),
+      supervisor: l.supervisor?.trim() || null,
+      shiftNo: l.shiftNo ?? null,
+      shiftStart: l.shiftStart ?? null,
+      plannedHours: l.plannedHours ?? null,
+      plannedKm: l.plannedKm ?? null,
+      fullTank: l.fullTank === true,
+      litresRequested: l.fullTank ? null : l.litresRequested ?? null,
+      needLitres: needLitres(l, machineByRef.get(foldName(l.machine))),
+      requestStatus: req?.status ?? null,
+      requestId: req?.id ?? null,
+      requestLitres: req?.litresRequested ?? null,
+      issuedLitres: req ? issuedFor.get(req.id) ?? 0 : 0,
     }
-  }
+  })
   lines.sort((a, b) => b.day.localeCompare(a.day) || a.machine.localeCompare(b.machine, undefined, { numeric: true }) || (a.shiftNo ?? 1) - (b.shiftNo ?? 1))
 
-  const onLines = new Set(lines.map(l => requestKey(l.machine, l.day, l.shiftNo)))
-  const vehicleRequests: FuelVehicleRequest[] = requests
-    .filter(r => r.planDate >= from && r.planDate <= to && !onLines.has(requestKey(r.machine, r.planDate, r.shift)))
+  // A request no line took: a vehicle request, or one more request on a planned machine-shift
+  const vehicleRequests: FuelVehicleRequest[] = [...requestsAt.values()].flat()
+    .filter(r => r.planDate >= from && r.planDate <= to && !paired.has(r.id))
     .map(r => ({
       requestId: r.id,
       day: r.planDate,

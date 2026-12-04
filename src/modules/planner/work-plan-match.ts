@@ -212,10 +212,92 @@ export function pumpIssue(i: RaiFactorySuiteFuelIssueRow): PumpIssue {
   }
 }
 
-/** A request's key: FactorySuite ties a request to its line by machine, day
- *  and shift, not by the line's id. */
+/** A request's machine-shift: its machine, day and shift. The external feed
+ *  carries no line id, so a request's line is looked for under this key
+ *  (pairRequests). */
 export const requestKey = (machine: string, day: string, shift: number | null | undefined): string =>
   `${foldName(machine)}|${day}|${shift ?? 1}`
+
+/** A plan's standing, higher stands: approved (or released) over pending (draft, submitted) over rejected over cancelled. A status FactorySuite adds later counts as pending. */
+const STATUS_RANK: Record<string, number> = {
+  APPROVED: 4, RELEASED: 4,
+  SUBMITTED: 3, DRAFT: 3,
+  REJECTED: 2,
+  CANCELLED: 1,
+}
+export const statusRank = (status: string | null | undefined) => STATUS_RANK[String(status ?? '').toUpperCase()] ?? 3
+
+/** Which of two requests for one line stands: approved over pending over refused. */
+const REQUEST_STANDING: Record<string, number> = { APPROVED: 3, ISSUED: 3, FULFILLED: 3, COMPLETED: 3, PENDING: 2, REJECTED: 0, CANCELLED: 0, WITHDRAWN: 0 }
+const requestStanding = (status: string | null | undefined): number => REQUEST_STANDING[String(status ?? '').trim().toUpperCase()] ?? 1
+
+/** A plan line as pairRequests weighs it. */
+export interface PairLine {
+  /** Its plan's department and status. */
+  department: string | null | undefined
+  planStatus: string | null | undefined
+  fullTank: boolean
+  /** The litres the line asked for; none on a full tank. */
+  litres: number | null
+  /** Its shift start, "06:00:00". */
+  start: string
+  id: string
+}
+
+/** A plan line as pairRequests weighs it, from the line and its plan. */
+export const pairLine = (p: Pick<RaiFactorySuiteWorkPlanRow, 'department' | 'status'>, l: Pick<RaiFactorySuiteWorkPlanLine, 'fullTank' | 'litresRequested' | 'shiftStart' | 'id'>): PairLine => ({
+  department: p.department,
+  planStatus: p.status,
+  fullTank: l.fullTank === true,
+  litres: l.fullTank ? null : l.litresRequested ?? null,
+  start: String(l.shiftStart ?? ''),
+  id: l.id,
+})
+export type PairRequest = Pick<RaiFactorySuiteFuelRequestRow, 'department' | 'fullTank' | 'litresRequested' | 'status'>
+
+/**
+ * One machine-shift's plan lines and fuel requests (requestKey), paired one to
+ * one. FactorySuite makes a request for each released line and ties the two by
+ * the line's id, which its external feed leaves out, and a machine-shift can
+ * hold several of each (operator 2026-12-04: the Fuelling plan read 31,637 L
+ * for 2 Dec where FactorySuite's "Litres on the plan" read 32,176 L, because a
+ * machine-shift kept one request and dropped the rest):
+ *   • EX-31: two Irrigation lines, 06:00 and 18:00, each with its own 400 L.
+ *   • KSPSDG-04: Irrigation's line with a pending request, Civil's with an
+ *     approved 20 L.
+ *   • MTR-13: its Control Room line, and a 50 L request from Fuel operations
+ *     that no line asked for.
+ * A pair prefers, in turn: the line's plan department on the request, the same
+ * full-tank choice, the same litres, the request that stands (DG-03, 25 Nov: a
+ * refused request, then an approved one), the line that holds first (best
+ * plan, earliest start), the request read first. Returns [line index, request
+ * index] pairs; a line or request in none has no partner.
+ */
+export function pairRequests(lines: PairLine[], requests: PairRequest[]): Array<[number, number]> {
+  const score = (l: PairLine, r: PairRequest) => [
+    foldName(r.department) === foldName(l.department) ? 1 : 0,
+    (r.fullTank === true) === l.fullTank ? 1 : 0,
+    r.fullTank !== true && !l.fullTank && r.litresRequested != null && r.litresRequested === l.litres ? 1 : 0,
+    requestStanding(r.status),
+  ]
+  const holdsFirst = (a: PairLine, b: PairLine) =>
+    (statusRank(b.planStatus) - statusRank(a.planStatus)) || a.start.localeCompare(b.start) || a.id.localeCompare(b.id)
+  const pairs = lines.flatMap((l, li) => requests.map((r, ri) => ({ li, ri, s: score(l, r) })))
+  pairs.sort((a, b) => {
+    for (let i = 0; i < a.s.length; i++) if (a.s[i] !== b.s[i]) return b.s[i] - a.s[i]
+    return holdsFirst(lines[a.li], lines[b.li]) || a.ri - b.ri
+  })
+  const lineTaken = new Set<number>()
+  const requestTaken = new Set<number>()
+  const out: Array<[number, number]> = []
+  for (const { li, ri } of pairs) {
+    if (lineTaken.has(li) || requestTaken.has(ri)) continue
+    lineTaken.add(li)
+    requestTaken.add(ri)
+    out.push([li, ri])
+  }
+  return out
+}
 
 /** Plan and fuel request statuses that are not approved: waiting, sent back or withdrawn. */
 const NOT_APPROVED = new Set(['', 'DRAFT', 'SUBMITTED', 'PENDING', 'REJECTED', 'CANCELLED', 'WITHDRAWN'])
@@ -293,8 +375,26 @@ export function buildMapWorkPlans(
 ): MapWorkPlans {
   const machineByRef = new Map<string, RaiFactorySuiteMachineRow>()
   for (const m of extras.machines ?? []) if (m.reference) machineByRef.set(foldName(m.reference), m)
-  const requestFor = new Map<string, RaiFactorySuiteFuelRequestRow>()
-  for (const r of extras.requests ?? []) requestFor.set(requestKey(r.machine, r.planDate, r.shift), r)
+  // Each line's own fuel request (pairRequests), as the Fuel page pairs them
+  const requestOf = new Map<RaiFactorySuiteWorkPlanLine, RaiFactorySuiteFuelRequestRow>()
+  const linesAt = new Map<string, Array<{ p: RaiFactorySuiteWorkPlanRow; l: RaiFactorySuiteWorkPlanLine }>>()
+  for (const p of rows) {
+    if (p.startDate > day || p.endDate < day) continue
+    for (const l of p.lines ?? []) {
+      if (l.active === false) continue
+      const k = requestKey(l.machine, day, l.shiftNo)
+      linesAt.set(k, [...(linesAt.get(k) ?? []), { p, l }])
+    }
+  }
+  const requestsAt = new Map<string, RaiFactorySuiteFuelRequestRow[]>()
+  for (const r of extras.requests ?? []) {
+    const k = requestKey(r.machine, r.planDate, r.shift)
+    requestsAt.set(k, [...(requestsAt.get(k) ?? []), r])
+  }
+  for (const [k, at] of linesAt) {
+    const rs = requestsAt.get(k) ?? []
+    for (const [li, ri] of pairRequests(at.map(({ p, l }) => pairLine(p, l)), rs)) requestOf.set(at[li].l, rs[ri])
+  }
   const issuesOf = new Map<string, RaiFactorySuiteFuelIssueRow[]>()
   for (const i of extras.issues ?? []) {
     if (!i.requestId) continue
@@ -338,7 +438,7 @@ export function buildMapWorkPlans(
         const to = from != null && l.plannedHours != null ? from + l.plannedHours * 3_600_000 : null
         const m = machineByRef.get(foldName(l.machine)) ?? null
         const flag = statusFlag(m?.status)
-        const request = requestFor.get(requestKey(l.machine, day, l.shiftNo)) ?? null
+        const request = requestOf.get(l) ?? null
         return {
           id: l.id,
           taskId: l.taskId,
