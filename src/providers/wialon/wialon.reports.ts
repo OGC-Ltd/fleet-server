@@ -31,6 +31,7 @@
  */
 
 import type { WialonClient } from './wialon.client.js'
+import { fuelSensorParts, type WialonSensor } from './wialon.sensors.js'
 
 // ─── raw response shapes ───────────────────────────────────────────────────
 
@@ -119,6 +120,8 @@ export interface FuelFillingEvent {
   finalFuelLevelMl:   number | null
   location:           string | null
   mileageAtFillKm:    number | null
+  /** The row's "Sensor name", where the template has that column. */
+  sensor?:            string | null
 }
 
 export interface FuelTheftEvent {
@@ -146,6 +149,7 @@ export function mapFillings(table: ReportTable, rows: ReportRow[]): FuelFillingE
   const iFinal   = columnIndex(h, [/^final fuel level$/i, /final.*level/i])
   const iPlace   = columnIndex(h, [/^location$/i, /location/i])
   const iMileage = columnIndex(h, [/^mileage$/i])
+  const iSensor  = columnIndex(h, [/^sensor name$/i])
 
   const out: FuelFillingEvent[] = []
   for (const row of rows) {
@@ -160,6 +164,7 @@ export function mapFillings(table: ReportTable, rows: ReportRow[]): FuelFillingE
       finalFuelLevelMl:   toMl(cellNumber(at(row, iFinal))),
       location:           cellText(at(row, iPlace)),
       mileageAtFillKm:    cellNumber(at(row, iMileage)),
+      sensor:             cellText(at(row, iSensor)),
     })
   }
   return out
@@ -276,8 +281,25 @@ export interface UnitFuelEvents {
   thefts:   FuelTheftEvent[]
 }
 
+/** Unit data flags for the sensor lookup: base + sensors. */
+const UNIT_SENSOR_FLAGS = 0x1 | 0x1000
+
 /**
  * Run one per-unit fuel report and return its filling and drain events.
+ *
+ * Advanced Fuel Analysis gives a filling once per fuel level sensor, so two
+ * rules apply before anything is returned:
+ *
+ *   1. **Fills read on a PART of a combined sensor are dropped** (see
+ *      fuelSensorParts). On Aquamist's 19 units built that way, November 2026
+ *      gave 142 fills (13,611 L) on the combined sensors and another 1,141
+ *      (31,601 L) on their parts, and the ledger stored them all. Menengai's
+ *      own template already reads only the combined sensor. Drain tables carry
+ *      no sensor column, so drains are kept as reported.
+ *   2. **Exact copies are dropped** (distinctFillings, distinctThefts).
+ *
+ * The unit's sensors are read first. If that read fails, the call fails, the
+ * same as a failed report, so the parts' fills are never stored again.
  *
  * `cleanup_result` runs even on failure — an abandoned result stays allocated
  * on Wialon's side, and this is called once per vehicle per night.
@@ -288,6 +310,11 @@ export async function fetchUnitFuelEvents(
 ): Promise<UnitFuelEvents> {
   const out: UnitFuelEvents = { fillings: [], thefts: [] }
   const maxRows = opts.maxRows ?? 5000
+
+  const unit = await client.call<{ item?: { sens?: Record<string, WialonSensor> } }>('core/search_item', {
+    id: opts.unitId, flags: UNIT_SENSOR_FLAGS,
+  })
+  const parts = fuelSensorParts(unit?.item?.sens)
 
   try {
     const res = await client.call<{ reportResult?: { tables?: ReportTable[] } }>('report/exec_report', {
@@ -323,6 +350,6 @@ export async function fetchUnitFuelEvents(
     await client.call('report/cleanup_result', {}).catch(() => { /* best effort */ })
   }
 
-  // A unit with its fuel sensor defined twice gets every event twice.
-  return { fillings: distinctFillings(out.fillings), thefts: distinctThefts(out.thefts) }
+  const fillings = out.fillings.filter(f => !f.sensor || !parts.has(f.sensor))
+  return { fillings: distinctFillings(fillings), thefts: distinctThefts(out.thefts) }
 }

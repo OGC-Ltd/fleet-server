@@ -616,8 +616,10 @@ export async function syncVehicleFuelEvents(
     // delete. Wialon dropping the event from its settled answer is not
     // evidence against what our probe saw, and deleting it here took KDR
     // 431Q's open case off the Alerts page with no decision recorded. The same
-    // for one that has been reviewed: its decision is the record.
-    const staleTheftRows = knownThefts
+    // for one that has been reviewed: its decision is the record. And none at
+    // all on a fillings-only pass: its drains were never read, so nothing
+    // claimed them, and every drain in the window would look retracted.
+    const staleTheftRows = (opts.fillingsOnly ? [] : knownThefts)
       .filter(r => !claimedThefts.has(r.id) && r.dismissedAt == null && r.beganAt >= opts.from
         && !isTheftCase(r) && r.reviewStatus == null)
     const staleThefts = staleTheftRows.map(r => r.id)
