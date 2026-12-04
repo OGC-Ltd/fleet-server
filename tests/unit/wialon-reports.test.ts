@@ -1,8 +1,10 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import {
   cellText, cellNumber, cellDate, columnIndex, mapFillings, mapThefts,
-  type ReportTable, type ReportRow,
+  distinctFillings, distinctThefts, fetchUnitFuelEvents,
+  type ReportTable, type ReportRow, type FuelFillingEvent, type FuelTheftEvent,
 } from '../../src/providers/wialon/wialon.reports.js'
+import { fuelSensorParts } from '../../src/providers/wialon/wialon.sensors.js'
 
 /**
  * Headers and rows below are VERBATIM from the live account (2026-08-02),
@@ -118,6 +120,10 @@ describe('mapFillings', () => {
     }
   })
 
+  it('reads which sensor the row was measured on', () => {
+    expect(mapFillings(table, rows).map(f => f.sensor)).toEqual(['2.Main Tank Fuel Level (760 L)', '2.Main Tank Fuel Level (760 L)'])
+  })
+
   it('drops rows with no timestamp or no volume rather than defaulting them', () => {
     const junk: ReportRow[] = [
       { c: ['29.07.2026', '40.00 l', '720.00 l', '760.00 l', place('x'), '0.01 km'] },  // no unix stamp
@@ -181,5 +187,148 @@ describe('mapThefts', () => {
 
     const [t] = mapThefts(table, rows)
     expect(t!.detectedAt.getTime()).toBe(t!.beganAt.getTime())
+  })
+})
+
+/**
+ * A unit with its fuel sensor defined more than once. Display text is verbatim
+ * from Timsales LOGGER 13 (unit 27657345) on 2026-12-04: three identical "Main
+ * Tank (Qty 100 L)" sensors on io_270, so Advanced Fuel Analysis gave each fill
+ * three rows that differ in nothing.
+ */
+describe('copies of one event (a fuel sensor defined more than once)', () => {
+  const HEADER = [...FILLINGS_HEADER, 'Counter']
+  const unix = (iso: string) => Date.parse(iso) / 1000
+  const fill = (stamp: number, text: string, initial: string, filled: string, final: string, km: string): ReportRow => ({ c: [
+    time(stamp, text), initial, filled, final,
+    place('Elburgon, C56, Kenya, Elburgon Ward, Molo Sub County, Nakuru County'),
+    km, '  ', '', '', '', 'Main Tank (Qty 100 L)', '-----',
+  ] })
+  const first  = fill(unix('2026-12-01T03:36:02Z'), '01.12.2026 06:36:02', '45.71 l', '29.29 l', '75.00 l', '35.32 km')
+  const second = fill(unix('2026-12-02T10:58:39Z'), '02.12.2026 13:58:39', '34.98 l', '40.02 l', '75.00 l', '57.88 km')
+  const rows   = [first, first, first, second, second, second]
+  const table: ReportTable = { name: 'unit_fillings', header: HEADER, rows: rows.length }
+
+  it('keeps one fill per event, in report order', () => {
+    const fills = distinctFillings(mapFillings(table, rows))
+    expect(fills.map(f => f.filledMl)).toEqual([29_290, 40_020])
+    expect(fills.map(f => f.filledAt.toISOString())).toEqual(['2026-12-01T03:36:02.000Z', '2026-12-02T10:58:39.000Z'])
+  })
+
+  it('keeps fills that differ in time, volume or a level', () => {
+    const base: FuelFillingEvent = {
+      filledAt: new Date('2026-12-01T03:36:02Z'), filledMl: 29_290,
+      initialFuelLevelMl: 45_710, finalFuelLevelMl: 75_000, location: null, mileageAtFillKm: null,
+    }
+    const fills = [
+      base,
+      { ...base, filledAt: new Date('2026-12-01T03:36:03Z') },
+      { ...base, filledMl: 29_300 },
+      { ...base, initialFuelLevelMl: 45_700 },
+      { ...base, finalFuelLevelMl: null },
+    ]
+    expect(distinctFillings(fills)).toHaveLength(5)
+  })
+
+  it('drops copies of a drain by the same rule', () => {
+    const drain: FuelTheftEvent = {
+      beganAt: new Date('2026-12-03T14:24:00Z'), detectedAt: new Date('2026-12-03T14:40:00Z'),
+      stolenMl: 12_000, initialFuelLevelMl: 60_000, finalFuelLevelMl: 48_000,
+      initialLocation: null, initialSpeedKmh: null,
+    }
+    const later = { ...drain, detectedAt: new Date('2026-12-03T14:41:00Z') }
+    expect(distinctThefts([drain, { ...drain }, later])).toEqual([drain, later])
+  })
+
+  it('is applied where the report is read', async () => {
+    const tank = { n: 'Main Tank (Qty 100 L)', t: 'fuel level', p: 'io_270' }
+    const client = {
+      call: vi.fn(async (svc: string) => {
+        if (svc === 'core/search_item') return { item: { id: 27657345, sens: { 18: tank, 22: tank, 23: tank } } }
+        if (svc === 'report/exec_report') return { reportResult: { tables: [table] } }
+        if (svc === 'report/select_result_rows') return rows
+        return {}
+      }),
+    }
+    const events = await fetchUnitFuelEvents(client as never, {
+      resourceId: 29561763, templateId: 1, unitId: 27657345,
+      from: new Date('2026-11-04T00:00:00Z'), to: new Date('2026-12-04T00:00:00Z'),
+    })
+    expect(events.fillings.map(f => f.filledMl)).toEqual([29_290, 40_020])
+    expect(events.thefts).toEqual([])
+  })
+})
+
+/**
+ * A unit whose fuel figure is a combined sensor built from others. Sensors and
+ * the figures in the rows are verbatim from AQUAMIST - KBN 043A (unit 29570587)
+ * on 2026-12-04. It has a main tank on io_270, a reserve on io_273, and
+ * "Virtual tank" summing the two. The report gave each fill once on the main
+ * tank and again on the virtual one, with levels apart by what the reserve held.
+ */
+describe('a combined fuel sensor (virtual tank)', () => {
+  const MAIN    = { n: 'Main Tank Fuel (Qty 100L)', t: 'fuel level', p: 'io_270' }
+  const RESERVE = { n: 'Reserve Tank Fuel Level Qty (80L Tank)', t: 'fuel level', p: 'io_273' }
+  const VIRTUAL = { n: 'Virtual tank', t: 'fuel level', p: '([Main Tank Fuel (Qty 100L)]+[Reserve Tank Fuel Level Qty (80L Tank)])' }
+  const KBN_043A = { 15: MAIN, 21: RESERVE, 27: VIRTUAL, 3: { n: '1.IGN', t: 'engine operation', p: 'io_239' } }
+
+  const HEADER = [...FILLINGS_HEADER, 'Counter']
+  const row = (iso: string, text: string, initial: string, filled: string, final: string, sensor: string): ReportRow => ({ c: [
+    time(Date.parse(iso) / 1000, text), initial, filled, final, place('Limuru'), '0.00 km', ' ', '', '', '', sensor, '-----',
+  ] })
+  const rows = [
+    row('2026-03-26T08:06:43Z', '26.03.2026 11:06:43', '5.68 l', '10.33 l', '16.01 l', MAIN.n),
+    row('2026-03-26T08:06:43Z', '26.03.2026 11:06:43', '5.78 l', '10.33 l', '16.11 l', VIRTUAL.n),
+    row('2026-03-27T09:57:15Z', '27.03.2026 12:57:15', '0.15 l', '10.25 l', '10.40 l', MAIN.n),
+    row('2026-03-27T09:57:15Z', '27.03.2026 12:57:15', '0.25 l', '10.25 l', '10.50 l', VIRTUAL.n),
+  ]
+
+  const client = (sens: unknown, header: string[] = HEADER, list: ReportRow[] = rows) => ({
+    call: vi.fn(async (svc: string) => {
+      if (svc === 'core/search_item') return { item: { id: 29570587, sens } }
+      if (svc === 'report/exec_report') return { reportResult: { tables: [{ name: 'unit_fillings', header, rows: list.length }] } }
+      if (svc === 'report/select_result_rows') return list
+      return {}
+    }),
+  })
+  const run = (c: { call: ReturnType<typeof vi.fn> }) => fetchUnitFuelEvents(c as never, {
+    resourceId: 29561763, templateId: 1, unitId: 29570587,
+    from: new Date('2026-03-26T00:00:00Z'), to: new Date('2026-03-28T00:00:00Z'),
+  })
+
+  it('names the sensors a combined one is built from', () => {
+    expect([...fuelSensorParts(KBN_043A)].sort()).toEqual([MAIN.n, RESERVE.n])
+    // Two probes in one tank, averaged and spaced as MORL KTCC 085A writes it.
+    expect([...fuelSensorParts({
+      1: { n: 'Probe1', t: 'fuel level', p: 'io_270' },
+      2: { n: 'Probe2', t: 'fuel level', p: 'io_273' },
+      3: { n: 'Fuel Tank (295L)', t: 'fuel level', p: '(([Probe1] + [Probe2])/const2)' },
+    })].sort()).toEqual(['Probe1', 'Probe2'])
+  })
+
+  it('finds no parts where no fuel sensor is a formula', () => {
+    expect(fuelSensorParts({ 15: MAIN, 21: RESERVE })).toEqual(new Set())
+    expect(fuelSensorParts(undefined)).toEqual(new Set())
+  })
+
+  it("keeps the combined sensor's fills and drops its parts'", async () => {
+    const events = await run(client(KBN_043A))
+    expect(events.fillings.map(f => [f.sensor, f.finalFuelLevelMl])).toEqual([[VIRTUAL.n, 16_110], [VIRTUAL.n, 10_500]])
+  })
+
+  it('keeps every tank on a unit with no combined sensor', async () => {
+    // Main + reserve with no formula over them: two tanks, two real fills.
+    expect((await run(client({ 15: MAIN, 21: RESERVE }))).fillings).toHaveLength(4)
+  })
+
+  it('keeps every row from a template with no sensor column', async () => {
+    const bare = rows.map(r => ({ c: r.c!.slice(0, 10) }))
+    expect((await run(client(KBN_043A, FILLINGS_HEADER.slice(0, 10), bare))).fillings).toHaveLength(4)
+  })
+
+  it('fails, rather than storing the parts, when the unit cannot be read', async () => {
+    const c = { call: vi.fn(async (svc: string) => { if (svc === 'core/search_item') throw new Error('Wialon error 7'); return {} }) }
+    await expect(run(c)).rejects.toThrow('Wialon error 7')
+    expect(c.call).not.toHaveBeenCalledWith('report/exec_report', expect.anything())
   })
 })

@@ -429,9 +429,10 @@ export async function syncVehicleFuelEvents(
           },
         })
         ledgerId = created?.id ?? null
-        // Visible to the rest of THIS pass: one report can return the same event
-        // twice across tables, and nothing else stops a double insert now that
-        // the check is not a fresh query per event.
+        // Claimed at once so that reconcile never takes the new row for retracted.
+        // A claimed row matches nothing else in this pass, so this does NOT
+        // absorb a second copy of the same event. Copies are dropped where the
+        // report is read (distinctFillings in wialon.reports).
         if (created) {
           knownFills.push({
             id: created.id, filledAt: f.filledAt, filledMl: f.filledMl,
@@ -615,8 +616,10 @@ export async function syncVehicleFuelEvents(
     // delete. Wialon dropping the event from its settled answer is not
     // evidence against what our probe saw, and deleting it here took KDR
     // 431Q's open case off the Alerts page with no decision recorded. The same
-    // for one that has been reviewed: its decision is the record.
-    const staleTheftRows = knownThefts
+    // for one that has been reviewed: its decision is the record. And none at
+    // all on a fillings-only pass: its drains were never read, so nothing
+    // claimed them, and every drain in the window would look retracted.
+    const staleTheftRows = (opts.fillingsOnly ? [] : knownThefts)
       .filter(r => !claimedThefts.has(r.id) && r.dismissedAt == null && r.beganAt >= opts.from
         && !isTheftCase(r) && r.reviewStatus == null)
     const staleThefts = staleTheftRows.map(r => r.id)
