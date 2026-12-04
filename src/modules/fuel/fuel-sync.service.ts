@@ -429,9 +429,10 @@ export async function syncVehicleFuelEvents(
           },
         })
         ledgerId = created?.id ?? null
-        // Visible to the rest of THIS pass: one report can return the same event
-        // twice across tables, and nothing else stops a double insert now that
-        // the check is not a fresh query per event.
+        // Claimed at once so that reconcile never takes the new row for retracted.
+        // A claimed row matches nothing else in this pass, so this does NOT
+        // absorb a second copy of the same event. Copies are dropped where the
+        // report is read (distinctFillings in wialon.reports).
         if (created) {
           knownFills.push({
             id: created.id, filledAt: f.filledAt, filledMl: f.filledMl,

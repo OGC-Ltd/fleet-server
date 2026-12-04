@@ -209,6 +209,44 @@ export function mapThefts(table: ReportTable, rows: ReportRow[]): FuelTheftEvent
   return out
 }
 
+// ─── copies of one event ───────────────────────────────────────────────────
+
+/**
+ * One event per fill, however many rows the report gave it.
+ *
+ * Advanced Fuel Analysis lists a filling once PER fuel level sensor (its
+ * "Sensor name" column), and some units carry the same sensor more than once.
+ * On 2026-12-04 Timsales LOGGER 13 had "Main Tank (Qty 100 L)" three times on
+ * io_270 and KAU 669V had its tank sensor twice, so every fill came back as two
+ * or three identical rows. The ledger match compares an event with rows stored before
+ * the pass, never with a row the same pass just created, so each copy became
+ * its own fuel_fillings row: 30 extra on Timsales, 133 on Aquamist.
+ *
+ * A copy has the same time, volume and levels, to the second and the
+ * millilitre. Two real fills on one unit never share all four. The first row
+ * is kept.
+ */
+export function distinctFillings(events: FuelFillingEvent[]): FuelFillingEvent[] {
+  return firstOfEach(events, f =>
+    [f.filledAt.getTime(), f.filledMl, f.initialFuelLevelMl, f.finalFuelLevelMl].join('|'))
+}
+
+/** The same rule for drains: start, end, volume and levels. */
+export function distinctThefts(events: FuelTheftEvent[]): FuelTheftEvent[] {
+  return firstOfEach(events, t =>
+    [t.beganAt.getTime(), t.detectedAt.getTime(), t.stolenMl, t.initialFuelLevelMl, t.finalFuelLevelMl].join('|'))
+}
+
+function firstOfEach<T>(events: T[], key: (e: T) => string): T[] {
+  const seen = new Set<string>()
+  return events.filter(e => {
+    const k = key(e)
+    if (seen.has(k)) return false
+    seen.add(k)
+    return true
+  })
+}
+
 // ─── execution ─────────────────────────────────────────────────────────────
 
 export interface ReportTemplate { id: number; n?: string; ct?: string }
@@ -285,5 +323,6 @@ export async function fetchUnitFuelEvents(
     await client.call('report/cleanup_result', {}).catch(() => { /* best effort */ })
   }
 
-  return out
+  // A unit with its fuel sensor defined twice gets every event twice.
+  return { fillings: distinctFillings(out.fillings), thefts: distinctThefts(out.thefts) }
 }
