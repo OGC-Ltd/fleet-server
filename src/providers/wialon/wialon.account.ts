@@ -91,8 +91,10 @@ export const WEST_SUGAR_REPORT_RESOURCE_ID = 28842931
  * for retired ones), 104 reporting in the last day, all 115 with a fuel sensor.
  *
  * The token sees NO resource for this account — no zones and no report
- * templates — so Timsales has vehicles and live positions but no fuel ledger
- * (fuel-sync ORG_RESOURCES) and no geofences until the reseller shares one.
+ * templates of its own. Fuel does not need one: fuel-sync runs Aquamist's
+ * per-unit template on these units (ORG_RESOURCES, since 2026-12-04). Zones
+ * cannot be borrowed that way, so Timsales has no geofences until the reseller
+ * shares its resource.
  */
 export const TIMSALES_WIALON_ACCOUNT_ID = 26777960
 
