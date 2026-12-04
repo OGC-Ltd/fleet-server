@@ -37,8 +37,14 @@ import { fenceForLocation, type FenceRef } from './work-plan-match.js'
 
 /** The feeds' row limit: a read that came back this full may be cut short. */
 export const OPS_ROW_LIMIT = 1000
-/** Days in one read of the fills or the requests: about 100 fills a day at most, so under the limit. */
+/** Days in one read of the fills: about 100 fills a day at most, so under the limit. */
 export const OPS_CHUNK_DAYS = 7
+/**
+ * Days in one read of the fuel requests: Mufindi made up to 227 a day in late
+ * November, so 7 days (1,289 from 23 to 29 Nov) passed the feed's limit and
+ * the read stopped at 1000.
+ */
+export const REQUEST_CHUNK_DAYS = 3
 /** Days of requests read before the month: a fill may answer a request made for the day before. */
 export const REQUEST_LEAD_DAYS = 2
 /** Who FactorySuite's test entries are by. */
