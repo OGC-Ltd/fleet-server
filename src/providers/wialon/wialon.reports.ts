@@ -290,12 +290,12 @@ const UNIT_SENSOR_FLAGS = 0x1 | 0x1000
  * Advanced Fuel Analysis gives a filling once per fuel level sensor, so two
  * rules apply before anything is returned:
  *
- *   1. **A refuel a combined sensor reported is not counted again on its
- *      parts** (dropFillsOnParts). A unit with main + reserve tanks and a
- *      virtual tank over them gave each refuel two or three times, and the
- *      ledger stored them all. A part's fill that the combined sensor did not
- *      report is kept. Drain tables carry no sensor column, so drains are kept
- *      as reported.
+ *   1. **Where a unit has a combined fuel sensor, fills come from it**
+ *      (dropFillsOnParts). A unit with main + reserve tanks and a virtual
+ *      tank over them gave each refuel two or three times, plus every small
+ *      rise its probes saw, and the ledger stored them all. A part's fill
+ *      the combined sensor missed still counts from 100 L up. Drain tables
+ *      carry no sensor column, so drains are kept as reported.
  *   2. **Exact copies are dropped** (distinctFillings, distinctThefts).
  *
  * The unit's sensors are read first. If that read fails, the call fails, the
@@ -357,27 +357,59 @@ export async function fetchUnitFuelEvents(
 /** A part's fill and a combined sensor's fill this close together are one refuel. */
 export const SAME_REFUEL_MS = 15 * 60_000
 
+/** A fill the combined sensor did not report still counts from this size up. */
+export const MISSED_REFUEL_ML = 100_000
+
 /**
- * The fills left once a refuel that a combined sensor reported is no longer
- * counted again on the sensors it is built from (see fuelSensorsBuiltOn).
+ * A unit's fills read from its combined fuel sensor (see fuelSensorsBuiltOn),
+ * plus the big refuels that sensor missed.
  *
- * A part's fill is dropped only when a sensor built on that part has a fill
- * within SAME_REFUEL_MS of it. Across sensors, one refuel's rows are at most a
- * minute apart: KBY 767G's 22 Jan 2026 refuel came at 06:28:24 on the reserve
- * and virtual tanks and 06:28:54 on the main one.
+ * - **A combined sensor's fills** are kept. So are fills on a sensor that no
+ *   formula reads, and every row of a template with no sensor column.
+ * - **A part's fill within SAME_REFUEL_MS of a fill on a sensor built on it**
+ *   is the same refuel, and is dropped. Across sensors, one refuel's rows are
+ *   at most a minute apart: KBY 767G's 22 Jan 2026 refuel came at 06:28:24
+ *   on the reserve and virtual tanks and 06:28:54 on the main one.
+ * - **A part's fill the combined sensor did not report** counts only from
+ *   MISSED_REFUEL_ML up, and once: where two parts saw it, the larger stays.
  *
- * A part's fill that no combined sensor reported is kept, because a combined
- * sensor misses real refuels when one of its parts is dead or absent:
- * - Timsales BULLDOZER 08 averages ProbeA and ProbeB. ProbeB (io_273) read
- *   7000 in over 99% of messages on 8 Oct and 2–3 Nov 2026, so the average
- *   halves every change. From 7 Oct to 3 Dec its combined sensor reported no
- *   fill, and ProbeA reported 44.
- * - Aquamist KBY 767G's virtual tank has no fill for four refuels of 190 to
- *   250 L on its main tank: 5, 16 and 20 Dec 2025 and 9 Jan 2026.
+ * Over a year (27 Nov 2025 to 4 Dec 2026) on Aquamist's 19 such units and
+ * Timsales BULLDOZER 08, the combined sensors reported 1,596 fills
+ * (147,362 L). The parts reported another 11,647 (188,007 L) that the
+ * combined sensors did not:
+ * - 90% were under 30 L, mostly on KBY 766G, KBY 768G and KBZ 910V. That is
+ *   the parts' noise, which the combined sensor does not report.
+ * - About 35 were 100 L or more. Those are real refuels that the combined
+ *   sensor missed because one of its parts was dead or absent:
+ *   - BULLDOZER 08 averages ProbeA and ProbeB. ProbeB (io_273) read 7000 in
+ *     over 99% of messages on 8 Oct and 2–3 Nov 2026, and the average
+ *     reported no fill at all. ProbeA saw 421.61 L on 15 Oct and 453.70 L on
+ *     17 Nov, each filling the 640 L tank.
+ *   - KBY 767G's virtual tank missed four refuels of 190 to 250 L on its main
+ *     tank: 5, 16 and 20 Dec 2025 and 9 Jan 2026.
+ *
+ * Two tanks filled within SAME_REFUEL_MS of each other, with their sum
+ * sensor reporting neither fill, count as the larger fill only. That needs
+ * the sum sensor to fail at the moment both tanks are filled.
  */
 export function dropFillsOnParts(fills: FuelFillingEvent[], builtOn: Map<string, Set<string>>): FuelFillingEvent[] {
   if (builtOn.size === 0) return fills
-  return fills.filter(f => f.sensor == null || !fills.some(c =>
-    c.sensor != null && builtOn.get(c.sensor)?.has(f.sensor!) === true
-    && Math.abs(c.filledAt.getTime() - f.filledAt.getTime()) <= SAME_REFUEL_MS))
+  const combinedOver = new Map<string, string[]>()
+  for (const [combined, parts] of builtOn) {
+    for (const part of parts) combinedOver.set(part, [...(combinedOver.get(part) ?? []), combined])
+  }
+  const over = (f: FuelFillingEvent): string[] => (f.sensor == null ? [] : combinedOver.get(f.sensor) ?? [])
+  const near = (a: FuelFillingEvent, b: FuelFillingEvent): boolean =>
+    Math.abs(a.filledAt.getTime() - b.filledAt.getTime()) <= SAME_REFUEL_MS
+
+  const missed = fills
+    .filter(f => over(f).length > 0 && f.filledMl >= MISSED_REFUEL_ML
+      && !fills.some(c => c.sensor != null && over(f).includes(c.sensor) && near(c, f)))
+    .sort((a, b) => b.filledMl - a.filledMl)
+  const counted = new Set<FuelFillingEvent>()
+  for (const f of missed) {
+    const seen = [...counted].some(k => near(k, f) && over(k).some(c => over(f).includes(c)))
+    if (!seen) counted.add(f)
+  }
+  return fills.filter(f => over(f).length === 0 || counted.has(f))
 }
