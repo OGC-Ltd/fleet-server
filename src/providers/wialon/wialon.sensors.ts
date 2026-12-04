@@ -377,25 +377,40 @@ export function hasFuelSensor(sensors: Record<string, WialonSensor> | undefined)
 }
 
 /**
- * Names of the fuel sensors that a combined fuel sensor is built from.
+ * What each combined fuel sensor is built from: the combined sensor's name →
+ * the names of the sensors its formula reads, directly or through another
+ * formula.
  *
  * Some units carry one sensor per tank or per probe, plus a fuel sensor whose
  * parameter is a formula over the others. Main + reserve tanks are summed, as
  * in "([Main Tank Fuel (Qty 100L)]+[Reserve Tank Fuel Level Qty (80L Tank)])".
  * Two probes in one tank are averaged, as in "([Probe A]+[Probe B])/const2".
- * The combined sensor is the unit's fuel figure, and the sensors it names are
- * its parts. A unit with no formula sensor gives an empty set.
+ * The sensors a formula names are its parts. A unit with no formula sensor
+ * gives an empty map.
  *
  * Measured 2026-12-04: 25 units are built this way (Aquamist 19, Menengai 3,
  * Kasulu 2, Timsales 1).
  */
-export function fuelSensorParts(sensors: Record<string, WialonSensor> | undefined): Set<string> {
-  const parts = new Set<string>()
+export function fuelSensorsBuiltOn(sensors: Record<string, WialonSensor> | undefined): Map<string, Set<string>> {
+  const direct = new Map<string, Set<string>>()
   for (const s of Object.values(sensors ?? {})) {
     if (s?.t !== FUEL_SENSOR_TYPE) continue
-    for (const m of (s.p ?? '').matchAll(/\[([^\]]+)\]/g)) parts.add(m[1]!.trim())
+    const reads = new Set([...(s.p ?? '').matchAll(/\[([^\]]+)\]/g)].map(m => m[1]!.trim()))
+    if (reads.size > 0) direct.set(s.n.trim(), reads)
   }
-  return parts
+  const builtOn = new Map<string, Set<string>>()
+  for (const [name, reads] of direct) {
+    const all = new Set<string>()
+    const todo = [...reads]
+    while (todo.length > 0) {
+      const part = todo.pop()!
+      if (part === name || all.has(part)) continue
+      all.add(part)
+      todo.push(...(direct.get(part) ?? []))
+    }
+    builtOn.set(name, all)
+  }
+  return builtOn
 }
 
 /**

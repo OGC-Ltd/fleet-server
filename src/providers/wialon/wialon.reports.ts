@@ -31,7 +31,7 @@
  */
 
 import type { WialonClient } from './wialon.client.js'
-import { fuelSensorParts, type WialonSensor } from './wialon.sensors.js'
+import { fuelSensorsBuiltOn, type WialonSensor } from './wialon.sensors.js'
 
 // ─── raw response shapes ───────────────────────────────────────────────────
 
@@ -290,16 +290,16 @@ const UNIT_SENSOR_FLAGS = 0x1 | 0x1000
  * Advanced Fuel Analysis gives a filling once per fuel level sensor, so two
  * rules apply before anything is returned:
  *
- *   1. **Fills read on a PART of a combined sensor are dropped** (see
- *      fuelSensorParts). On Aquamist's 19 units built that way, November 2026
- *      gave 142 fills (13,611 L) on the combined sensors and another 1,141
- *      (31,601 L) on their parts, and the ledger stored them all. Menengai's
- *      own template already reads only the combined sensor. Drain tables carry
- *      no sensor column, so drains are kept as reported.
+ *   1. **A refuel a combined sensor reported is not counted again on its
+ *      parts** (dropFillsOnParts). A unit with main + reserve tanks and a
+ *      virtual tank over them gave each refuel two or three times, and the
+ *      ledger stored them all. A part's fill that the combined sensor did not
+ *      report is kept. Drain tables carry no sensor column, so drains are kept
+ *      as reported.
  *   2. **Exact copies are dropped** (distinctFillings, distinctThefts).
  *
  * The unit's sensors are read first. If that read fails, the call fails, the
- * same as a failed report, so the parts' fills are never stored again.
+ * same as a failed report, so a refuel is never stored once per sensor again.
  *
  * `cleanup_result` runs even on failure — an abandoned result stays allocated
  * on Wialon's side, and this is called once per vehicle per night.
@@ -314,7 +314,7 @@ export async function fetchUnitFuelEvents(
   const unit = await client.call<{ item?: { sens?: Record<string, WialonSensor> } }>('core/search_item', {
     id: opts.unitId, flags: UNIT_SENSOR_FLAGS,
   })
-  const parts = fuelSensorParts(unit?.item?.sens)
+  const builtOn = fuelSensorsBuiltOn(unit?.item?.sens)
 
   try {
     const res = await client.call<{ reportResult?: { tables?: ReportTable[] } }>('report/exec_report', {
@@ -350,6 +350,34 @@ export async function fetchUnitFuelEvents(
     await client.call('report/cleanup_result', {}).catch(() => { /* best effort */ })
   }
 
-  const fillings = out.fillings.filter(f => !f.sensor || !parts.has(f.sensor))
+  const fillings = dropFillsOnParts(out.fillings, builtOn)
   return { fillings: distinctFillings(fillings), thefts: distinctThefts(out.thefts) }
+}
+
+/** A part's fill and a combined sensor's fill this close together are one refuel. */
+export const SAME_REFUEL_MS = 15 * 60_000
+
+/**
+ * The fills left once a refuel that a combined sensor reported is no longer
+ * counted again on the sensors it is built from (see fuelSensorsBuiltOn).
+ *
+ * A part's fill is dropped only when a sensor built on that part has a fill
+ * within SAME_REFUEL_MS of it. Across sensors, one refuel's rows are at most a
+ * minute apart: KBY 767G's 22 Jan 2026 refuel came at 06:28:24 on the reserve
+ * and virtual tanks and 06:28:54 on the main one.
+ *
+ * A part's fill that no combined sensor reported is kept, because a combined
+ * sensor misses real refuels when one of its parts is dead or absent:
+ * - Timsales BULLDOZER 08 averages ProbeA and ProbeB. ProbeB (io_273) read
+ *   7000 in over 99% of messages on 8 Oct and 2–3 Nov 2026, so the average
+ *   halves every change. From 7 Oct to 3 Dec its combined sensor reported no
+ *   fill, and ProbeA reported 44.
+ * - Aquamist KBY 767G's virtual tank has no fill for four refuels of 190 to
+ *   250 L on its main tank: 5, 16 and 20 Dec 2025 and 9 Jan 2026.
+ */
+export function dropFillsOnParts(fills: FuelFillingEvent[], builtOn: Map<string, Set<string>>): FuelFillingEvent[] {
+  if (builtOn.size === 0) return fills
+  return fills.filter(f => f.sensor == null || !fills.some(c =>
+    c.sensor != null && builtOn.get(c.sensor)?.has(f.sensor!) === true
+    && Math.abs(c.filledAt.getTime() - f.filledAt.getTime()) <= SAME_REFUEL_MS))
 }
