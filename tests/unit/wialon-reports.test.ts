@@ -1,10 +1,10 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   cellText, cellNumber, cellDate, columnIndex, mapFillings, mapThefts,
-  distinctFillings, distinctThefts, fetchUnitFuelEvents,
+  distinctFillings, distinctThefts, fetchUnitFuelEvents, SAME_REFUEL_MS, MISSED_REFUEL_ML,
   type ReportTable, type ReportRow, type FuelFillingEvent, type FuelTheftEvent,
 } from '../../src/providers/wialon/wialon.reports.js'
-import { fuelSensorParts } from '../../src/providers/wialon/wialon.sensors.js'
+import { fuelSensorsBuiltOn } from '../../src/providers/wialon/wialon.sensors.js'
 
 /**
  * Headers and rows below are VERBATIM from the live account (2026-08-02),
@@ -297,23 +297,35 @@ describe('a combined fuel sensor (virtual tank)', () => {
   })
 
   it('names the sensors a combined one is built from', () => {
-    expect([...fuelSensorParts(KBN_043A)].sort()).toEqual([MAIN.n, RESERVE.n])
+    expect(fuelSensorsBuiltOn(KBN_043A)).toEqual(new Map([[VIRTUAL.n, new Set([MAIN.n, RESERVE.n])]]))
     // Two probes in one tank, averaged and spaced as MORL KTCC 085A writes it.
-    expect([...fuelSensorParts({
+    expect(fuelSensorsBuiltOn({
       1: { n: 'Probe1', t: 'fuel level', p: 'io_270' },
       2: { n: 'Probe2', t: 'fuel level', p: 'io_273' },
       3: { n: 'Fuel Tank (295L)', t: 'fuel level', p: '(([Probe1] + [Probe2])/const2)' },
-    })].sort()).toEqual(['Probe1', 'Probe2'])
+    })).toEqual(new Map([['Fuel Tank (295L)', new Set(['Probe1', 'Probe2'])]]))
   })
 
-  it('finds no parts where no fuel sensor is a formula', () => {
-    expect(fuelSensorParts({ 15: MAIN, 21: RESERVE })).toEqual(new Set())
-    expect(fuelSensorParts(undefined)).toEqual(new Set())
+  it('follows a formula built on another formula', () => {
+    const total = { n: 'All fuel', t: 'fuel level', p: '[Virtual tank]+[Day tank]' }
+    expect(fuelSensorsBuiltOn({ ...KBN_043A, 30: total }).get(total.n))
+      .toEqual(new Set([VIRTUAL.n, MAIN.n, RESERVE.n, 'Day tank']))
   })
 
-  it("keeps the combined sensor's fills and drops its parts'", async () => {
+  it('finds nothing where no fuel sensor is a formula', () => {
+    expect(fuelSensorsBuiltOn({ 15: MAIN, 21: RESERVE })).toEqual(new Map())
+    expect(fuelSensorsBuiltOn(undefined)).toEqual(new Map())
+  })
+
+  it('counts a refuel once, on the combined sensor, when it and a part both report it', async () => {
     const events = await run(client(KBN_043A))
     expect(events.fillings.map(f => [f.sensor, f.finalFuelLevelMl])).toEqual([[VIRTUAL.n, 16_110], [VIRTUAL.n, 10_500]])
+  })
+
+  it("drops a part's small fill that the combined sensor did not report", async () => {
+    const late = row('2026-03-26T08:22:43Z', '26.03.2026 11:22:43', '5.68 l', '10.33 l', '16.01 l', MAIN.n)
+    const events = await run(client(KBN_043A, HEADER, [late, rows[1]!]))
+    expect(events.fillings.map(f => f.sensor)).toEqual([VIRTUAL.n])
   })
 
   it('keeps every tank on a unit with no combined sensor', async () => {
@@ -330,5 +342,66 @@ describe('a combined fuel sensor (virtual tank)', () => {
     const c = { call: vi.fn(async (svc: string) => { if (svc === 'core/search_item') throw new Error('Wialon error 7'); return {} }) }
     await expect(run(c)).rejects.toThrow('Wialon error 7')
     expect(c.call).not.toHaveBeenCalledWith('report/exec_report', expect.anything())
+  })
+
+  /**
+   * Refuels a combined sensor missed because one of its parts was dead or
+   * absent. Sensors and rows verbatim from the live account, read 2026-12-04.
+   */
+  describe('a refuel the combined sensor missed', () => {
+    // AQUAMIST - KBY 767G (unit 29579022): two probes, a virtual tank averaging them.
+    const MAIN_361    = { n: 'Main Fuel Tank (Qty 361L)', t: 'fuel level', p: 'io_270' }
+    const RESERVE_361 = { n: 'Reserve Fuel Tank (Qty 361L)', t: 'fuel level', p: 'io_273' }
+    const VIRTUAL_361 = { n: 'Virtual Fuel Tank', t: 'fuel level', p: '([Main Fuel Tank (Qty 361L)]+[Reserve Fuel Tank (Qty 361L)])/const2' }
+    const KBY_767G = { 1: MAIN_361, 2: RESERVE_361, 3: VIRTUAL_361 }
+    const kby767g = [
+      // Main tank only: the virtual tank reported nothing for this refuel.
+      row('2025-12-05T14:00:15Z', '05.12.2025 14:00:15', '97.90 l', '249.53 l', '347.43 l', MAIN_361.n),
+      // Main tank only, and small: a probe's rise, not a refuel.
+      row('2025-12-06T09:24:18Z', '06.12.2025 09:24:18', '245.42 l', '14.58 l', '260.00 l', MAIN_361.n),
+      // One refuel, on all three sensors.
+      row('2026-01-22T06:28:24Z', '22.01.2026 06:28:24', '128.31 l', '229.41 l', '357.71 l', VIRTUAL_361.n),
+      row('2026-01-22T06:28:24Z', '22.01.2026 06:28:24', '148.00 l', '213.00 l', '361.00 l', RESERVE_361.n),
+      row('2026-01-22T06:28:54Z', '22.01.2026 06:28:54', '106.86 l', '253.72 l', '360.59 l', MAIN_361.n),
+    ]
+
+    it(`counts it from ${MISSED_REFUEL_ML / 1000} L up, and the shared refuel once`, async () => {
+      const events = await run(client(KBY_767G, HEADER, kby767g))
+      expect(events.fillings.map(f => [f.sensor, f.filledMl])).toEqual([
+        [MAIN_361.n, 249_530],
+        [VIRTUAL_361.n, 229_410],
+      ])
+    })
+
+    it(`keeps a big fill more than ${SAME_REFUEL_MS / 60_000} min from the combined one`, async () => {
+      // The 22 Jan main-tank row, moved 16 min later than the virtual tank's.
+      const late = row('2026-01-22T06:44:24Z', '22.01.2026 06:44:24', '106.86 l', '253.72 l', '360.59 l', MAIN_361.n)
+      const events = await run(client(KBY_767G, HEADER, [kby767g[2]!, late]))
+      expect(events.fillings.map(f => f.sensor)).toEqual([VIRTUAL_361.n, MAIN_361.n])
+    })
+
+    it('counts a refuel both probes saw once, at the larger', async () => {
+      // AQUAMIST - KBY 768G (unit 29561885), 30 May 2026: the average missed it.
+      const A = { n: 'Probe A', t: 'fuel level', p: 'io_270' }
+      const B = { n: 'Probe B', t: 'fuel level', p: 'io_273' }
+      const avg = { n: 'Main Tank Fuel (Qty 366L)', t: 'fuel level', p: '([Probe A]+[Probe B])/const2' }
+      const events = await run(client({ 1: A, 2: B, 3: avg }, HEADER, [
+        row('2026-05-30T05:20:34Z', '30.05.2026 05:20:34', '190.86 l', '175.08 l', '365.94 l', B.n),
+        row('2026-05-30T05:20:34Z', '30.05.2026 05:20:34', '196.32 l', '166.62 l', '362.93 l', A.n),
+      ]))
+      expect(events.fillings.map(f => [f.sensor, f.filledMl])).toEqual([[B.n, 175_080]])
+    })
+
+    it("keeps a dead probe's partner's refuels", async () => {
+      // Timsales - BULLDOZER 08 (unit 27696834): ProbeB reads 7000, the average reports nothing.
+      const A = { n: 'ProbeA', t: 'fuel level', p: 'io_270' }
+      const B = { n: 'ProbeB', t: 'fuel level', p: 'io_273' }
+      const avg = { n: 'Main Tank Fuel (Qty 640L)', t: 'fuel level', p: '([ProbeA]+[ProbeB])/const2' }
+      const events = await run(client({ 1: avg, 2: A, 3: B }, HEADER, [
+        row('2026-10-15T08:31:19Z', '15.10.2026 08:31:19', '218.57 l', '421.61 l', '640.18 l', A.n),
+        row('2026-10-16T06:29:47Z', '16.10.2026 06:29:47', '612.29 l', '20.59 l', '632.88 l', A.n),
+      ]))
+      expect(events.fillings.map(f => f.filledMl)).toEqual([421_610])
+    })
   })
 })
