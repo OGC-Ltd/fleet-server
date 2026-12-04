@@ -80,6 +80,16 @@ const isTheftCase = (r: { drainCause: string | null }): boolean =>
  * An org missing from this list has no fuel ledger and no fuel feed items,
  * however well instrumented its vehicles are — which is exactly what those two
  * fleets looked like between onboarding and this line.
+ *
+ * The template does not have to belong to the org's own account. Wialon finds
+ * fillings and drains from the UNIT's fuel sensor and the detection settings
+ * stored on the unit; the template picks the tables. (West Kenya's and Sukari's
+ * templates gave the same fills on the same four units, 2026-11-23 — see
+ * NZOIA_FROM_SUKARI.) Timsales shows why that matters: it owns an account whose
+ * resource the token cannot see, so it was left off this list at onboarding
+ * (2026-10-07) and had no fuel ledger at all. Its units carry the same access as
+ * Aquamist's, and Aquamist's template run on Timsales KAN 715F on 2026-12-04
+ * gave 7 days of events (1 filling, 199 L; 6 drains), so it borrows that one.
  */
 export const ORG_RESOURCES: ReadonlyArray<{ code: string; resourceId: number }> = [
   { code: 'KASULU',    resourceId: KASULU_WIALON_ACCOUNT_ID },
@@ -90,8 +100,10 @@ export const ORG_RESOURCES: ReadonlyArray<{ code: string; resourceId: number }> 
   { code: 'KABRAS',    resourceId: WEST_SUGAR_REPORT_RESOURCE_ID },
   { code: 'NZOIA',     resourceId: WEST_SUGAR_REPORT_RESOURCE_ID },
   // 2026-10-07: template 1 "Aquamist Advanced Fuel Analysis Report Per Vehicle".
-  // TIMSALES is absent: the token sees no resource for its account.
   { code: 'AQUAMIST',  resourceId: AQUAMIST_RESOURCE_ID },
+  // Borrowed from Aquamist (see above): the token sees no resource of Timsales'
+  // own. If the reseller shares one, point this at TIMSALES_WIALON_ACCOUNT_ID.
+  { code: 'TIMSALES',  resourceId: AQUAMIST_RESOURCE_ID },
 ]
 
 /**
