@@ -52,7 +52,7 @@ async function orgGate(orgId: string): Promise<{ lat: number; lng: number; radiu
  * MOVEMENT_EXIT is left out on purpose (operator, 2026-11-25): the sign-out
  * already says the unit left.
  */
-export const GATE_LOG_ALERT_TYPES = ['DISPATCH', 'MOVEMENT_ENTRY', 'SALE_DISPATCH', 'SALE_RETURN'] as const
+export const GATE_LOG_ALERT_TYPES = ['DISPATCH', 'MOVEMENT_ENTRY', 'GATE_EXIT', 'SALE_DISPATCH', 'SALE_RETURN'] as const
 
 /** What the list carries for an acknowledged event. */
 export interface GateAck {

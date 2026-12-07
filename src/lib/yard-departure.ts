@@ -335,9 +335,30 @@ async function announce(p: YardDepartureInput, st: VehicleState, precision: Prec
     orderBy: { dispatchedAt: 'desc' },
     select:  { id: true, destination: true, dispatchedAt: true },
   })
-  // No open dispatch: the vehicle is moving, but nothing claimed it was going
-  // anywhere. That is not a departure, it is just traffic.
-  if (!dispatch) return
+  if (!dispatch) {
+    // For the precise gate case only: the GPS saw the vehicle inside the gate
+    // radius then beyond the hysteresis band — that is a crossing regardless of
+    // paperwork. Orgs that run no FactorySuite integration (Kabras, Nzoia) need
+    // this to have any departure line in the gate log at all.
+    if (precision !== 'gate') return
+    const at  = new Date(p.capturedAt)
+    const who = p.driverName ? ` · ${p.driverName}` : ''
+    await publishNotification({
+      orgId:     p.orgId,
+      // 5-minute bucket: one event per vehicle per crossing window, not per fix.
+      id:        `yd-${p.vehicleId}-${Math.floor(at.getTime() / 300_000)}`,
+      source:    'telemetry',
+      alertType: 'GATE_EXIT',
+      severity:  'info',
+      text:      `${p.plate}${who} left the gate.`,
+      at,
+      plate:     p.plate,
+      vehicleId: p.vehicleId,
+    })
+    st.sawGate = false
+    logger.debug({ plate: p.plate }, 'Gate exit published (no dispatch)')
+    return
+  }
   // A dispatch is announced once. Without this the bounded fallback could
   // restate — and blunt — a departure the gate had already reported precisely.
   if (st.announcedFor === dispatch.id) return
