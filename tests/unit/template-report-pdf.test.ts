@@ -86,7 +86,13 @@ describe('TAT and Fuel', () => {
   })
   it('fills every column', () => {
     expect(tatCells(body.rows[0]!)).toHaveLength(TAT_HEADS.length)
-    expect(tatCells(body.rows[1]!)[8]).toBe('–')
+    expect(tatCells(body.rows[1]!)[9]).toBe('–')
+  })
+  it('has Expected beside Consumption, a dash where the station has none set', () => {
+    expect(TAT_HEADS.slice(5, 7)).toEqual(['Consumption', 'Expected (L)'])
+    const withExpected = tatFuelPdfBodySchema.parse({ fleet: 'West Kenya', day: '2026-11-03', rows: [{ ...body.rows[0]!, expectedL: 45 }] })
+    expect(tatCells(withExpected.rows[0]!)[6]).toBe('45.0')
+    expect(tatCells(body.rows[0]!)[6]).toBe('–')
   })
   it('draws, under the day and the fleet', async () => {
     expect(isPdf(await renderTatFuelPdf(body, { orgCode: 'SUKARI' }))).toBe(true)

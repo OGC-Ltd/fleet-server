@@ -218,6 +218,8 @@ export const tatFuelPdfBodySchema = z.object({
     km: z.number().nullable(),
     rate: z.number().nullable(),
     tankL: z.number().nullable(),
+    /** The litres expected for the trip's station; pages made before it was added send none. */
+    expectedL: z.number().nullable().optional(),
     comment: z.string().max(100),
     base: pdfText,
   })).max(PDF_MAX_ROWS),
