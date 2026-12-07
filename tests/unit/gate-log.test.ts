@@ -44,14 +44,14 @@ beforeEach(() => {
 })
 
 describe('the Gate log route', () => {
-  it('asks only for the gate’s four types, whatever the query says', async () => {
-    await call({ alertType: 'SPEEDING', day: '2026-11-25' })
+  it(‘asks only for the gate’s own types, whatever the query says’, async () => {
+    await call({ alertType: ‘SPEEDING’, day: ‘2026-11-25’ })
     const [orgId, q] = reader.calls[0] as [string, Record<string, unknown>]
-    expect(orgId).toBe('org_1')
-    expect(q['alertTypes']).toEqual(['DISPATCH', 'MOVEMENT_ENTRY', 'SALE_DISPATCH', 'SALE_RETURN'])
-    expect(q['day']).toBe('2026-11-25')
-    expect(q['grants']).toEqual([])
-    expect(GATE_LOG_ALERT_TYPES).not.toContain('MOVEMENT_EXIT')
+    expect(orgId).toBe(‘org_1’)
+    expect(q[‘alertTypes’]).toEqual([‘DISPATCH’, ‘MOVEMENT_ENTRY’, ‘GATE_EXIT’, ‘SALE_DISPATCH’, ‘SALE_RETURN’])
+    expect(q[‘day’]).toBe(‘2026-11-25’)
+    expect(q[‘grants’]).toEqual([])
+    expect(GATE_LOG_ALERT_TYPES).not.toContain(‘MOVEMENT_EXIT’)
   })
 
   it('lets nothing else out, even if the reader returned it', async () => {
