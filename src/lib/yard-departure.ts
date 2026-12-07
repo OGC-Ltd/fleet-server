@@ -85,8 +85,10 @@ const ARRIVAL_SIGN_OUT_MAX_AGE_MS = 72 * 3_600_000
 const DEFAULT_GATE_RADIUS_M = 60
 
 interface OrgGeo {
-  hub:  { lat: number; lng: number } | null
-  gate: { lat: number; lng: number; radiusM: number } | null
+  hub:     { lat: number; lng: number } | null
+  gate:    { lat: number; lng: number; radiusM: number } | null
+  /** True when the org has no FactorySuite dispatches — GPS-only gate crossing detection applies. */
+  gpsOnly: boolean
 }
 
 const geoCache = new Map<string, { geo: OrgGeo; loadedAt: number }>()
@@ -113,15 +115,19 @@ async function getGeo(orgId: string): Promise<OrgGeo> {
   const hit = geoCache.get(orgId)
   if (hit && Date.now() - hit.loadedAt < GEO_TTL_MS) return hit.geo
 
-  const org = await prisma.organisation.findUnique({
-    where:  { id: orgId },
-    select: { hubLat: true, hubLng: true, gateLat: true, gateLng: true, gateRadiusM: true },
-  })
+  const [org, dispatchCount] = await Promise.all([
+    prisma.organisation.findUnique({
+      where:  { id: orgId },
+      select: { hubLat: true, hubLng: true, gateLat: true, gateLng: true, gateRadiusM: true },
+    }),
+    prisma.dispatch.count({ where: { organisationId: orgId } }),
+  ])
   const geo: OrgGeo = {
     hub: org?.hubLat != null && org.hubLng != null ? { lat: org.hubLat, lng: org.hubLng } : null,
     gate: org?.gateLat != null && org.gateLng != null
       ? { lat: org.gateLat, lng: org.gateLng, radiusM: org.gateRadiusM ?? DEFAULT_GATE_RADIUS_M }
       : null,
+    gpsOnly: dispatchCount === 0,
   }
   geoCache.set(orgId, { geo, loadedAt: Date.now() })
   return geo
@@ -190,7 +196,7 @@ export async function trackYardDeparture(p: YardDepartureInput): Promise<void> {
     if (st.sawGate) {
       // Inside the hysteresis band the vehicle has not committed to leaving.
       if (fromGate > geo.gate.radiusM + DEPARTURE_BUFFER_M) {
-        await announce(p, st, 'gate')
+        await announce(p, st, 'gate', geo.gpsOnly)
       }
       return
     }
@@ -202,7 +208,7 @@ export async function trackYardDeparture(p: YardDepartureInput): Promise<void> {
   // when a gate IS configured and we simply missed the vehicle at it, the
   // notification says so rather than implying we watched it leave.
   if (wasBeyondHub === false && beyondHub) {
-    await announce(p, st, geo.gate ? 'bounded' : 'yard')
+    await announce(p, st, geo.gate ? 'bounded' : 'yard', geo.gpsOnly)
   }
 }
 
@@ -328,7 +334,7 @@ async function announceArrival(p: YardDepartureInput): Promise<void> {
  */
 type Precision = 'gate' | 'yard' | 'bounded'
 
-async function announce(p: YardDepartureInput, st: VehicleState, precision: Precision): Promise<void> {
+async function announce(p: YardDepartureInput, st: VehicleState, precision: Precision, gpsOnly: boolean): Promise<void> {
   // Only now, on the transition itself, is a dispatch worth looking up.
   const dispatch = await prisma.dispatch.findFirst({
     where:   { vehicleId: p.vehicleId, actualReturnAt: null },
@@ -340,7 +346,9 @@ async function announce(p: YardDepartureInput, st: VehicleState, precision: Prec
     // radius then beyond the hysteresis band — that is a crossing regardless of
     // paperwork. Orgs that run no FactorySuite integration (Kabras, Nzoia) need
     // this to have any departure line in the gate log at all.
-    if (precision !== 'gate') return
+    // Guard: FactorySuite orgs have dispatches — a missing open dispatch there
+    // just means the vehicle hasn't been signed out yet.
+    if (precision !== 'gate' || !gpsOnly) return
     const at  = new Date(p.capturedAt)
     const who = p.driverName ? ` · ${p.driverName}` : ''
     await publishNotification({
