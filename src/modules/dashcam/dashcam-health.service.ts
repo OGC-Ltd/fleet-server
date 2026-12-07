@@ -8,7 +8,7 @@
  * "Offline" means VSS reports accessMode = -1 (not connected to server).
  *
  * Only units that look faulty (silent OR offline for > FAULT_DAYS) are returned,
- * one row per vehicle, all organisations, sorted by org then plate.
+ * one row per vehicle, sorted by org then plate. Scoped to a single organisation.
  */
 
 import { prisma } from '../../lib/prisma.js'
@@ -38,21 +38,31 @@ export interface DashcamHealthRow {
 export interface DashcamHealthReport {
   generatedAt: Date
   faultDays:   number
+  /** The organisation the report covers */
+  organisationId:   string
+  organisationName: string
+  /** Short code (e.g. SUKARI) used in the report number; null if the org has none */
+  organisationCode: string | null
   rows:        DashcamHealthRow[]
-  /** Total units with a dashcam fitted across all orgs */
+  /** Total units with a dashcam fitted in this organisation */
   totalFitted: number
 }
 
-export async function getDashcamHealthReport(now = new Date()): Promise<DashcamHealthReport> {
+export async function getDashcamHealthReport(orgId: string, now = new Date()): Promise<DashcamHealthReport> {
   const faultMs = FAULT_DAYS * 86_400_000
   const cutoff  = new Date(now.getTime() - faultMs)
 
   // All VSS devices (cached 10 min by listDevices)
   const devices = await listDevices()
 
-  // All active vehicles across all orgs, with their org name
+  const org = await prisma.organisation.findUnique({
+    where:  { id: orgId },
+    select: { name: true, code: true },
+  })
+
+  // Active vehicles in this organisation only
   const vehicles = await prisma.vehicle.findMany({
-    where: { isActive: true },
+    where: { isActive: true, organisationId: orgId },
     select: {
       id: true,
       name: true,
@@ -66,6 +76,7 @@ export async function getDashcamHealthReport(now = new Date()): Promise<DashcamH
   // Last alarm per vehicle from dashcam_alarms
   const lastAlarms = await prisma.dashcamAlarm.groupBy({
     by: ['vehicleId'],
+    where: { organisationId: orgId },
     _max: { occurredAt: true },
   })
   const lastAlarmMap = new Map(lastAlarms.map((r) => [r.vehicleId, r._max.occurredAt]))
@@ -108,5 +119,13 @@ export async function getDashcamHealthReport(now = new Date()): Promise<DashcamH
     })
   }
 
-  return { generatedAt: now, faultDays: FAULT_DAYS, rows, totalFitted }
+  return {
+    generatedAt:      now,
+    faultDays:        FAULT_DAYS,
+    organisationId:   orgId,
+    organisationName: org?.name ?? '',
+    organisationCode: org?.code ?? null,
+    rows,
+    totalFitted,
+  }
 }

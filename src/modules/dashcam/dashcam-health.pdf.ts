@@ -1,6 +1,6 @@
 /**
  * Dashcam Health Report — PDF renderer.
- * One table per organisation, flagged units only (silent or offline > FAULT_DAYS).
+ * One table for the organisation, flagged units only (silent or offline > FAULT_DAYS).
  */
 
 import PDFDocument from 'pdfkit'
@@ -38,7 +38,7 @@ export async function renderDashcamHealthPdf(report: DashcamHealthReport): Promi
   const done = new Promise<Buffer>(res => doc.on('end', () => res(Buffer.concat(chunks))))
   const w = new ReportWriter(doc, sheet)
 
-  const reportNo = templateReportNo('DCH', 'ALL', report.generatedAt.getTime())
+  const reportNo = templateReportNo('DCH', report.organisationCode ?? 'ORG', report.generatedAt.getTime())
   const date = dmy(report.generatedAt)
   const body = sheet.body
 
@@ -51,28 +51,15 @@ export async function renderDashcamHealthPdf(report: DashcamHealthReport): Promi
   w.y += 2.2 * MM
 
   // Summary cells
-  const faultedOrgs = new Set(report.rows.map(r => r.organisationId)).size
   w.cells([
+    ['Organisation', report.organisationName || '—'],
     ['Units with dashcam fitted', String(report.totalFitted)],
     ['Flagged units', String(report.rows.length)],
-    ['Organisations affected', String(faultedOrgs)],
     [`Flag threshold`, `> ${report.faultDays} days`],
   ])
   w.y += 3 * MM
 
   w.runningHead = { title: 'Dashcam Health Report', right: reportNo }
-
-  // ── Group by org ─────────────────────────────────────────────────────────
-  const byOrg = new Map<string, { name: string; rows: DashcamHealthRow[] }>()
-  for (const row of report.rows) {
-    const e = byOrg.get(row.organisationId) ?? { name: row.organisationName, rows: [] }
-    e.rows.push(row)
-    byOrg.set(row.organisationId, e)
-  }
-
-  if (byOrg.size === 0) {
-    w.none('No dashcam faults detected.')
-  }
 
   const cols: Col[] = [
     { w: 32 * MM },              // Plate
@@ -84,12 +71,13 @@ export async function renderDashcamHealthPdf(report: DashcamHealthReport): Promi
   ]
   const head = ['Plate', 'Unit', 'Channels', 'Last alarm', 'Days silent', 'Status']
 
-  for (const { name, rows } of byOrg.values()) {
-    w.h2(name, `${rows.length} unit${rows.length === 1 ? '' : 's'}`)
-    const tableRows: Cell[][] = rows.map(r => [
+  if (report.rows.length === 0) {
+    w.none('No dashcam faults detected.')
+  } else {
+    const tableRows: Cell[][] = report.rows.map(r => [
       { text: r.plate, bold: true },
       { text: r.name },
-      { text: String(r.channels), },
+      { text: String(r.channels) },
       { text: r.lastAlarmAt ? dmy(r.lastAlarmAt) : '—', color: r.lastAlarmAt ? C.ink : C.mut },
       { text: r.daysSinceAlarm != null ? String(r.daysSinceAlarm) : '—', color: r.daysSinceAlarm != null && r.daysSinceAlarm > report.faultDays ? C.flag : C.ink },
       { text: REASON_LABEL[r.reason], color: reasonColor(r.reason), bold: true },
