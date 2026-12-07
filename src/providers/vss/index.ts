@@ -292,13 +292,41 @@ export async function listDevices(): Promise<VssDevice[]> {
   return list
 }
 
-/** The device's online state now (API §3.4, §8.5). */
-export async function liveStatus(deviceId: string): Promise<number> {
-  const { data } = await call<{ accessMode?: number } | { accessMode?: number }[]>(
+/**
+ * What VSS knows about a device's connection (API §3.4, §8.5). The same call
+ * also carries when it was last seen, which the unit's Faults tab shows:
+ *
+ *   {"queryTime":"2026-12-07 13:48:42","accessMode":-1,
+ *    "lastOnlineTime":"2026-12-05 16:59:43","lastOfflineTime":"2026-12-05 17:44:27",
+ *    "deviceID":"73225699"}
+ *
+ * Times are strings in VSS's own clock (VSS_TIMEZONE); callers parse them with
+ * `fromVssTime`. `accessMode`: >= 1 connected, -1 not connected, 0 unknown.
+ */
+export interface VssDeviceStatus {
+  accessMode:      number
+  lastOnlineTime:  string | null
+  lastOfflineTime: string | null
+}
+
+export async function deviceStatus(deviceId: string): Promise<VssDeviceStatus> {
+  const { data } = await call<RawStatus | RawStatus[]>(
     '/vss/onoffline/queryDeviceStatus.action', { deviceID: deviceId },
   )
   const row = Array.isArray(data) ? data[0] : data
-  return Number(row?.accessMode ?? 0)
+  const at = (s: unknown) => { const t = String(s ?? '').trim(); return t && !/^0{4}/.test(t) ? t : null }
+  return {
+    accessMode:      Number(row?.accessMode ?? 0),
+    lastOnlineTime:  at(row?.lastOnlineTime),
+    lastOfflineTime: at(row?.lastOfflineTime),
+  }
+}
+
+interface RawStatus { accessMode?: number; lastOnlineTime?: string | null; lastOfflineTime?: string | null }
+
+/** The device's online state now, when the times are not wanted. */
+export async function liveStatus(deviceId: string): Promise<number> {
+  return (await deviceStatus(deviceId)).accessMode
 }
 
 /**

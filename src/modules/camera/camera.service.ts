@@ -21,8 +21,9 @@
 import { prisma } from '../../lib/prisma.js'
 import { logger } from '../../lib/logger.js'
 import { NotFoundError } from '../../core/errors/errors.js'
-import { listDevices, liveStatus, streamUrl, vssAvailable, VssError, VSS_LOGIN_LIMITED, VSS_TOO_FREQUENT, type VssDevice } from '../../providers/vss/index.js'
+import { listDevices, liveStatus, deviceStatus, streamUrl, vssAvailable, VssError, VSS_LOGIN_LIMITED, VSS_TOO_FREQUENT, type VssDevice } from '../../providers/vss/index.js'
 import { matchDevice } from '../dashcam/vss-match.js'
+import { fromVssTime } from '../dashcam/dashcam.service.js'
 
 export type CameraState =
   /** VSS credentials are not set on this server. */
@@ -68,6 +69,93 @@ export async function getVehicleCamera(orgId: string, vehicleId: string): Promis
   })
   if (!vehicle) throw new NotFoundError('Vehicle not found')
   return cameraFor([vehicle.registrationPlate, vehicle.name], vehicleId)
+}
+
+/**
+ * What the unit's Faults tab shows about its dashcam: whether one is fitted at
+ * all, which device it is, how many cameras, when it last reached VSS and when
+ * it last sent an alarm.
+ *
+ * The tab asks for this only when it is opened — one VSS read per click, not
+ * one per vehicle panel — because VSS rate-limits and the device list is the
+ * same call the live camera uses.
+ */
+export interface VehicleDashcam {
+  /** Is a VSS device paired with this unit at all? The headline on the tab. */
+  fitted:     boolean
+  state:      CameraState
+  deviceId:   string | null
+  deviceName: string | null
+  channels:   { no: number; name: string }[]
+  /** accessMode from VSS: >= 1 connected, -1 not connected, 0 unknown */
+  accessMode: number | null
+  /** Last time VSS saw the device connect / drop, in real time (null if VSS has none). */
+  lastOnlineAt:  Date | null
+  lastOfflineAt: Date | null
+  /** The most recent alarm we hold for this unit, from dashcam_alarms. */
+  lastAlarmAt:    Date | null
+  lastAlarmLabel: string | null
+  message: string | null
+}
+
+export async function getVehicleDashcam(orgId: string, vehicleId: string): Promise<VehicleDashcam> {
+  const vehicle = await prisma.vehicle.findFirst({
+    where:  { id: vehicleId, organisationId: orgId },
+    select: { registrationPlate: true, name: true },
+  })
+  if (!vehicle) throw new NotFoundError('Vehicle not found')
+
+  // The last alarm is ours, not VSS's: it is there whether or not VSS answers.
+  const alarm = await prisma.dashcamAlarm.findFirst({
+    where:   { vehicleId, organisationId: orgId },
+    orderBy: { occurredAt: 'desc' },
+    select:  { occurredAt: true, label: true },
+  })
+  const lastAlarm = {
+    lastAlarmAt:    alarm?.occurredAt ?? null,
+    lastAlarmLabel: alarm?.label || null,
+  }
+
+  const blank = (state: CameraState, message: string | null): VehicleDashcam => ({
+    fitted: false, state, deviceId: null, deviceName: null, channels: [],
+    accessMode: null, lastOnlineAt: null, lastOfflineAt: null, ...lastAlarm, message,
+  })
+
+  if (!vssAvailable()) return blank('not_configured', 'The camera service is not set up on this server.')
+
+  let device: VssDevice | null
+  try {
+    device = matchDevice(await listDevices(), [vehicle.registrationPlate, vehicle.name])
+  } catch (err) {
+    logger.warn({ err, vehicleId }, 'vss: device list failed')
+    return blank('unavailable', failure(err))
+  }
+  // No device paired: nothing is fitted, and that is an answer, not a failure.
+  if (!device) return blank('no_camera', null)
+
+  const fitted = {
+    fitted: true, deviceId: device.deviceId,
+    deviceName: device.name || device.plate, channels: device.channels,
+  }
+
+  let status
+  try {
+    status = await deviceStatus(device.deviceId)
+  } catch (err) {
+    logger.warn({ err, vehicleId, deviceId: device.deviceId }, 'vss: status failed')
+    return { ...fitted, state: 'unavailable', accessMode: null, lastOnlineAt: null, lastOfflineAt: null, ...lastAlarm, message: failure(err) }
+  }
+
+  const at = (s: string | null) => { const ms = s ? fromVssTime(s) : null; return ms == null ? null : new Date(ms) }
+  return {
+    ...fitted,
+    state:         status.accessMode < 1 ? 'offline' : 'live',
+    accessMode:    status.accessMode,
+    lastOnlineAt:  at(status.lastOnlineTime),
+    lastOfflineAt: at(status.lastOfflineTime),
+    ...lastAlarm,
+    message:       null,
+  }
 }
 
 /** The camera for a unit known by these labels (its plate and name). */
