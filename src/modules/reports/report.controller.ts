@@ -17,6 +17,8 @@ import { getRecoveryVehicleReport } from './recovery-report.service.js'
 import { reportPool, sendReport, type ReportFile } from '../../lib/offload/report-jobs.js'
 import type { PostedReport } from '../../lib/offload/cpu-tasks.js'
 import { recoveryReportFileName, renderRecoveryReportPdf } from './recovery-report.pdf.js'
+import { getDashcamHealthReport as fetchDashcamHealth } from '../dashcam/dashcam-health.service.js'
+import { renderDashcamHealthPdf, dashcamHealthFileName } from '../dashcam/dashcam-health.pdf.js'
 
 const p = (req: Parameters<RequestHandler>[0], key: string) => req.params[key] as string
 
@@ -312,6 +314,21 @@ export const downloadRecoveryReport: RequestHandler = async (req, res, next) => 
     const q = req.query as unknown as RecoveryReportQuery
     const report = await getRecoveryVehicleReport(p(req, 'orgId'), q.day, req.authz?.vehicleIds ?? null, q.vehicle)
     sendPdf(res, await renderRecoveryReportPdf(report, q.landscape === '1'), recoveryReportFileName(q.day, q.vehicle))
+  } catch (err) { next(err) }
+}
+
+/** GET /organisations/:orgId/reports/dashcam-health — which dashcam-fitted units are silent or offline. */
+export const getDashcamHealthReport: RequestHandler = async (req, res, next) => {
+  try {
+    sendSuccess(res, await fetchDashcamHealth())
+  } catch (err) { next(err) }
+}
+
+/** GET /organisations/:orgId/reports/dashcam-health/pdf — same report as a PDF. */
+export const downloadDashcamHealthPdf: RequestHandler = async (req, res, next) => {
+  try {
+    const report = await fetchDashcamHealth()
+    sendPdf(res, await renderDashcamHealthPdf(report), dashcamHealthFileName(report.generatedAt))
   } catch (err) { next(err) }
 }
 
