@@ -320,14 +320,14 @@ export const downloadRecoveryReport: RequestHandler = async (req, res, next) => 
 /** GET /organisations/:orgId/reports/dashcam-health — which dashcam-fitted units are silent or offline. */
 export const getDashcamHealthReport: RequestHandler = async (req, res, next) => {
   try {
-    sendSuccess(res, await fetchDashcamHealth())
+    sendSuccess(res, await fetchDashcamHealth(p(req, 'orgId')))
   } catch (err) { next(err) }
 }
 
 /** GET /organisations/:orgId/reports/dashcam-health/pdf — same report as a PDF. */
 export const downloadDashcamHealthPdf: RequestHandler = async (req, res, next) => {
   try {
-    const report = await fetchDashcamHealth()
+    const report = await fetchDashcamHealth(p(req, 'orgId'))
     sendPdf(res, await renderDashcamHealthPdf(report), dashcamHealthFileName(report.generatedAt))
   } catch (err) { next(err) }
 }
