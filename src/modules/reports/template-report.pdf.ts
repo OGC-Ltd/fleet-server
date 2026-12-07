@@ -216,10 +216,11 @@ export function tatSummary(rows: TatPdfRow[]) {
   }
 }
 
-export const TAT_HEADS = ['Reg No', 'Trip Duration', 'Initial (L)', 'Top Ups (L)', 'Total (L)', 'Consumption', 'Theft (L)', 'Final (L)', 'Station', 'KM', 'KM/L', 'Tank (L)', 'Comment', 'Base']
-const TAT_WIDTHS = [20, 48, 14, 17, 14, 20, 15, 14, 25, 10, 11, 13, 30, 14]
-const TAT_WRAP = new Set([0, 1, 8, 12, 13])
-const TAT_FIGURES = new Set([2, 3, 4, 5, 6, 7, 9, 10, 11])
+// Expected sits beside Consumption, the litres the trip's station should take (operator, 8 Dec 2026)
+export const TAT_HEADS = ['Reg No', 'Trip Duration', 'Initial (L)', 'Top Ups (L)', 'Total (L)', 'Consumption', 'Expected (L)', 'Theft (L)', 'Final (L)', 'Station', 'KM', 'KM/L', 'Tank (L)', 'Comment', 'Base']
+const TAT_WIDTHS = [20, 42, 14, 17, 14, 20, 20, 15, 14, 24, 10, 11, 13, 28, 14]
+const TAT_WRAP = new Set([0, 1, 9, 13, 14])
+const TAT_FIGURES = new Set([2, 3, 4, 5, 6, 7, 8, 10, 11, 12])
 
 // As Vehicle analytics writes them: litres to 0.1, kilometres to 0.01. No
 // figure reads 0.00, and each word of a station starts with a capital (operator, 7 Nov 2026).
@@ -232,7 +233,8 @@ const whole = (v: number | null | undefined) => (v == null ? NONE : String(Math.
 export function tatCells(r: TatPdfRow): string[] {
   const f = r.fuel
   return [
-    r.plate, tripWords(r), litres(f?.initial), litres(f?.topUps), litres(f?.total), litres(f?.consumption), litres(f?.theft), litres(f?.final),
+    r.plate, tripWords(r), litres(f?.initial), litres(f?.topUps), litres(f?.total), litres(f?.consumption),
+    r.expectedL == null ? DASH : litres(r.expectedL), litres(f?.theft), litres(f?.final),
     r.station ? stationWords(r.station) : DASH, kms(r.km), r.rate == null ? NONE : r.rate.toFixed(2), whole(r.tankL), r.comment, r.base,
   ]
 }
@@ -250,7 +252,7 @@ export function tatPeriodWords(from: string, to: string = from): string {
   return `${short} to ${words(to)}`
 }
 
-/** Landscape always, for the sheet's fourteen columns. */
+/** Landscape always, for the sheet's fifteen columns. */
 export async function renderTatFuelPdf(b: TatFuelPdfBody, o: { orgCode: string; now?: number; landscape?: boolean }): Promise<Buffer> {
   const now = o.now ?? Date.now()
   const reportNo = templateReportNo('TF', o.orgCode, now)
