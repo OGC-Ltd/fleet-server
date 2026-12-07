@@ -15,15 +15,12 @@ const iso = (d: Date) => new Date(d.getTime() + OFFSET).toISOString()
 const dmy = (d: Date) => { const s = iso(d); return `${s.slice(8, 10)}/${s.slice(5, 7)}/${s.slice(0, 4)}` }
 
 const REASON_LABEL: Record<DashcamHealthRow['reason'], string> = {
-  NO_ALARMS:              'No alarms',
-  OFFLINE:                'Offline',
-  NO_ALARMS_AND_OFFLINE:  'Offline + no alarms',
+  NOT_SEEN: 'Not working',
+  QUIET:    'Nothing sent',
 }
 
 function reasonColor(r: DashcamHealthRow['reason']): string {
-  if (r === 'NO_ALARMS_AND_OFFLINE') return C.flag
-  if (r === 'OFFLINE') return '#b45309'
-  return C.mut
+  return r === 'NOT_SEEN' ? C.flag : C.mut
 }
 
 export function dashcamHealthFileName(now: Date): string {
@@ -54,8 +51,9 @@ export async function renderDashcamHealthPdf(report: DashcamHealthReport): Promi
   w.cells([
     ['Organisation', report.organisationName || '—'],
     ['Units with dashcam fitted', String(report.totalFitted)],
-    ['Flagged units', String(report.rows.length)],
-    [`Flag threshold`, `> ${report.faultDays} days`],
+    ['Cameras not working', String(report.totalFaults)],
+    ['Sending nothing', String(report.totalQuiet)],
+    ['Not heard from for', `over ${report.faultDays} days`],
   ])
   w.y += 3 * MM
 
@@ -69,17 +67,17 @@ export async function renderDashcamHealthPdf(report: DashcamHealthReport): Promi
     { w: 20 * MM, align: 'center' },  // Days silent
     { w: 36 * MM },              // Status
   ]
-  const head = ['Plate', 'Unit', 'Channels', 'Last alarm', 'Days silent', 'Status']
+  const head = ['Plate', 'Unit', 'Cameras', 'Last alarm', 'Days silent', 'Status']
 
   if (report.rows.length === 0) {
-    w.none('No dashcam faults detected.')
+    w.none('Every fitted dashcam is working.')
   } else {
     const tableRows: Cell[][] = report.rows.map(r => [
       { text: r.plate, bold: true },
       { text: r.name },
       { text: String(r.channels) },
       { text: r.lastAlarmAt ? dmy(r.lastAlarmAt) : '—', color: r.lastAlarmAt ? C.ink : C.mut },
-      { text: r.daysSinceAlarm != null ? String(r.daysSinceAlarm) : '—', color: r.daysSinceAlarm != null && r.daysSinceAlarm > report.faultDays ? C.flag : C.ink },
+      { text: r.daysSinceAlarm != null ? String(r.daysSinceAlarm) : '—', color: r.fault ? C.flag : C.ink },
       { text: REASON_LABEL[r.reason], color: reasonColor(r.reason), bold: true },
     ])
     w.table(cols, head, tableRows)
