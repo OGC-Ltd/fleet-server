@@ -1,220 +1,178 @@
 /**
- * IN or OUT at a gate, from which side of the premises fence a unit is on.
+ * Sign in and sign out at a gate, from the order a unit is seen at two points:
+ * the gate, and the road just outside it.
  *
- * ## Why the order of two circles is not enough
+ * ## Why the order of two circles round one point is not enough
  *
- * lib/yard-departure's gate rule reads direction from the order two radii are
- * crossed: inside the gate radius then beyond it is a departure; beyond then
- * inside is an arrival. That cannot tell the yard from the road. A lorry on
- * the public road that slows past the barrier, or a tractor on an internal road
- * that passes within 40 m of it, crosses the same two circles in the same
- * order as a real departure. Sukari gets away with it because the provider's
- * sign-outs carry the paperwork; Nzoia has none (operator, 2026-12-08: "we now
- * need to start picking gate logs for Nzoia ... figure out the direction for in
- * and out").
+ * lib/yard-departure's gate rule reads direction from the order two radii
+ * round the gate are crossed. That cannot tell the yard from the road: a lorry
+ * passing on the road that comes near the barrier reads as an arrival and then
+ * a departure. Sukari gets away with it because the provider's sign-outs carry
+ * the paperwork; Nzoia and Kabras have none (operator, 2026-12-08: "we now need
+ * to start picking gate logs for Nzoia ... figure out the direction for in and
+ * out").
  *
- * ## The rule
+ * ## The rule (operator, 2026-12-08)
  *
- * The site survey (assets/site-plans/nzoia-site.geojson, the same fence the
- * map draws) says which side is inside. Nzoia's main gate sits 41 m inside its
- * west fence, near the south-west corner, with the factory, the weighbridges
- * and the workshops all north-east of it.
+ * Each gate is two points, a radius of 40 m round each:
  *
- *   IN   last seen OUTSIDE the fence, then at the gate, then INSIDE
- *   OUT  last seen INSIDE, then at the gate, then OUTSIDE
+ *   Nzoia   gate 0.5666110, 34.6529440   road 0.5664669, 34.6525565  (46 m)
+ *   Kabras  gate 0.3767059, 34.8347611   road 0.3766020, 34.8345865  (23 m)
  *
- * The same side before and after the gate is no crossing at all: a pass-by on
- * the road, or a unit that drove up to the barrier and turned back.
+ *   SIGN IN   at the road point, then at the gate point
+ *   SIGN OUT  at the gate point, then at the road point
  *
- * "At the gate" is a fix inside the gate radius, or two fixes at most
- * `MAX_PASS_GAP_MS` apart whose straight line runs through it: a lorry at
- * 15 km/h covers 125 m between two 30 s fixes, more than the 80 m circle, and
- * without that it would cross unseen whenever it did not stop.
+ * ("if we start with 1 and go to 2 that is a signout, and if we start with 2
+ * and go to 1 that is a sign in", with 1 the gate point and 2 the road.)
  *
- * A side counts only past the hysteresis band round the gate (the same band as
- * the departure rule) and at least `SIDE_MARGIN_M` from the fence line, so a
- * parked unit's GPS wander across the fence cannot set the wrong side.
+ * The gate point is the organisation's own gate (`gateLat`, `gateLng`,
+ * `gateRadiusM`); the road point is `GATE_ROADS` below, with the same radius.
+ * A lorry passing on the road is seen at the road point only, and a unit that
+ * drives up to the gate from inside and back in at the gate point only: neither
+ * logs anything.
  *
- * ## Times
+ * The two circles overlap (Kabras' points are 23 m apart, well inside 40 m), so
+ * a fix inside both is at the NEARER point. A unit standing between the two
+ * stays where it was until it is `SWITCH_MARGIN_M` nearer the other point, or
+ * GPS wander on a lorry waiting at the barrier would sign it in and out over
+ * and over.
  *
- *   IN   the first moment at the gate: when it arrived at the barrier
- *   OUT  the first fix past the band after the gate: when it was clear of it
+ * A move counts only when the unit reaches the second point within
+ * `MAX_TRANSIT_MS` of last being at the first: a unit last at the gate in the
+ * morning that passes on the road in the afternoon has not just signed out.
  *
- * Both are kept while the side is still undecided, so a unit that turns along
- * the fence after the gate is decided late but stamped at the gate.
+ * Between two fixes at most `MAX_PASS_GAP_MS` apart the track is taken as a
+ * straight line and walked in `SAMPLE_STEP_M` steps. A lorry at 15 km/h covers
+ * 125 m between two 30 s fixes, so without this it would often pass both
+ * points with no fix at either. The crossing is then stamped at the moment the
+ * line moved from one point to the other, between the two fixes.
  */
 
-import fs from 'node:fs'
-import path from 'node:path'
-import { pointInPolygon } from './geofence.js'
-import { logger } from './logger.js'
-
-export type Ring = [number, number][]
+export interface Point { lat: number; lng: number }
 export type Side = 'in' | 'out'
+/** Which of the two points a unit is at. */
+export type At = 'gate' | 'road'
 
-/** Same band as lib/yard-departure's departure rule. */
-export const GATE_BAND_M = 40
+/** How much nearer the other point a unit standing between the two must be
+ *  before it counts as having moved there. */
+export const SWITCH_MARGIN_M = 6
 
-/** A fix closer than this to the fence decides nothing: a parked unit's GPS
- *  wanders about 10 m, and the road runs close along parts of the fence. */
-export const SIDE_MARGIN_M = 15
+/** From the first point to the second within this, or it is not one move. */
+export const MAX_TRANSIT_MS = 10 * 60_000
 
 /** Two fixes further apart than this say nothing about the road between them.
  *  Three minutes is six fixes at the fleet's 30 s median cadence. */
 export const MAX_PASS_GAP_MS = 3 * 60_000
 
-export interface Gate { lat: number; lng: number; radiusM: number }
-export interface Fix { lat: number; lng: number; atMs: number }
+/** The step a straight line between two fixes is walked in. */
+export const SAMPLE_STEP_M = 2
+const MAX_SAMPLES = 400
 
-export interface SideState {
-  /** The last side the unit was definitely on; null until one is seen. */
-  side: Side | null
-  /** First moment at the gate since `side` was last decided. */
-  gateAt: number | null
-  /** First fix past the band after that. */
-  clearAt: number | null
-  /** The previous fix, for the straight-line pass test. */
+export interface Gate extends Point { radiusM: number }
+export interface Fix extends Point { atMs: number }
+
+export interface GateState {
+  /** The point the unit was last at; null until it is seen at one. */
+  at: At | null
+  /** When it was last there. */
+  lastAt: number | null
+  /** The previous fix, for walking the line between fixes. */
   prev: Fix | null
 }
 
 export interface GateCrossing { way: Side; atMs: number }
 
+/**
+ * The road point outside each organisation's gate, by organisation code
+ * (operator, 2026-12-08). An organisation listed here signs units in and out
+ * by this rule; any other keeps lib/yard-departure's own.
+ */
+export const GATE_ROADS: Readonly<Record<string, Point>> = {
+  NZOIA:  { lat: 0.5664669, lng: 34.6525565 },
+  KABRAS: { lat: 0.3766020, lng: 34.8345865 },
+}
+
+// Flat metres round the gate: exact to well under GPS error at this scale.
 const M_PER_DEG = 111_320
 
-/** Metres east and north of the gate. Flat is exact enough within a few km. */
-function local(gate: Gate, p: { lat: number; lng: number }): [number, number] {
+/** Metres east and north of `origin`. */
+function local(origin: Point, p: Point): [number, number] {
   return [
-    (p.lng - gate.lng) * M_PER_DEG * Math.cos((gate.lat * Math.PI) / 180),
-    (p.lat - gate.lat) * M_PER_DEG,
+    (p.lng - origin.lng) * M_PER_DEG * Math.cos((origin.lat * Math.PI) / 180),
+    (p.lat - origin.lat) * M_PER_DEG,
   ]
 }
 
-function segmentDistance(p: [number, number], a: [number, number], b: [number, number]): number {
-  const dx = b[0] - a[0]
-  const dy = b[1] - a[1]
-  const len2 = dx * dx + dy * dy
-  const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2))
-  return Math.hypot(a[0] + t * dx - p[0], a[1] + t * dy - p[1])
-}
-
-/** Metres from the fence line, whichever side. */
-export function fenceDistanceM(gate: Gate, ring: Ring, p: { lat: number; lng: number }): number {
-  const here = local(gate, p)
-  let best = Infinity
-  // j trails i round the ring, so an unclosed ring still gets its last side.
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const a = local(gate, { lng: ring[j]![0], lat: ring[j]![1] })
-    const b = local(gate, { lng: ring[i]![0], lat: ring[i]![1] })
-    best = Math.min(best, segmentDistance(here, a, b))
-  }
-  return best
-}
-
-/** Inside or outside the fence, or null when too close to it to say. */
-export function sideOf(gate: Gate, ring: Ring, p: { lat: number; lng: number }): Side | null {
-  if (fenceDistanceM(gate, ring, p) < SIDE_MARGIN_M) return null
-  return pointInPolygon(p.lat, p.lng, ring) ? 'in' : 'out'
-}
-
-export function gateDistanceM(gate: Gate, p: { lat: number; lng: number }): number {
-  const [x, y] = local(gate, p)
+export function distanceM(a: Point, b: Point): number {
+  const [x, y] = local(a, b)
   return Math.hypot(x, y)
 }
 
-/**
- * When the straight line from `a` to `b` came within the gate radius, as a time
- * between the two fixes; null when it did not.
- */
-export function passTime(gate: Gate, a: Fix, b: Fix): number | null {
-  const pa = local(gate, a)
-  const pb = local(gate, b)
+/** How close the straight line from `a` to `b` comes to `centre`, in metres. */
+export function segmentDistanceM(centre: Point, a: Point, b: Point): number {
+  const pa = local(centre, a)
+  const pb = local(centre, b)
   const dx = pb[0] - pa[0]
   const dy = pb[1] - pa[1]
   const len2 = dx * dx + dy * dy
-  if (len2 === 0) return null
-  const t = Math.max(0, Math.min(1, -(pa[0] * dx + pa[1] * dy) / len2))
-  if (Math.hypot(pa[0] + t * dx, pa[1] + t * dy) > gate.radiusM) return null
-  return Math.round(a.atMs + t * (b.atMs - a.atMs))
+  const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, -(pa[0] * dx + pa[1] * dy) / len2))
+  return Math.hypot(pa[0] + t * dx, pa[1] + t * dy)
 }
 
-export function newSideState(): SideState {
-  return { side: null, gateAt: null, clearAt: null, prev: null }
+export function roadPointFor(orgCode: string | null | undefined): Point | null {
+  return (orgCode && GATE_ROADS[orgCode]) || null
+}
+
+export function newGateState(): GateState {
+  return { at: null, lastAt: null, prev: null }
+}
+
+/** Which point a position is at, given where the unit was; null when at neither. */
+export function atPoint(gate: Gate, road: Point, p: Point, current: At | null): At | null {
+  const toGate = distanceM(gate, p)
+  const toRoad = distanceM(road, p)
+  if (toGate > gate.radiusM && toRoad > gate.radiusM) return null
+  const nearer: At = toGate <= toRoad ? 'gate' : 'road'
+  if (!current || current === nearer) return nearer
+  return Math.abs(toGate - toRoad) >= SWITCH_MARGIN_M ? nearer : current
+}
+
+/** The positions to judge for this fix: the line walked from the last fix when
+ *  it runs near either point, else the fix alone. */
+function positions(prev: Fix | null, fix: Fix, gate: Gate, road: Point): Fix[] {
+  if (!prev || fix.atMs <= prev.atMs || fix.atMs - prev.atMs > MAX_PASS_GAP_MS) return [fix]
+  const near = segmentDistanceM(gate, prev, fix) <= gate.radiusM || segmentDistanceM(road, prev, fix) <= gate.radiusM
+  if (!near) return [fix]
+  const n = Math.min(MAX_SAMPLES, Math.max(1, Math.ceil(distanceM(prev, fix) / SAMPLE_STEP_M)))
+  const out: Fix[] = []
+  for (let i = 1; i < n; i++) {
+    const t = i / n
+    out.push({
+      lat:  prev.lat + t * (fix.lat - prev.lat),
+      lng:  prev.lng + t * (fix.lng - prev.lng),
+      atMs: Math.round(prev.atMs + t * (fix.atMs - prev.atMs)),
+    })
+  }
+  out.push(fix)
+  return out
 }
 
 /**
- * Feed one plausible fix; returns the crossing it completes, if any. A new
- * state's first fix only seeds it, so a restart narrates nothing.
+ * Feed one plausible fix; returns the sign-ins and sign-outs it completes, in
+ * time order (usually none). A new state's first sighting only seeds it, so a
+ * restart narrates nothing.
  */
-export function stepGateSide(st: SideState, fix: Fix, gate: Gate, ring: Ring): GateCrossing | null {
-  const fromGate = gateDistanceM(gate, fix)
-
-  let passAt: number | null = null
-  if (fromGate <= gate.radiusM) passAt = fix.atMs
-  else if (st.prev && fix.atMs > st.prev.atMs && fix.atMs - st.prev.atMs <= MAX_PASS_GAP_MS) {
-    passAt = passTime(gate, st.prev, fix)
+export function stepGate(st: GateState, fix: Fix, gate: Gate, road: Point): GateCrossing[] {
+  const out: GateCrossing[] = []
+  for (const p of positions(st.prev, fix, gate, road)) {
+    const here = atPoint(gate, road, p, st.at)
+    if (!here) continue
+    if (st.at && st.at !== here && st.lastAt != null && p.atMs - st.lastAt <= MAX_TRANSIT_MS) {
+      out.push({ way: here === 'gate' ? 'in' : 'out', atMs: p.atMs })
+    }
+    st.at = here
+    st.lastAt = p.atMs
   }
   st.prev = fix
-  if (passAt != null) {
-    if (st.gateAt == null) st.gateAt = passAt
-    // Back at the barrier: whatever "clear" was seen before does not count.
-    st.clearAt = null
-  }
-
-  // At the barrier or inside the band: neither side yet.
-  if (fromGate <= gate.radiusM + GATE_BAND_M) return null
-
-  if (st.gateAt != null && st.clearAt == null) st.clearAt = fix.atMs
-
-  const side = sideOf(gate, ring, fix)
-  if (!side) return null
-
-  const before = st.side
-  const gateAt = st.gateAt
-  const clearAt = st.clearAt
-  st.side = side
-  st.gateAt = null
-  st.clearAt = null
-
-  if (before == null || gateAt == null || before === side) return null
-  return side === 'in'
-    ? { way: 'in', atMs: gateAt }
-    : { way: 'out', atMs: clearAt ?? fix.atMs }
-}
-
-/**
- * The organisations whose gate log reads IN and OUT off a surveyed fence, by
- * organisation code. A new one needs its survey in assets/site-plans with a
- * `category: "perimeter"` polygon round its gate.
- */
-export const PREMISES_SURVEYS: Readonly<Record<string, string>> = {
-  NZOIA: 'nzoia-site.geojson',
-}
-
-const ringCache = new Map<string, Ring | null>()
-
-/** The surveyed fence for an organisation code, or null. Read once. */
-export function premisesRing(
-  orgCode: string | null | undefined,
-  dir = path.resolve(process.cwd(), 'assets', 'site-plans'),
-): Ring | null {
-  const file = orgCode ? PREMISES_SURVEYS[orgCode] : undefined
-  if (!file) return null
-  const key = path.join(dir, file)
-  if (ringCache.has(key)) return ringCache.get(key)!
-  let ring: Ring | null = null
-  try {
-    const fc = JSON.parse(fs.readFileSync(key, 'utf8')) as {
-      features?: { properties?: { category?: unknown }; geometry?: { type?: string; coordinates?: unknown } }[]
-    }
-    const f = fc.features?.find(x => x.properties?.category === 'perimeter' && x.geometry?.type === 'Polygon')
-    const r = (f?.geometry?.coordinates as Ring[] | undefined)?.[0]
-    ring = Array.isArray(r) && r.length >= 4 ? r : null
-  } catch (err) {
-    ring = null
-    logger.warn({ orgCode, file, err: (err as Error).message }, 'Gate side: premises survey not read')
-  }
-  // Without the fence the organisation keeps the two-circle gate rule.
-  if (!ring) logger.warn({ orgCode, file }, 'Gate side: no perimeter in the survey')
-  ringCache.set(key, ring)
-  return ring
+  return out
 }

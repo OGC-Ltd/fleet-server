@@ -43,8 +43,8 @@
  *
  * The order of two circles cannot tell the yard from the road: a lorry passing
  * on the road reads as an arrival and then a departure. An organisation with a
- * surveyed fence round its gate (Nzoia, lib/gate-side PREMISES_SURVEYS) reads
- * IN and OUT off which side of the fence the unit is on instead.
+ * road point outside its gate (Nzoia, Kabras: lib/gate-side GATE_ROADS) reads
+ * road-then-gate as a sign-in and gate-then-road as a sign-out instead.
  *
  * A vehicle never seen at the gate gets a BOUNDED notification instead of a
  * precise one: 9 of 54 departures in the replay had no fix at the gate at all,
@@ -58,7 +58,7 @@ import { logger } from './logger.js'
 import { publishNotification } from './notifications/notification.store.js'
 import { haversineM, YARD_RADIUS_M } from './dispatch-trip.js'
 import { isPlausibleFix } from './fix-plausibility.js'
-import { newSideState, premisesRing, stepGateSide, type GateCrossing, type Ring, type SideState } from './gate-side.js'
+import { newGateState, roadPointFor, stepGate, type GateCrossing, type GateState, type Point } from './gate-side.js'
 
 /**
  * Hysteresis band outside the gate radius. Sized above the fleet's positional
@@ -96,11 +96,11 @@ interface OrgGeo {
   /** True when the org has no FactorySuite dispatches — GPS-only gate crossing detection applies. */
   gpsOnly: boolean
   /**
-   * The surveyed fence round the gate (lib/gate-side), for an organisation
-   * whose gate log reads IN and OUT off which side of it a unit is on. Null
-   * keeps the two-circle rule below.
+   * The point on the road just outside the gate (lib/gate-side), for an
+   * organisation that signs units in and out by road-then-gate and
+   * gate-then-road. Null keeps the two-circle rule below.
    */
-  premises: Ring | null
+  road: Point | null
 }
 
 const geoCache = new Map<string, { geo: OrgGeo; loadedAt: number }>()
@@ -123,8 +123,8 @@ interface VehicleState {
 
 const state = new Map<string, VehicleState>()
 
-/** Per-vehicle side of the fence, for organisations with a surveyed one. */
-const sideState = new Map<string, SideState>()
+/** Per-vehicle gate-or-road state, for organisations with a road point. */
+const gateState = new Map<string, GateState>()
 
 async function getGeo(orgId: string): Promise<OrgGeo> {
   const hit = geoCache.get(orgId)
@@ -144,7 +144,7 @@ async function getGeo(orgId: string): Promise<OrgGeo> {
     hub: org?.hubLat != null && org.hubLng != null ? { lat: org.hubLat, lng: org.hubLng } : null,
     gate,
     gpsOnly: dispatchCount === 0,
-    premises: gate ? premisesRing(org?.code) : null,
+    road: gate ? roadPointFor(org?.code) : null,
   }
   geoCache.set(orgId, { geo, loadedAt: Date.now() })
   return geo
@@ -177,13 +177,15 @@ export async function trackYardDeparture(p: YardDepartureInput): Promise<void> {
   const geo = await getGeo(p.orgId)
   if (!geo.gate && !geo.hub) return
 
-  // A surveyed fence decides both directions here, and trackYardArrival stands
-  // aside: the two-circle rule below cannot tell the yard from the road.
-  if (geo.gate && geo.premises) {
-    let st = sideState.get(p.vehicleId)
-    if (!st) { st = newSideState(); sideState.set(p.vehicleId, st) }
-    const crossing = stepGateSide(st, { lat, lng, atMs }, geo.gate, geo.premises)
-    if (crossing) await announceSide(p, crossing)
+  // The gate and road points decide both directions here, and
+  // trackYardArrival stands aside: the two-circle rule below cannot tell the
+  // yard from the road.
+  if (geo.gate && geo.road) {
+    let st = gateState.get(p.vehicleId)
+    if (!st) { st = newGateState(); gateState.set(p.vehicleId, st) }
+    for (const crossing of stepGate(st, { lat, lng, atMs }, geo.gate, geo.road)) {
+      await announceSide(p, crossing)
+    }
     return
   }
 
@@ -290,8 +292,8 @@ export async function trackYardArrival(p: YardDepartureInput): Promise<void> {
   // unit that merely drove past. An org with no gate recorded gets nothing here
   // rather than something misleading. Kasulu is in exactly that position today.
   if (!geo.gate) return
-  // Arrivals at a fenced gate are trackYardDeparture's (announceSide).
-  if (geo.premises) return
+  // Sign-ins at a gate with a road point are trackYardDeparture's (announceSide).
+  if (geo.road) return
 
   const st = state.get(p.vehicleId)
   // Seeding is trackYardDeparture's job — both run on the same frame from
@@ -356,9 +358,11 @@ async function announceArrival(p: YardDepartureInput): Promise<void> {
 }
 
 /**
- * A crossing at a gate with a surveyed fence (lib/gate-side): OUT is a
- * GATE_EXIT and IN a MOVEMENT_ENTRY, the two gate-log lines a GPS-only
- * organisation has. Stamped at the gate, not when the side was decided.
+ * A sign-in or sign-out at a gate with a road point (lib/gate-side): out is a
+ * GATE_EXIT and in a MOVEMENT_ENTRY, the two gate-log lines a GPS-only
+ * organisation has, stamped when the unit moved from one point to the other.
+ * Both keyed per unit per 5 minutes, so GPS wander between the barrier and the
+ * road updates one line instead of adding several.
  */
 async function announceSide(p: YardDepartureInput, c: GateCrossing): Promise<void> {
   const at  = new Date(c.atMs)
@@ -371,7 +375,7 @@ async function announceSide(p: YardDepartureInput, c: GateCrossing): Promise<voi
       source:    'telemetry',
       alertType: 'GATE_EXIT',
       severity:  'info',
-      text:      `${p.plate}${who} went out through the gate.`,
+      text:      `${p.plate}${who} signed out at the gate.`,
       at,
       plate:     p.plate,
       vehicleId: p.vehicleId,
@@ -379,17 +383,17 @@ async function announceSide(p: YardDepartureInput, c: GateCrossing): Promise<voi
   } else {
     await publishNotification({
       orgId:     p.orgId,
-      id:        `ya-${p.vehicleId}-${c.atMs}`,
+      id:        `ya-${p.vehicleId}-${Math.floor(c.atMs / 300_000)}`,
       source:    'telemetry',
       alertType: 'MOVEMENT_ENTRY',
       severity:  'success',
-      text:      `${p.plate}${who} came in through the gate.`,
+      text:      `${p.plate}${who} signed in at the gate.`,
       at,
       plate:     p.plate,
       vehicleId: p.vehicleId,
     })
   }
-  logger.debug({ plate: p.plate, way: c.way, at: at.toISOString() }, 'Gate crossing published (fenced gate)')
+  logger.debug({ plate: p.plate, way: c.way, at: at.toISOString() }, 'Gate sign-in/out published (gate and road points)')
 }
 
 /**
@@ -497,5 +501,5 @@ export function invalidateYardCache(orgId?: string): void {
 /** Forget per-vehicle state. Tests only. */
 export function resetYardPresence(): void {
   state.clear()
-  sideState.clear()
+  gateState.clear()
 }
