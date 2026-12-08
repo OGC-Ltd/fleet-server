@@ -50,12 +50,23 @@ export interface SpeedPolicy {
   premises?: Readonly<Partial<Record<ZoneCategory, readonly [number, number][]>>>
 }
 
-/** Per-unit limits keyed by normalized registration plate. */
+/**
+ * Per-unit limits keyed by normalized registration plate. A unit named here is
+ * held to its own number and nothing else: this wins over the org's policy and
+ * over the fleet limit (lib/derived-alerts overspeedLimitFor), and an incident
+ * it raises is recorded with source 'vehicle'.
+ *
+ * Aquamist (operator, 8 Dec 2026): KCE 704B, KBT 313D and KCV 508R raised from
+ * the fleet's 80 to 120 km/h.
+ */
 const VEHICLE_SPEED_LIMITS: ReadonlyMap<string, number> = new Map([
   ['KBR316T', 140],
   ['KBU666C', 140],
   ['KCV507R', 140],
   ['KDB703N', 140],
+  ['KCE704B', 120],
+  ['KBT313D', 120],
+  ['KCV508R', 120],
 ])
 
 export function vehicleSpeedLimitFor(registrationPlate: string | null | undefined): number | null {
