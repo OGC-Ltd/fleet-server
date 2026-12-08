@@ -41,6 +41,11 @@
  * and unlike waiting for consecutive frames it costs no delay, which is the
  * whole point of the change.
  *
+ * The order of two circles cannot tell the yard from the road: a lorry passing
+ * on the road reads as an arrival and then a departure. An organisation with a
+ * surveyed fence round its gate (Nzoia, lib/gate-side PREMISES_SURVEYS) reads
+ * IN and OUT off which side of the fence the unit is on instead.
+ *
  * A vehicle never seen at the gate gets a BOUNDED notification instead of a
  * precise one: 9 of 54 departures in the replay had no fix at the gate at all,
  * behind coverage gaps whose 99th percentile is 20 minutes. We know it left. We
@@ -53,6 +58,7 @@ import { logger } from './logger.js'
 import { publishNotification } from './notifications/notification.store.js'
 import { haversineM, YARD_RADIUS_M } from './dispatch-trip.js'
 import { isPlausibleFix } from './fix-plausibility.js'
+import { newSideState, premisesRing, stepGateSide, type GateCrossing, type Ring, type SideState } from './gate-side.js'
 
 /**
  * Hysteresis band outside the gate radius. Sized above the fleet's positional
@@ -89,6 +95,12 @@ interface OrgGeo {
   gate:    { lat: number; lng: number; radiusM: number } | null
   /** True when the org has no FactorySuite dispatches — GPS-only gate crossing detection applies. */
   gpsOnly: boolean
+  /**
+   * The surveyed fence round the gate (lib/gate-side), for an organisation
+   * whose gate log reads IN and OUT off which side of it a unit is on. Null
+   * keeps the two-circle rule below.
+   */
+  premises: Ring | null
 }
 
 const geoCache = new Map<string, { geo: OrgGeo; loadedAt: number }>()
@@ -111,6 +123,9 @@ interface VehicleState {
 
 const state = new Map<string, VehicleState>()
 
+/** Per-vehicle side of the fence, for organisations with a surveyed one. */
+const sideState = new Map<string, SideState>()
+
 async function getGeo(orgId: string): Promise<OrgGeo> {
   const hit = geoCache.get(orgId)
   if (hit && Date.now() - hit.loadedAt < GEO_TTL_MS) return hit.geo
@@ -118,16 +133,18 @@ async function getGeo(orgId: string): Promise<OrgGeo> {
   const [org, dispatchCount] = await Promise.all([
     prisma.organisation.findUnique({
       where:  { id: orgId },
-      select: { hubLat: true, hubLng: true, gateLat: true, gateLng: true, gateRadiusM: true },
+      select: { code: true, hubLat: true, hubLng: true, gateLat: true, gateLng: true, gateRadiusM: true },
     }),
     prisma.dispatch.count({ where: { organisationId: orgId } }),
   ])
+  const gate = org?.gateLat != null && org.gateLng != null
+    ? { lat: org.gateLat, lng: org.gateLng, radiusM: org.gateRadiusM ?? DEFAULT_GATE_RADIUS_M }
+    : null
   const geo: OrgGeo = {
     hub: org?.hubLat != null && org.hubLng != null ? { lat: org.hubLat, lng: org.hubLng } : null,
-    gate: org?.gateLat != null && org.gateLng != null
-      ? { lat: org.gateLat, lng: org.gateLng, radiusM: org.gateRadiusM ?? DEFAULT_GATE_RADIUS_M }
-      : null,
+    gate,
     gpsOnly: dispatchCount === 0,
+    premises: gate ? premisesRing(org?.code) : null,
   }
   geoCache.set(orgId, { geo, loadedAt: Date.now() })
   return geo
@@ -159,6 +176,16 @@ export async function trackYardDeparture(p: YardDepartureInput): Promise<void> {
 
   const geo = await getGeo(p.orgId)
   if (!geo.gate && !geo.hub) return
+
+  // A surveyed fence decides both directions here, and trackYardArrival stands
+  // aside: the two-circle rule below cannot tell the yard from the road.
+  if (geo.gate && geo.premises) {
+    let st = sideState.get(p.vehicleId)
+    if (!st) { st = newSideState(); sideState.set(p.vehicleId, st) }
+    const crossing = stepGateSide(st, { lat, lng, atMs }, geo.gate, geo.premises)
+    if (crossing) await announceSide(p, crossing)
+    return
+  }
 
   const here = { lat, lng }
   const beyondHub = geo.hub ? haversineM(geo.hub, here) > YARD_RADIUS_M : false
@@ -263,6 +290,8 @@ export async function trackYardArrival(p: YardDepartureInput): Promise<void> {
   // unit that merely drove past. An org with no gate recorded gets nothing here
   // rather than something misleading. Kasulu is in exactly that position today.
   if (!geo.gate) return
+  // Arrivals at a fenced gate are trackYardDeparture's (announceSide).
+  if (geo.premises) return
 
   const st = state.get(p.vehicleId)
   // Seeding is trackYardDeparture's job — both run on the same frame from
@@ -324,6 +353,43 @@ async function announceArrival(p: YardDepartureInput): Promise<void> {
     { plate: p.plate, dispatch: dispatch?.id ?? null, awayMs },
     'Gate arrival published',
   )
+}
+
+/**
+ * A crossing at a gate with a surveyed fence (lib/gate-side): OUT is a
+ * GATE_EXIT and IN a MOVEMENT_ENTRY, the two gate-log lines a GPS-only
+ * organisation has. Stamped at the gate, not when the side was decided.
+ */
+async function announceSide(p: YardDepartureInput, c: GateCrossing): Promise<void> {
+  const at  = new Date(c.atMs)
+  const who = p.driverName ? ` · ${p.driverName}` : ''
+  if (c.way === 'out') {
+    await publishNotification({
+      orgId:     p.orgId,
+      // Same key as the two-circle GATE_EXIT: one line per unit per 5 minutes.
+      id:        `yd-${p.vehicleId}-${Math.floor(c.atMs / 300_000)}`,
+      source:    'telemetry',
+      alertType: 'GATE_EXIT',
+      severity:  'info',
+      text:      `${p.plate}${who} went out through the gate.`,
+      at,
+      plate:     p.plate,
+      vehicleId: p.vehicleId,
+    })
+  } else {
+    await publishNotification({
+      orgId:     p.orgId,
+      id:        `ya-${p.vehicleId}-${c.atMs}`,
+      source:    'telemetry',
+      alertType: 'MOVEMENT_ENTRY',
+      severity:  'success',
+      text:      `${p.plate}${who} came in through the gate.`,
+      at,
+      plate:     p.plate,
+      vehicleId: p.vehicleId,
+    })
+  }
+  logger.debug({ plate: p.plate, way: c.way, at: at.toISOString() }, 'Gate crossing published (fenced gate)')
 }
 
 /**
@@ -431,4 +497,5 @@ export function invalidateYardCache(orgId?: string): void {
 /** Forget per-vehicle state. Tests only. */
 export function resetYardPresence(): void {
   state.clear()
+  sideState.clear()
 }
