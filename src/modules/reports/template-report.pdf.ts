@@ -217,10 +217,12 @@ export function tatSummary(rows: TatPdfRow[]) {
 }
 
 // Expected sits beside Consumption, the litres the trip's station should take (operator, 8 Dec 2026)
-export const TAT_HEADS = ['Reg No', 'Trip Duration', 'Initial (L)', 'Top Ups (L)', 'Total (L)', 'Consumption', 'Expected (L)', 'Theft (L)', 'Final (L)', 'Station', 'KM', 'KM/L', 'Tank (L)', 'Comment', 'Base']
-const TAT_WIDTHS = [20, 42, 14, 17, 14, 20, 20, 15, 14, 24, 10, 11, 13, 28, 14]
-const TAT_WRAP = new Set([0, 1, 9, 13, 14])
-const TAT_FIGURES = new Set([2, 3, 4, 5, 6, 7, 8, 10, 11, 12])
+// Variance follows Expected: what the trip used against that standard (operator,
+// 8 Dec 2026), positive where it used more. Only on a trip whose probe was trusted.
+export const TAT_HEADS = ['Reg No', 'Trip Duration', 'Initial (L)', 'Top Ups (L)', 'Total (L)', 'Consumption', 'Expected (L)', 'Variance (L)', 'Theft (L)', 'Final (L)', 'Station', 'KM', 'KM/L', 'Tank (L)', 'Comment', 'Base']
+const TAT_WIDTHS = [20, 38, 14, 16, 14, 19, 18, 18, 14, 14, 22, 10, 11, 13, 25, 14]
+const TAT_WRAP = new Set([0, 1, 10, 14, 15])
+const TAT_FIGURES = new Set([2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13])
 
 // As Vehicle analytics writes them: litres to 0.1, kilometres to 0.01. No
 // figure reads 0.00, and each word of a station starts with a capital (operator, 7 Nov 2026).
@@ -230,11 +232,29 @@ const litres = (v: number | null | undefined) => (v == null ? NONE : v.toFixed(1
 const kms = (v: number | null | undefined) => (v == null ? NONE : v.toFixed(2))
 const whole = (v: number | null | undefined) => (v == null ? NONE : String(Math.round(v)))
 
+/**
+ * What the trip used against its station's standard, in litres, positive where
+ * it used more. Null unless both figures are there and the probe could be
+ * trusted: a variance off a probe nobody believes is worse than none.
+ */
+export function varianceL(r: TatPdfRow): number | null {
+  const used = r.fuel?.consumption
+  if (r.expectedL == null || used == null || r.comment !== 'PROBE OK') return null
+  return used - r.expectedL
+}
+
+/** "+12.5", "-3.0", "0.0"; a dash where there is no variance to state. */
+export function varianceWords(v: number | null): string {
+  if (v == null) return DASH
+  const r = Math.round(v * 10) / 10
+  return r > 0 ? `+${r.toFixed(1)}` : r.toFixed(1) === '-0.0' ? '0.0' : r.toFixed(1)
+}
+
 export function tatCells(r: TatPdfRow): string[] {
   const f = r.fuel
   return [
     r.plate, tripWords(r), litres(f?.initial), litres(f?.topUps), litres(f?.total), litres(f?.consumption),
-    r.expectedL == null ? DASH : litres(r.expectedL), litres(f?.theft), litres(f?.final),
+    r.expectedL == null ? DASH : litres(r.expectedL), varianceWords(varianceL(r)), litres(f?.theft), litres(f?.final),
     r.station ? stationWords(r.station) : DASH, kms(r.km), r.rate == null ? NONE : r.rate.toFixed(2), whole(r.tankL), r.comment, r.base,
   ]
 }
