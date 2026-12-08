@@ -346,6 +346,9 @@ describe('a gate with a road point (Nzoia, Kabras)', () => {
     ;(prismaMock.dispatch.count as any).mockResolvedValue(0)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     ;(prismaMock.dispatch.findFirst as any).mockResolvedValue(null)
+    // No gate line drawn: the points decide.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ;(prismaMock.geofence.findMany as any).mockResolvedValue([])
     invalidateYardCache()
   })
 
@@ -398,6 +401,75 @@ describe('a gate with a road point (Nzoia, Kabras)', () => {
     await frame({ lat: 0.3767059, lng: 34.8347611 })   // 1
     await frame({ lat: 0.3766020, lng: 34.8345865 })   // 2
     expect(types()).toEqual(['GATE_EXIT'])
+  })
+
+  describe('where a gate line is drawn (Kabras, 8 Dec)', () => {
+    const KB = { lat: 0.3767059, lng: 34.8347611 }
+    // The operator's "Gate" fence: 3 m wide along the road at the gate mouth.
+    const GATE_FENCE = {
+      name: 'Gate', purpose: 'gate', widthM: 3,
+      polygonCoords: [[34.834625, 0.3767094], [34.8349044, 0.3766456]],
+    }
+    // KDJ 818Z 04:43-04:50: from the parking inside the yard, out, and east.
+    // Metres east/north of the gate point, seconds since the last fix.
+    const KDJ_818Z: [number, number, number][] = [
+      [-112, 43, 30], [-79, 41, 41], [-51, 26, 19], [-14, 6, 60], [-14, 6, 60], [-14, 6, 60],
+      [-14, 6, 60], [5, -7, 50], [40, -27, 22], [136, -55, 31],
+    ]
+    const drive = async (steps: [number, number, number][]) => {
+      for (const [x, y, dt] of steps) {
+        const p = input(off(KB, x, y), dt * 1000)
+        await trackYardDeparture(p)
+        await trackYardArrival(p)
+      }
+    }
+
+    beforeEach(() => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ;(prismaMock.organisation.findUnique as any).mockResolvedValue(orgRow('KABRAS'))
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ;(prismaMock.geofence.findMany as any).mockResolvedValue([GATE_FENCE])
+      invalidateYardCache()
+    })
+
+    it('signs a unit out by the line where the points said in', async () => {
+      await drive(KDJ_818Z)
+      expect(types()).toEqual(['GATE_EXIT'])
+      expect(published()[0]![0]['text']).toBe('KTCC 870B · AUGUSTINE OWINO NYAMWOK signed out at the gate.')
+    })
+
+    it('reads only the organisation\'s LINE fences still in use', async () => {
+      await drive(KDJ_818Z.slice(0, 1))
+      expect(prismaMock.geofence.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { organisationId: 'org_1', type: 'LINE', archivedAt: null },
+      }))
+    })
+
+    it('leaves it to the points when no gate line is drawn', async () => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ;(prismaMock.geofence.findMany as any).mockResolvedValue([])
+      invalidateYardCache()
+      await drive(KDJ_818Z)
+      expect(types()).toEqual(['MOVEMENT_ENTRY'])   // the points, backwards here
+    })
+
+    it('leaves it to the points when the fences cannot be read', async () => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ;(prismaMock.geofence.findMany as any).mockRejectedValue(new Error('connection reset'))
+      invalidateYardCache()
+      await drive(KDJ_818Z)
+      expect(types()).toEqual(['MOVEMENT_ENTRY'])
+    })
+
+    it('is not read for an organisation without gate points', async () => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ;(prismaMock.organisation.findUnique as any).mockResolvedValue({
+        ...orgRow('WESTSUGAR'), gateLat: KB.lat, gateLng: KB.lng, gateRadiusM: 40,
+      })
+      invalidateYardCache()
+      await drive(KDJ_818Z.slice(0, 2))
+      expect(prismaMock.geofence.findMany).not.toHaveBeenCalled()
+    })
   })
 
   it('keeps the two-circle rule for an organisation with no road point', async () => {

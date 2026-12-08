@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import {
-  atPoint, distanceM, gateSiteFor, newGateState, stepGate, GATE_SITES,
-  MAX_PASS_GAP_MS, MAX_TRANSIT_MS, type GateSite, type Point,
+  atPoint, distanceM, gateLineFor, gateLineFrom, gateSiteFor, linePlace, newGateState, newLineState,
+  stepGate, stepLine, GATE_SITES, LINE_END_TOLERANCE_M, MAX_PASS_GAP_MS, MAX_TRANSIT_MS,
+  type GateLine, type GateSite, type Point,
 } from '../../src/lib/gate-side.js'
 
 // The operator's points (2026-12-08), 40 m round each.
@@ -171,5 +172,157 @@ describe('Kabras', () => {
   it('logs one sign out when it then drives off', () => {
     const wander = [0.45, 0.55, 0.42].map(t => between(KB_GATE, KB_ROAD, t))
     expect(kb([KB_GATE, ...wander, KB_ROAD], 30_000).map(x => x.way)).toEqual(['out'])
+  })
+})
+
+describe('Kabras gate line', () => {
+  // The operator's "Gate" fence, drawn 2026-12-08 04:56 EAT: a LINE 3 m wide
+  // and 32 m long along the road at the gate mouth. Point 1 is 3 m from it on
+  // the yard side, point 2 12.7 m on the road side.
+  const COORDS = [[34.834625, 0.3767094], [34.8349044, 0.3766456]]
+  const LINE = gateLineFrom(COORDS, 3, KABRAS)!
+  const at = (x: number, y: number) => off(KB_GATE, x, y)
+  /** Metres east/north of point 1, and seconds since the last fix. */
+  type Steps = [x: number, y: number, dtS: number][]
+  const drive = (steps: Steps, line: GateLine = LINE) => {
+    const st = newLineState()
+    let t = T0
+    return steps.flatMap(([x, y, dt]) => {
+      t += dt * 1000
+      return stepLine(st, { ...at(x, y), atMs: t }, line)
+    }).map(c => c.way)
+  }
+
+  // Real tracks, 8 Dec, rounded to the metre.
+  const KDJ_818Z: Steps = [   // 04:43-04:50: from the parking inside the yard, out, and east
+    [-112, 43, 30], [-79, 41, 41], [-51, 26, 19], [-14, 6, 60], [-14, 6, 60], [-14, 6, 60],
+    [-14, 6, 60], [5, -7, 50], [40, -27, 22], [136, -55, 31],
+  ]
+  const KTCC_632F: Steps = [  // 04:44-04:48: out, and west along the line's extension
+    [-52, 34, 30], [-41, 27, 30], [-16, 13, 21], [-12, 9, 9], [-12, 9, 30], [-12, 9, 30],
+    [-12, 9, 30], [-4, -2, 17], [-127, 23, 34], [-233, 52, 20],
+  ]
+  const KCS_655G: Steps = [   // 05:02-05:06: out after waiting on the line
+    [-87, 60, 30], [-101, 51, 20], [-75, 26, 21], [-55, 15, 19], [-55, 15, 60], [-27, 6, 30],
+    [-15, 0, 30], [-15, 0, 60], [-5, -7, 60], [38, -33, 16],
+  ]
+  const KBV_998C: Steps = [   // 7 Dec 18:51-18:55: in off the east road
+    [359, -65, 27], [235, -69, 21], [136, -55, 17], [21, -17, 29], [2, -8, 35], [-34, 10, 28],
+    [-37, 11, 2], [-46, 17, 30], [-71, 30, 30],
+  ]
+
+  it('has the yard on point 1\'s side and the road on point 2\'s', () => {
+    expect(linePlace(LINE, at(0, 20))).toBe('yard')
+    expect(linePlace(LINE, KB_ROAD)).toBe('road')
+    expect(linePlace(LINE, at(0, -3))).toBe('on')
+    expect(linePlace(LINE, at(0, 300))).toBe('away')
+  })
+
+  it('signs out KDJ 818Z, which the points logged as a sign in', () => {
+    expect(drive(KDJ_818Z)).toEqual(['out'])
+    expect(track(KABRAS, KDJ_818Z)).toEqual(['in'])
+  })
+
+  it('signs out KTCC 632F, though it never comes clear of the line\'s extension', () => {
+    expect(drive(KTCC_632F)).toEqual(['out'])
+  })
+
+  it('signs out KCS 655G, which the points got wrong', () => {
+    expect(drive(KCS_655G)).toEqual(['out'])
+    // From these fixes alone the points read a sign in; live, from the state
+    // they already held, they logged nothing at all.
+    expect(track(KABRAS, KCS_655G)).toEqual(['in'])
+  })
+
+  it('signs in KBV 998C off the east road', () => {
+    expect(drive(KBV_998C)).toEqual(['in'])
+  })
+
+  it('stamps the crossing, not the fix that bore it out', () => {
+    const st = newLineState()
+    let t = T0
+    const out = KDJ_818Z.flatMap(([x, y, dt]) => {
+      t += dt * 1000
+      return stepLine(st, { ...at(x, y), atMs: t }, LINE).map(c => ({ ...c, seenAt: t }))
+    })
+    expect(out).toHaveLength(1)
+    expect(out[0]!.atMs).toBeLessThan(out[0]!.seenAt)
+  })
+
+  it('logs nothing for a lorry passing on the road', () => {
+    expect(drive([[197, -60, 20], [80, -34, 20], [21, -20, 20], [-18, -11, 20], [-76, 2, 20], [-125, 13, 20]])).toEqual([])
+  })
+
+  it('logs nothing for a unit that comes up to the line from the yard and goes back', () => {
+    expect(drive([[-30, 40, 30], [-5, 8, 30], [0, -2, 30], [-5, 8, 30], [-30, 40, 30]])).toEqual([])
+  })
+
+  it('logs nothing for a lorry that pulls onto the line and backs into the yard', () => {
+    expect(drive([[-20, 20, 30], [-5, 1, 30], [-4, -4, 30], [-5, 0, 30], [-20, 20, 30]])).toEqual([])
+  })
+
+  it('logs one sign out for a lorry that creeps about on the line and then leaves', () => {
+    expect(drive([[-20, 20, 30], [-5, 1, 30], [-4, -4, 30], [-5, 0, 30], [-3, -5, 30], [-4, -2, 30], [20, -30, 30]]))
+      .toEqual(['out'])
+  })
+
+  it('does not draw a line across a coverage gap', () => {
+    expect(drive([[-30, 40, 30], [-5, 8, 30], [30, -30, MAX_PASS_GAP_MS / 1000 + 60]])).toEqual([])
+  })
+
+  it(`counts a crossing up to ${LINE_END_TOLERANCE_M} m past the end of the line, not further`, () => {
+    expect(drive([[-32, 15, 30], [-37, -5, 30]])).toEqual(['out'])   // 20 m past the west end
+    expect(drive([[-52, 19, 30], [-56, -1, 30]])).toEqual([])        // 40 m past it
+  })
+
+  it('narrates nothing on the first sightings after a restart', () => {
+    expect(drive([[30, -30, 30], [60, -40, 30]])).toEqual([])
+    expect(drive([[-4, -2, 30], [-127, 23, 30]])).toEqual([])
+  })
+
+  it('logs a round trip both ways', () => {
+    expect(drive([[-20, 30, 30], [-5, 5, 30], [20, -30, 30], [60, -40, 30], [20, -30, 30], [-5, 5, 30], [-20, 30, 30]]))
+      .toEqual(['out', 'in'])
+  })
+
+  it('ignores a fix older than the last', () => {
+    const st = newLineState()
+    const fix = (x: number, y: number, s: number) => ({ ...at(x, y), atMs: T0 + s * 1000 })
+    expect(stepLine(st, fix(-20, 20, 0), LINE)).toEqual([])
+    expect(stepLine(st, fix(-4, -4, 60), LINE)).toEqual([])    // across, onto the line: not borne out yet...
+    expect(stepLine(st, fix(-20, 20, 30), LINE)).toEqual([])   // ...and an older fix in the yard does not undo it
+    expect(stepLine(st, fix(60, -40, 90), LINE).map(c => c.way)).toEqual(['out'])
+  })
+
+  describe('reading it from the fences', () => {
+    const gateFence = { name: 'Gate', purpose: 'gate', polygonCoords: COORDS, widthM: 3 }
+
+    it('takes the gate fence nearest the gate point', () => {
+      const route = { name: 'Kabras - Selia Route', purpose: null, polygonCoords: COORDS, widthM: 100 }
+      const farGate = { name: 'Gate', purpose: 'gate', polygonCoords: [[34.84, 0.38], [34.8403, 0.3799]], widthM: 3 }
+      expect(gateLineFor([route, farGate], KABRAS)).toBeNull()
+      expect(gateLineFor([route, farGate, gateFence], KABRAS)).toEqual(LINE)
+    })
+
+    it('reads a LINE named for a gate when no purpose was chosen', () => {
+      expect(gateLineFor([{ ...gateFence, purpose: null, name: 'Main gate' }], KABRAS)).toEqual(LINE)
+    })
+
+    it('uses a width wider than the margin as the margin', () => {
+      expect(gateLineFrom(COORDS, 3, KABRAS)!.marginM).toBe(3)
+      expect(gateLineFrom(COORDS, 10, KABRAS)!.marginM).toBe(5)
+    })
+
+    it('refuses a path that is not one', () => {
+      for (const bad of [null, 'x', [], [[34.83, 0.37]], [[34.83, 0.37], ['a', 0.37]], [[NaN, 0.37], [34.84, 0.37]]]) {
+        expect(gateLineFrom(bad, 3, KABRAS)).toBeNull()
+      }
+    })
+
+    it('refuses a line drawn along the road-to-gate direction', () => {
+      // Through point 2 and point 1: it cannot say which side either is on.
+      const along = [[KB_ROAD.lng, KB_ROAD.lat], [KB_GATE.lng, KB_GATE.lat]]
+      expect(gateLineFrom(along, 3, KABRAS)).toBeNull()
+    })
   })
 })

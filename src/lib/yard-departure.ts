@@ -44,7 +44,9 @@
  * The order of two circles cannot tell the yard from the road: a lorry passing
  * on the road reads as an arrival and then a departure. An organisation with a
  * road point outside its gate (Nzoia, Kabras: lib/gate-side GATE_SITES) reads
- * road-then-gate as a sign-in and gate-then-road as a sign-out instead.
+ * road-then-gate as a sign-in and gate-then-road as a sign-out instead, or,
+ * where the operator has drawn a gate line there (Kabras, 2026-12-08), which
+ * way the track crosses that line.
  *
  * A vehicle never seen at the gate gets a BOUNDED notification instead of a
  * precise one: 9 of 54 departures in the replay had no fix at the gate at all,
@@ -58,7 +60,10 @@ import { logger } from './logger.js'
 import { publishNotification } from './notifications/notification.store.js'
 import { haversineM, YARD_RADIUS_M } from './dispatch-trip.js'
 import { isPlausibleFix } from './fix-plausibility.js'
-import { gateSiteFor, newGateState, stepGate, type GateCrossing, type GateSite, type GateState } from './gate-side.js'
+import {
+  gateLineFor, gateSiteFor, newGateState, newLineState, stepGate, stepLine,
+  type GateCrossing, type GateLine, type GateSite, type GateState, type LineState,
+} from './gate-side.js'
 
 /**
  * Hysteresis band outside the gate radius. Sized above the fleet's positional
@@ -101,6 +106,12 @@ interface OrgGeo {
    * also stands in for `gate` above. Null keeps the two-circle rule below.
    */
   site: GateSite | null
+  /**
+   * The gate line the operator drew for such an organisation (lib/gate-side
+   * gateLineFor): where there is one, which way the track crosses it decides,
+   * and `site` only says which side is the yard. Null: the points decide.
+   */
+  line: GateLine | null
 }
 
 const geoCache = new Map<string, { geo: OrgGeo; loadedAt: number }>()
@@ -126,6 +137,28 @@ const state = new Map<string, VehicleState>()
 /** Per-vehicle gate-or-road state, for organisations with a road point. */
 const gateState = new Map<string, GateState>()
 
+/** Per-vehicle side of the gate line, for organisations that have one. */
+const lineState = new Map<string, LineState>()
+
+/**
+ * The organisation's gate line, read from its fences so a redrawn line takes
+ * effect with the next cache refresh, no deploy. Archived fences are out;
+ * `isActive` is not consulted, because switching a fence off only stops its
+ * alerts. A failed read leaves the points to decide.
+ */
+async function readGateLine(orgId: string, site: GateSite): Promise<GateLine | null> {
+  try {
+    const fences = await prisma.geofence.findMany({
+      where:  { organisationId: orgId, type: 'LINE', archivedAt: null },
+      select: { name: true, purpose: true, polygonCoords: true, widthM: true },
+    })
+    return gateLineFor(fences ?? [], site)
+  } catch (err) {
+    logger.warn({ err, orgId }, 'Gate line: could not read the gate fence; the gate and road points decide')
+    return null
+  }
+}
+
 async function getGeo(orgId: string): Promise<OrgGeo> {
   const hit = geoCache.get(orgId)
   if (hit && Date.now() - hit.loadedAt < GEO_TTL_MS) return hit.geo
@@ -150,6 +183,7 @@ async function getGeo(orgId: string): Promise<OrgGeo> {
     gate,
     gpsOnly: dispatchCount === 0,
     site,
+    line: site ? await readGateLine(orgId, site) : null,
   }
   geoCache.set(orgId, { geo, loadedAt: Date.now() })
   return geo
@@ -182,14 +216,23 @@ export async function trackYardDeparture(p: YardDepartureInput): Promise<void> {
   const geo = await getGeo(p.orgId)
   if (!geo.gate && !geo.hub) return
 
-  // The gate and road points decide both directions here, and
-  // trackYardArrival stands aside: the two-circle rule below cannot tell the
-  // yard from the road.
+  // The gate line, or else the gate and road points, decide both directions
+  // here, and trackYardArrival stands aside: the two-circle rule below cannot
+  // tell the yard from the road.
   if (geo.site) {
+    const fix = { lat, lng, atMs }
+    if (geo.line) {
+      let ls = lineState.get(p.vehicleId)
+      if (!ls) { ls = newLineState(); lineState.set(p.vehicleId, ls) }
+      for (const crossing of stepLine(ls, fix, geo.line)) {
+        await announceSide(p, crossing, 'line')
+      }
+      return
+    }
     let st = gateState.get(p.vehicleId)
     if (!st) { st = newGateState(); gateState.set(p.vehicleId, st) }
-    for (const crossing of stepGate(st, { lat, lng, atMs }, geo.site)) {
-      await announceSide(p, crossing)
+    for (const crossing of stepGate(st, fix, geo.site)) {
+      await announceSide(p, crossing, 'points')
     }
     return
   }
@@ -365,11 +408,12 @@ async function announceArrival(p: YardDepartureInput): Promise<void> {
 /**
  * A sign-in or sign-out at a gate with a road point (lib/gate-side): out is a
  * GATE_EXIT and in a MOVEMENT_ENTRY, the two gate-log lines a GPS-only
- * organisation has, stamped when the unit moved from one point to the other.
+ * organisation has, stamped when the unit crossed the gate line, or moved from
+ * one point to the other where no line is drawn (`by`, for the debug log).
  * Both keyed per unit per 5 minutes, so GPS wander between the barrier and the
  * road updates one line instead of adding several.
  */
-async function announceSide(p: YardDepartureInput, c: GateCrossing): Promise<void> {
+async function announceSide(p: YardDepartureInput, c: GateCrossing, by: 'line' | 'points'): Promise<void> {
   const at  = new Date(c.atMs)
   const who = p.driverName ? ` · ${p.driverName}` : ''
   if (c.way === 'out') {
@@ -398,7 +442,7 @@ async function announceSide(p: YardDepartureInput, c: GateCrossing): Promise<voi
       vehicleId: p.vehicleId,
     })
   }
-  logger.debug({ plate: p.plate, way: c.way, at: at.toISOString() }, 'Gate sign-in/out published (gate and road points)')
+  logger.debug({ plate: p.plate, way: c.way, at: at.toISOString(), by }, 'Gate sign-in/out published')
 }
 
 /**
@@ -507,4 +551,5 @@ export function invalidateYardCache(orgId?: string): void {
 export function resetYardPresence(): void {
   state.clear()
   gateState.clear()
+  lineState.clear()
 }

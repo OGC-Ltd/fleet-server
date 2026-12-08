@@ -56,7 +56,44 @@
  * 125 m between two 30 s fixes, so without this it would often pass both
  * points with no fix at either. The crossing is then stamped at the moment the
  * line moved from one point to the other, between the two fixes.
+ *
+ * ## The gate line, where one is drawn (operator, 2026-12-08)
+ *
+ * At Kabras the operator drew a LINE fence, purpose gate, along the road at
+ * the gate mouth, "to act as a proof of work in validating a true sign in and
+ * signout". Where an organisation listed here has one, crossing it decides, and
+ * the points only say which side is the yard (the gate point's side, seen from
+ * the road points):
+ *
+ *   SIGN OUT  the track crosses the line from the yard side to the road side
+ *   SIGN IN   the track crosses it the other way
+ *
+ * Why it replaces the points there: checked against the Kabras site outline
+ * (was the unit in the yard or on the road before and after), the two points
+ * read 103 of 144 moves on 7 Dec backwards. They are 23 m apart on a diagonal
+ * that runs about as much along the fence as across it, and the road point's
+ * 40 m circle reaches some 32 m into the yard, so a lorry coming to the gate
+ * from the parking inside the yard was "at the road" first. Crossing the line
+ * read 180 of 190 right and none backwards that day.
+ *
+ * The track is the proof. The straight line between two fixes at most
+ * `MAX_PASS_GAP_MS` apart must cross the drawn line, or its extension within
+ * `LINE_END_TOLERANCE_M` of an end (a lorry turning onto the road straight
+ * after the gate cuts that corner between fixes), and the unit must have been
+ * clearly on the side it crossed from: at least `LINE_SIDE_MARGIN_M` from the
+ * line, and within `LINE_SIDE_REACH_M` of it. A unit whose side changes with no
+ * such crossing (round the end of the line, across a coverage gap) logs
+ * nothing.
+ *
+ * A crossing is logged once the unit is then clearly on the far side, or has
+ * gone beyond `LINE_SIDE_REACH_M` (a lorry leaving west at Kabras runs along
+ * the line's extension, never clearly on either side of it). One that comes
+ * back clearly to the side it started from is dropped: a lorry that pulls onto
+ * the line and backs into the yard, or waits on the line, logs nothing. It is
+ * stamped at the last time the track crossed that way.
  */
+
+import { categoryOf } from './zone-taxonomy.js'
 
 export interface Point { lat: number; lng: number }
 export type Side = 'in' | 'out'
@@ -203,4 +240,221 @@ export function stepGate(st: GateState, fix: Fix, site: GateSite): GateCrossing[
   }
   st.prev = fix
   return out
+}
+
+// ─── The gate line ─────────────────────────────────────────────────────────
+
+/** A position this close to the line (or half its drawn width, if wider) is on
+ *  it and on neither side. */
+export const LINE_SIDE_MARGIN_M = 3
+
+/** Only a position this close to the drawn line says which side a unit is on.
+ *  Further out the line's extension no longer follows the fence: at Kabras the
+ *  east road is on its yard side some 250 m out. */
+export const LINE_SIDE_REACH_M = 60
+
+/** A crossing counts up to this far beyond either end of the drawn line. */
+export const LINE_END_TOLERANCE_M = 30
+
+/** How far from the gate point a gate fence may be and still be this gate's. */
+export const LINE_MAX_FROM_GATE_M = 100
+
+/** A stretch of line within ~15° of the road-to-gate direction cannot tell the
+ *  yard from the road, and is left out. */
+const MIN_ACROSS = 0.25
+
+export type LineSide = 'yard' | 'road'
+/** Where a position is relative to the gate line: clearly on a side, on the
+ *  line itself, or too far from it to say. */
+export type LinePlace = LineSide | 'on' | 'away'
+
+interface LineSegment {
+  /** Start, in metres east and north of the line's origin. */
+  ax: number
+  ay: number
+  /** Unit vector along the segment. */
+  ux: number
+  uy: number
+  /** Unit normal, pointing to the yard side. */
+  nx: number
+  ny: number
+  len: number
+}
+
+export interface GateLine {
+  /** The line's first point: the origin of the flat metres below. */
+  origin: Point
+  segments: readonly LineSegment[]
+  /** On the line, and on neither side, within this. */
+  marginM: number
+}
+
+export interface LineState {
+  /** The side the unit was last clearly on, close to the line; null until known. */
+  side: LineSide | null
+  /** The previous fix, for the straight line between fixes. */
+  prev: Fix | null
+  /** A crossing waiting to be borne out: from which side, and when. */
+  pending: { from: LineSide; atMs: number } | null
+}
+
+/** A geofence row, as much of it as the gate line is read from. */
+export interface GateFenceRow {
+  name:          string
+  purpose?:      string | null
+  /** `[lng, lat]` pairs: a LINE fence's centre-line. */
+  polygonCoords: unknown
+  widthM:        number | null
+}
+
+function pathOf(coords: unknown): Point[] | null {
+  if (!Array.isArray(coords) || coords.length < 2) return null
+  const out: Point[] = []
+  for (const c of coords) {
+    if (!Array.isArray(c) || c.length < 2) return null
+    const [lng, lat] = c as unknown[]
+    if (typeof lng !== 'number' || typeof lat !== 'number' || !Number.isFinite(lng) || !Number.isFinite(lat)) return null
+    out.push({ lat, lng })
+  }
+  return out
+}
+
+/**
+ * The gate line from a drawn LINE fence's centre-line and width. The yard is
+ * the side the site's gate point lies on as seen from its road points ("if we
+ * start with 2 and go to 1 that is a sign in"). Null when the path is not one,
+ * or no stretch of it runs across that direction.
+ */
+export function gateLineFrom(coords: unknown, widthM: number | null | undefined, site: GateSite): GateLine | null {
+  const path = pathOf(coords)
+  if (!path) return null
+  const origin = path[0]!
+  // Road to gate, averaged over the road points.
+  const [gx, gy] = local(origin, site.gate)
+  let dx = 0
+  let dy = 0
+  for (const r of site.roads) {
+    const [rx, ry] = local(origin, r)
+    const n = Math.hypot(gx - rx, gy - ry)
+    if (n > 0) { dx += (gx - rx) / n; dy += (gy - ry) / n }
+  }
+  const dn = Math.hypot(dx, dy)
+  if (dn === 0) return null
+  dx /= dn
+  dy /= dn
+  const segments: LineSegment[] = []
+  for (let k = 0; k + 1 < path.length; k++) {
+    const [ax, ay] = local(origin, path[k]!)
+    const [bx, by] = local(origin, path[k + 1]!)
+    const len = Math.hypot(bx - ax, by - ay)
+    if (len < 1) continue
+    const ux = (bx - ax) / len
+    const uy = (by - ay) / len
+    let nx = -uy
+    let ny = ux
+    const across = nx * dx + ny * dy
+    if (Math.abs(across) < MIN_ACROSS) continue
+    if (across < 0) { nx = -nx; ny = -ny }
+    segments.push({ ax, ay, ux, uy, nx, ny, len })
+  }
+  if (segments.length === 0) return null
+  const width = typeof widthM === 'number' && Number.isFinite(widthM) ? widthM : 0
+  return { origin, segments, marginM: Math.max(LINE_SIDE_MARGIN_M, width / 2) }
+}
+
+/** Distance from a point, in the line's metres, to a segment clamped at its ends. */
+function segmentGap(s: LineSegment, x: number, y: number): number {
+  const rx = x - s.ax
+  const ry = y - s.ay
+  const t = Math.max(0, Math.min(s.len, rx * s.ux + ry * s.uy))
+  return Math.hypot(rx - t * s.ux, ry - t * s.uy)
+}
+
+/**
+ * The organisation's gate line: of its gate fences (LINE fences whose purpose,
+ * or failing that name, says gate), the one nearest the gate point, if within
+ * LINE_MAX_FROM_GATE_M of it. Null when there is none, and the points decide.
+ */
+export function gateLineFor(fences: readonly GateFenceRow[], site: GateSite): GateLine | null {
+  let best: GateLine | null = null
+  let bestGap = Infinity
+  for (const f of fences) {
+    if (categoryOf(f) !== 'gate') continue
+    const line = gateLineFrom(f.polygonCoords, f.widthM, site)
+    if (!line) continue
+    const [gx, gy] = local(line.origin, site.gate)
+    const gap = Math.min(...line.segments.map(s => segmentGap(s, gx, gy)))
+    if (gap <= LINE_MAX_FROM_GATE_M && gap < bestGap) { best = line; bestGap = gap }
+  }
+  return best
+}
+
+/** Where a position is relative to the gate line. */
+export function linePlace(line: GateLine, p: Point): LinePlace {
+  const [x, y] = local(line.origin, p)
+  let near: LineSegment | null = null
+  let gap = Infinity
+  for (const s of line.segments) {
+    const g = segmentGap(s, x, y)
+    if (g < gap) { gap = g; near = s }
+  }
+  if (!near || gap > LINE_SIDE_REACH_M) return 'away'
+  const d = (x - near.ax) * near.nx + (y - near.ay) * near.ny
+  if (Math.abs(d) <= line.marginM) return 'on'
+  return d > 0 ? 'yard' : 'road'
+}
+
+/** Where the straight line from `a` to `b` crosses the gate line: the side it came from, and when. */
+function lineCrossing(line: GateLine, a: Fix, b: Fix): { from: LineSide; atMs: number } | null {
+  const [ax, ay] = local(line.origin, a)
+  const [bx, by] = local(line.origin, b)
+  for (const s of line.segments) {
+    const da = (ax - s.ax) * s.nx + (ay - s.ay) * s.ny
+    const db = (bx - s.ax) * s.nx + (by - s.ay) * s.ny
+    if (da === db || (da > 0 && db > 0) || (da < 0 && db < 0)) continue
+    const t = da / (da - db)
+    const along = (ax + t * (bx - ax) - s.ax) * s.ux + (ay + t * (by - ay) - s.ay) * s.uy
+    if (along < -LINE_END_TOLERANCE_M || along > s.len + LINE_END_TOLERANCE_M) continue
+    return { from: da > db ? 'yard' : 'road', atMs: Math.round(a.atMs + t * (b.atMs - a.atMs)) }
+  }
+  return null
+}
+
+export function newLineState(): LineState {
+  return { side: null, prev: null, pending: null }
+}
+
+/**
+ * Feed one plausible fix; returns the sign-in or sign-out it bears out (usually
+ * none). A new state's first fixes only learn the side, so a restart narrates
+ * nothing. A fix no newer than the last is ignored: a backlog dumped after a
+ * coverage gap must not draw a line backwards across the gate.
+ */
+export function stepLine(st: LineState, fix: Fix, line: GateLine): GateCrossing[] {
+  if (st.prev && fix.atMs <= st.prev.atMs) return []
+  const c = st.prev && fix.atMs - st.prev.atMs <= MAX_PASS_GAP_MS ? lineCrossing(line, st.prev, fix) : null
+  st.prev = fix
+  if (c) {
+    if (st.pending) {
+      // Over again the same way while on the line: the later crossing took it over.
+      if (c.from === st.pending.from) st.pending.atMs = c.atMs
+    } else if (st.side === c.from) {
+      st.pending = { from: c.from, atMs: c.atMs }
+    }
+  }
+  const place = linePlace(line, fix)
+  if (st.pending) {
+    const to: LineSide = st.pending.from === 'yard' ? 'road' : 'yard'
+    if (place === to || place === 'away') {
+      const crossing: GateCrossing = { way: st.pending.from === 'yard' ? 'out' : 'in', atMs: st.pending.atMs }
+      st.side = to
+      st.pending = null
+      return [crossing]
+    }
+    // Clearly back where it started: it never went through.
+    if (place === st.pending.from) st.pending = null
+    return []
+  }
+  if (place === 'yard' || place === 'road') st.side = place
+  return []
 }
