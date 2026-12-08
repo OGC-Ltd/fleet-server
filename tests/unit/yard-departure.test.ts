@@ -316,3 +316,78 @@ describe('trackYardArrival', () => {
     expect(published().filter(c => c[0]!['alertType'] === 'MOVEMENT_ENTRY')).toHaveLength(0)
   })
 })
+
+/**
+ * Nzoia: a surveyed fence round the gate (lib/gate-side). IN and OUT come from
+ * which side of it the unit is on either side of the gate, so a lorry passing
+ * on the road is no longer a departure.
+ */
+describe('a gate with a surveyed fence (Nzoia)', () => {
+  const NZ = { lat: 0.566611, lng: 34.652944 }
+  const nz = (x: number, y: number) => ({
+    lat: NZ.lat + y / 111_320,
+    lng: NZ.lng + x / (111_320 * Math.cos((NZ.lat * Math.PI) / 180)),
+  })
+  const ROAD = nz(-200, 0)
+  const ROAD_NORTH = nz(-200, 150)
+  const YARD = nz(150, 150)
+  const GATE_FIX = nz(0, 0)
+
+  beforeEach(() => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ;(prismaMock.organisation.findUnique as any).mockResolvedValue({
+      code: 'NZOIA', hubLat: null, hubLng: null, gateLat: NZ.lat, gateLng: NZ.lng, gateRadiusM: 40,
+    })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ;(prismaMock.dispatch.count as any).mockResolvedValue(0)
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ;(prismaMock.dispatch.findFirst as any).mockResolvedValue(null)
+    invalidateYardCache()
+  })
+
+  const types = () => published().map(c => c[0]!['alertType'])
+
+  it('logs a unit coming in from the road as one MOVEMENT_ENTRY, stamped at the gate', async () => {
+    await frame(ROAD)
+    await frame(GATE_FIX)
+    const atGate = clock
+    await frame(YARD)
+
+    expect(types()).toEqual(['MOVEMENT_ENTRY'])
+    const item = published()[0]![0]
+    expect(item['text']).toBe('KTCC 870B · AUGUSTINE OWINO NYAMWOK came in through the gate.')
+    expect((item['at'] as Date).getTime()).toBe(atGate)
+    expect(item['source']).toBe('telemetry')
+  })
+
+  it('logs a unit leaving the yard as one GATE_EXIT', async () => {
+    await frame(YARD)
+    await frame(GATE_FIX)
+    await frame(ROAD)
+
+    expect(types()).toEqual(['GATE_EXIT'])
+    expect(published()[0]![0]['text']).toBe('KTCC 870B · AUGUSTINE OWINO NYAMWOK went out through the gate.')
+  })
+
+  it('logs nothing for a lorry that passes the gate on the road', async () => {
+    // The two-circle rule called this a departure: at the gate, then clear.
+    await frame(ROAD)
+    await frame(GATE_FIX)
+    await frame(ROAD_NORTH)
+    expect(publishNotification).not.toHaveBeenCalled()
+  })
+
+  it('keeps the two-circle rule for an organisation with no survey listed', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ;(prismaMock.organisation.findUnique as any).mockResolvedValue({
+      code: 'KABRAS', hubLat: null, hubLng: null, gateLat: NZ.lat, gateLng: NZ.lng, gateRadiusM: 40,
+    })
+    invalidateYardCache()
+    await frame(ROAD)
+    await frame(GATE_FIX)
+    await frame(ROAD_NORTH)
+    // The same pass-by, read by the order of two circles: an arrival AND a
+    // departure. This is what the fence fixes for Nzoia.
+    expect(types()).toEqual(['MOVEMENT_ENTRY', 'GATE_EXIT'])
+  })
+})
