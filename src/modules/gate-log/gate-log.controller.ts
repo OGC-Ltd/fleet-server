@@ -18,6 +18,7 @@ import { getNotifications } from '../../lib/notifications/notification.reader.js
 import { sendError, sendSuccess } from '../../core/response/response.js'
 import { logger } from '../../lib/logger.js'
 import { prisma } from '../../lib/prisma.js'
+import { gateSiteFor } from '../../lib/gate-side.js'
 
 /** The gate's radius when the organisation records none (lib/yard-departure). */
 const DEFAULT_GATE_RADIUS_M = 60
@@ -25,15 +26,18 @@ const DEFAULT_GATE_RADIUS_M = 60
 /**
  * The organisation's gate, for the event panel's map (operator, 2026-11-26:
  * "a map that shows where it was at that moment and the gate"). A coordinate,
- * not a geofence (lib/yard-departure); null where none is recorded. A failed
- * read only leaves the map without its gate.
+ * not a geofence (lib/yard-departure); null where none is recorded. An
+ * organisation listed in lib/gate-side GATE_SITES gets the gate point the log
+ * is read against there. A failed read only leaves the map without its gate.
  */
 async function orgGate(orgId: string): Promise<{ lat: number; lng: number; radiusM: number } | null> {
   try {
     const org = await prisma.organisation.findUnique({
       where: { id: orgId },
-      select: { gateLat: true, gateLng: true, gateRadiusM: true },
+      select: { code: true, gateLat: true, gateLng: true, gateRadiusM: true },
     })
+    const site = gateSiteFor(org?.code)
+    if (site) return { ...site.gate }
     return org?.gateLat != null && org.gateLng != null
       ? { lat: org.gateLat, lng: org.gateLng, radiusM: org.gateRadiusM ?? DEFAULT_GATE_RADIUS_M }
       : null
