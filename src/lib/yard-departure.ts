@@ -43,7 +43,7 @@
  *
  * The order of two circles cannot tell the yard from the road: a lorry passing
  * on the road reads as an arrival and then a departure. An organisation with a
- * road point outside its gate (Nzoia, Kabras: lib/gate-side GATE_ROADS) reads
+ * road point outside its gate (Nzoia, Kabras: lib/gate-side GATE_SITES) reads
  * road-then-gate as a sign-in and gate-then-road as a sign-out instead.
  *
  * A vehicle never seen at the gate gets a BOUNDED notification instead of a
@@ -58,7 +58,7 @@ import { logger } from './logger.js'
 import { publishNotification } from './notifications/notification.store.js'
 import { haversineM, YARD_RADIUS_M } from './dispatch-trip.js'
 import { isPlausibleFix } from './fix-plausibility.js'
-import { newGateState, roadPointFor, stepGate, type GateCrossing, type GateState, type Point } from './gate-side.js'
+import { gateSiteFor, newGateState, stepGate, type GateCrossing, type GateSite, type GateState } from './gate-side.js'
 
 /**
  * Hysteresis band outside the gate radius. Sized above the fleet's positional
@@ -96,11 +96,11 @@ interface OrgGeo {
   /** True when the org has no FactorySuite dispatches — GPS-only gate crossing detection applies. */
   gpsOnly: boolean
   /**
-   * The point on the road just outside the gate (lib/gate-side), for an
-   * organisation that signs units in and out by road-then-gate and
-   * gate-then-road. Null keeps the two-circle rule below.
+   * The gate and road points (lib/gate-side GATE_SITES), for an organisation
+   * that signs units in and out by road-then-gate and gate-then-road. Its gate
+   * also stands in for `gate` above. Null keeps the two-circle rule below.
    */
-  road: Point | null
+  site: GateSite | null
 }
 
 const geoCache = new Map<string, { geo: OrgGeo; loadedAt: number }>()
@@ -137,14 +137,19 @@ async function getGeo(orgId: string): Promise<OrgGeo> {
     }),
     prisma.dispatch.count({ where: { organisationId: orgId } }),
   ])
-  const gate = org?.gateLat != null && org.gateLng != null
-    ? { lat: org.gateLat, lng: org.gateLng, radiusM: org.gateRadiusM ?? DEFAULT_GATE_RADIUS_M }
-    : null
+  // A listed organisation's points win over its gate columns, which deploys
+  // never fill (they need a migration run by hand).
+  const site = gateSiteFor(org?.code)
+  const gate = site
+    ? { ...site.gate }
+    : org?.gateLat != null && org.gateLng != null
+      ? { lat: org.gateLat, lng: org.gateLng, radiusM: org.gateRadiusM ?? DEFAULT_GATE_RADIUS_M }
+      : null
   const geo: OrgGeo = {
     hub: org?.hubLat != null && org.hubLng != null ? { lat: org.hubLat, lng: org.hubLng } : null,
     gate,
     gpsOnly: dispatchCount === 0,
-    road: gate ? roadPointFor(org?.code) : null,
+    site,
   }
   geoCache.set(orgId, { geo, loadedAt: Date.now() })
   return geo
@@ -180,10 +185,10 @@ export async function trackYardDeparture(p: YardDepartureInput): Promise<void> {
   // The gate and road points decide both directions here, and
   // trackYardArrival stands aside: the two-circle rule below cannot tell the
   // yard from the road.
-  if (geo.gate && geo.road) {
+  if (geo.site) {
     let st = gateState.get(p.vehicleId)
     if (!st) { st = newGateState(); gateState.set(p.vehicleId, st) }
-    for (const crossing of stepGate(st, { lat, lng, atMs }, geo.gate, geo.road)) {
+    for (const crossing of stepGate(st, { lat, lng, atMs }, geo.site)) {
       await announceSide(p, crossing)
     }
     return
@@ -293,7 +298,7 @@ export async function trackYardArrival(p: YardDepartureInput): Promise<void> {
   // rather than something misleading. Kasulu is in exactly that position today.
   if (!geo.gate) return
   // Sign-ins at a gate with a road point are trackYardDeparture's (announceSide).
-  if (geo.road) return
+  if (geo.site) return
 
   const st = state.get(p.vehicleId)
   // Seeding is trackYardDeparture's job — both run on the same frame from

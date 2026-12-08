@@ -1,6 +1,6 @@
 /**
- * Sign in and sign out at a gate, from the order a unit is seen at two points:
- * the gate, and the road just outside it.
+ * Sign in and sign out at a gate, from the order a unit is seen at the gate
+ * and on the road just outside it.
  *
  * ## Why the order of two circles round one point is not enough
  *
@@ -14,26 +14,36 @@
  *
  * ## The rule (operator, 2026-12-08)
  *
- * Each gate is two points, a radius of 40 m round each:
+ * Each gate is a gate point and a road point, a radius of 40 m round each:
  *
  *   Nzoia   gate 0.5666110, 34.6529440   road 0.5664669, 34.6525565  (46 m)
  *   Kabras  gate 0.3767059, 34.8347611   road 0.3766020, 34.8345865  (23 m)
  *
- *   SIGN IN   at the road point, then at the gate point
- *   SIGN OUT  at the gate point, then at the road point
+ *   SIGN IN   at a road point, then at the gate point
+ *   SIGN OUT  at the gate point, then at a road point
  *
  * ("if we start with 1 and go to 2 that is a signout, and if we start with 2
  * and go to 1 that is a sign in", with 1 the gate point and 2 the road.)
  *
- * The gate point is the organisation's own gate (`gateLat`, `gateLng`,
- * `gateRadiusM`); the road point is `GATE_ROADS` below, with the same radius.
- * A lorry passing on the road is seen at the road point only, and a unit that
+ * Nzoia has a second road point, 75 m south-south-west of the gate at
+ * 0.5659373, 34.6528093 (operator's yes, 2026-12-08). Its tracks for 7 Dec show
+ * two roads: one along the west fence past the first road point, and one
+ * leaving south from beside the gate. Lorries leaving south cut from the gate
+ * straight onto it and never came near the first road point; with the second,
+ * sign-outs that day went from 58 to 65 and missed ones from 9 to 5.
+ *
+ * The points live here (`GATE_SITES`), not in the organisation's gate columns:
+ * deploys do not run migrations, and both organisations' gates were still
+ * empty on the live database when this was checked. A listed organisation's
+ * gate here wins over its columns.
+ *
+ * A lorry passing on the road is seen at a road point only, and a unit that
  * drives up to the gate from inside and back in at the gate point only: neither
  * logs anything.
  *
- * The two circles overlap (Kabras' points are 23 m apart, well inside 40 m), so
- * a fix inside both is at the NEARER point. A unit standing between the two
- * stays where it was until it is `SWITCH_MARGIN_M` nearer the other point, or
+ * The circles overlap (Kabras' points are 23 m apart, well inside 40 m), so a
+ * fix inside more than one is at the NEARER point. A unit standing between
+ * them stays where it was until it is `SWITCH_MARGIN_M` nearer the other, or
  * GPS wander on a lorry waiting at the barrier would sign it in and out over
  * and over.
  *
@@ -50,7 +60,7 @@
 
 export interface Point { lat: number; lng: number }
 export type Side = 'in' | 'out'
-/** Which of the two points a unit is at. */
+/** Whether a unit is at the gate point or at a road point. */
 export type At = 'gate' | 'road'
 
 /** How much nearer the other point a unit standing between the two must be
@@ -82,14 +92,29 @@ export interface GateState {
 
 export interface GateCrossing { way: Side; atMs: number }
 
+export interface GateSite {
+  gate:  Gate
+  /** Points on the road outside the gate, same radius as the gate. */
+  roads: readonly Point[]
+}
+
 /**
- * The road point outside each organisation's gate, by organisation code
- * (operator, 2026-12-08). An organisation listed here signs units in and out
- * by this rule; any other keeps lib/yard-departure's own.
+ * Each organisation's gate and road points, by organisation code (operator,
+ * 2026-12-08). An organisation listed here signs units in and out by this
+ * rule; any other keeps lib/yard-departure's own.
  */
-export const GATE_ROADS: Readonly<Record<string, Point>> = {
-  NZOIA:  { lat: 0.5664669, lng: 34.6525565 },
-  KABRAS: { lat: 0.3766020, lng: 34.8345865 },
+export const GATE_SITES: Readonly<Record<string, GateSite>> = {
+  NZOIA: {
+    gate:  { lat: 0.566611, lng: 34.652944, radiusM: 40 },
+    roads: [
+      { lat: 0.5664669, lng: 34.6525565 },   // west road, the operator's point
+      { lat: 0.5659373, lng: 34.6528093 },   // south road
+    ],
+  },
+  KABRAS: {
+    gate:  { lat: 0.3767059, lng: 34.8347611, radiusM: 40 },   // "1"
+    roads: [{ lat: 0.3766020, lng: 34.8345865 }],               // "2"
+  },
 }
 
 // Flat metres round the gate: exact to well under GPS error at this scale.
@@ -119,18 +144,20 @@ export function segmentDistanceM(centre: Point, a: Point, b: Point): number {
   return Math.hypot(pa[0] + t * dx, pa[1] + t * dy)
 }
 
-export function roadPointFor(orgCode: string | null | undefined): Point | null {
-  return (orgCode && GATE_ROADS[orgCode]) || null
+export function gateSiteFor(orgCode: string | null | undefined): GateSite | null {
+  return (orgCode && GATE_SITES[orgCode]) || null
 }
 
 export function newGateState(): GateState {
   return { at: null, lastAt: null, prev: null }
 }
 
-/** Which point a position is at, given where the unit was; null when at neither. */
-export function atPoint(gate: Gate, road: Point, p: Point, current: At | null): At | null {
+/** Which point a position is at, given where the unit was; null when at none. */
+export function atPoint(site: GateSite, p: Point, current: At | null): At | null {
+  const { gate } = site
   const toGate = distanceM(gate, p)
-  const toRoad = distanceM(road, p)
+  let toRoad = Infinity
+  for (const r of site.roads) toRoad = Math.min(toRoad, distanceM(r, p))
   if (toGate > gate.radiusM && toRoad > gate.radiusM) return null
   const nearer: At = toGate <= toRoad ? 'gate' : 'road'
   if (!current || current === nearer) return nearer
@@ -138,10 +165,11 @@ export function atPoint(gate: Gate, road: Point, p: Point, current: At | null): 
 }
 
 /** The positions to judge for this fix: the line walked from the last fix when
- *  it runs near either point, else the fix alone. */
-function positions(prev: Fix | null, fix: Fix, gate: Gate, road: Point): Fix[] {
+ *  it runs near any point, else the fix alone. */
+function positions(prev: Fix | null, fix: Fix, site: GateSite): Fix[] {
   if (!prev || fix.atMs <= prev.atMs || fix.atMs - prev.atMs > MAX_PASS_GAP_MS) return [fix]
-  const near = segmentDistanceM(gate, prev, fix) <= gate.radiusM || segmentDistanceM(road, prev, fix) <= gate.radiusM
+  const r = site.gate.radiusM
+  const near = [site.gate, ...site.roads].some(c => segmentDistanceM(c, prev, fix) <= r)
   if (!near) return [fix]
   const n = Math.min(MAX_SAMPLES, Math.max(1, Math.ceil(distanceM(prev, fix) / SAMPLE_STEP_M)))
   const out: Fix[] = []
@@ -162,10 +190,10 @@ function positions(prev: Fix | null, fix: Fix, gate: Gate, road: Point): Fix[] {
  * time order (usually none). A new state's first sighting only seeds it, so a
  * restart narrates nothing.
  */
-export function stepGate(st: GateState, fix: Fix, gate: Gate, road: Point): GateCrossing[] {
+export function stepGate(st: GateState, fix: Fix, site: GateSite): GateCrossing[] {
   const out: GateCrossing[] = []
-  for (const p of positions(st.prev, fix, gate, road)) {
-    const here = atPoint(gate, road, p, st.at)
+  for (const p of positions(st.prev, fix, site)) {
+    const here = atPoint(site, p, st.at)
     if (!here) continue
     if (st.at && st.at !== here && st.lastAt != null && p.atMs - st.lastAt <= MAX_TRANSIT_MS) {
       out.push({ way: here === 'gate' ? 'in' : 'out', atMs: p.atMs })

@@ -333,8 +333,10 @@ describe('a gate with a road point (Nzoia, Kabras)', () => {
   const ROAD_NORTH = off(NZ_ROAD, -2, 120)
   const ROAD_SOUTH = off(NZ_ROAD, 2, -120)
 
+  // As on the live database when this was checked: no gate recorded. The
+  // points in lib/gate-side GATE_SITES are what the rule reads.
   const orgRow = (code: string) => ({
-    code, hubLat: null, hubLng: null, gateLat: NZ.lat, gateLng: NZ.lng, gateRadiusM: 40,
+    code, hubLat: null, hubLng: null, gateLat: null, gateLng: null, gateRadiusM: null,
   })
 
   beforeEach(() => {
@@ -381,11 +383,17 @@ describe('a gate with a road point (Nzoia, Kabras)', () => {
     expect(publishNotification).not.toHaveBeenCalled()
   })
 
+  it('signs out a lorry leaving by the south road', async () => {
+    // KDW 643X, 7 Dec 07:53: from the gate straight onto the south road.
+    await frame(YARD)
+    await frame(NZ)
+    await frame(off(NZ, -22, -88))
+    expect(types()).toEqual(['GATE_EXIT'])
+  })
+
   it('applies to Kabras too', async () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    ;(prismaMock.organisation.findUnique as any).mockResolvedValue({
-      ...orgRow('KABRAS'), gateLat: 0.3767059, gateLng: 34.8347611,
-    })
+    ;(prismaMock.organisation.findUnique as any).mockResolvedValue(orgRow('KABRAS'))
     invalidateYardCache()
     await frame({ lat: 0.3767059, lng: 34.8347611 })   // 1
     await frame({ lat: 0.3766020, lng: 34.8345865 })   // 2
@@ -394,7 +402,9 @@ describe('a gate with a road point (Nzoia, Kabras)', () => {
 
   it('keeps the two-circle rule for an organisation with no road point', async () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    ;(prismaMock.organisation.findUnique as any).mockResolvedValue(orgRow('WESTSUGAR'))
+    ;(prismaMock.organisation.findUnique as any).mockResolvedValue({
+      ...orgRow('WESTSUGAR'), gateLat: NZ.lat, gateLng: NZ.lng, gateRadiusM: 40,
+    })
     invalidateYardCache()
     await frame(off(NZ, -200, 0))
     await frame(NZ)

@@ -119,6 +119,12 @@ describe('the gate on the Gate log route (event panel map, 2026-11-26)', () => {
     org.row = { gateLat: -0.8, gateLng: 34.4, gateRadiusM: null }
     expect(await gateOf()).toEqual({ lat: -0.8, lng: 34.4, radiusM: 60 })
   })
+  it("sends the gate point the log is read against for Nzoia and Kabras, whatever the columns hold", async () => {
+    org.row = { code: 'NZOIA', gateLat: null, gateLng: null, gateRadiusM: null }
+    expect(await gateOf()).toEqual({ lat: 0.566611, lng: 34.652944, radiusM: 40 })
+    org.row = { code: 'KABRAS', gateLat: 0.376764, gateLng: 34.834689, gateRadiusM: 40 }
+    expect(await gateOf()).toEqual({ lat: 0.3767059, lng: 34.8347611, radiusM: 40 })
+  })
   it('sends null where no gate is recorded or the read fails, and still lists the day', async () => {
     reader.items = [item('DISPATCH', '2026-11-26T05:00:00Z')]
     org.row = { gateLat: null, gateLng: 34.4, gateRadiusM: null }
