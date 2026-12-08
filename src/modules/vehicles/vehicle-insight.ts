@@ -50,6 +50,11 @@ import { GRAMMAR_RULES, tidyProse } from '../../lib/prose-grammar.js'
 // ── tuning ──────────────────────────────────────────────────────────────────
 
 const SWEEP_MS = 10 * 60_000
+/** Whether the model writes a unit's insight. Off (operator, 2026-12-09: "not llm request per
+ *  each unit but rather ensure that a fleet summary is given and update every 30 minutes"):
+ *  the sweep and a click write the facts insight only, and the sidebar card shows the fleet's
+ *  brief (dashboard/ai-insight), not a unit's. */
+export const UNIT_INSIGHT_MODEL = false
 /** A unit whose signals have not changed is still rewritten this often, so the
  *  memory's "since then" stays current. */
 const REWRITE_AFTER_MS = 6 * 3_600_000
@@ -605,13 +610,13 @@ const toView = (r: { vehicleId: string; generatedAt: Date; source: string; headl
 export async function getVehicleInsight(orgId: string, vehicleId: string): Promise<VehicleInsightView | null> {
   lastAsked.set(vehicleId, Date.now())
   const latest = await prisma.vehicleInsight.findFirst({ where: { vehicleId, organisationId: orgId }, orderBy: { generatedAt: 'desc' } })
-  if (latest && (latest.source === 'model' || !env.OPENAI_API_KEY || Date.now() - latest.generatedAt.getTime() < SWEEP_MS)) return toView(latest)
+  if (latest && (latest.source === 'model' || !UNIT_INSIGHT_MODEL || !env.OPENAI_API_KEY || Date.now() - latest.generatedAt.getTime() < SWEEP_MS)) return toView(latest)
 
   const signals = (await collectSignals(orgId, vehicleId)).get(vehicleId)
   if (!signals) return latest ? toView(latest) : null
   const fs = deriveFindings(signals)
   if (!latest) await write(orgId, vehicleId, signals, fs, false)
-  if (fs.some(f => f.weight >= 2)) void write(orgId, vehicleId, signals, fs, true).catch(err => logger.warn({ err }, 'Vehicle insight: write failed'))
+  if (UNIT_INSIGHT_MODEL && fs.some(f => f.weight >= 2)) void write(orgId, vehicleId, signals, fs, true).catch(err => logger.warn({ err }, 'Vehicle insight: write failed'))
   const now = await prisma.vehicleInsight.findFirst({ where: { vehicleId }, orderBy: { generatedAt: 'desc' } })
   return now ? toView(now) : null
 }
@@ -641,7 +646,7 @@ export async function sweepVehicleInsights(): Promise<{ facts: number; model: nu
       // The model only where there is something to weigh: a unit whose only
       // findings are worth-knowing (ran more or less than usual) reads as well
       // from the facts, and that is most of them.
-      const wantsModel = fs.some(f => f.weight >= 2) && !!env.OPENAI_API_KEY
+      const wantsModel = UNIT_INSIGHT_MODEL && fs.some(f => f.weight >= 2) && !!env.OPENAI_API_KEY
       if (!changed && !aged && (prev!.source === 'model' || !wantsModel)) continue
       if (!wantsModel) {
         // Nothing to say beyond the facts: written now, no model.

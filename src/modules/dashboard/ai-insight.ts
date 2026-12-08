@@ -1,4 +1,4 @@
-// Fleet AI Insight — an operations brief, refreshed every ten minutes, written by OpenAI (gpt-5-nano
+// Fleet AI Insight — an operations brief, refreshed every thirty minutes, written by OpenAI (gpt-5-nano
 // acting as the fleet's duty analyst) over the shift in progress, framed by the
 // SAME aggregates the Analytics, Drivers and Maintenance pages render.
 //
@@ -10,7 +10,7 @@
 //
 // Rendering is seamless because the model is NEVER on the request path:
 // startAiInsightWarmer() generates each org's brief at boot and then every
-// REFRESH_MS (10 minutes), and the endpoint serves whatever is in memory
+// REFRESH_MS (30 minutes), and the endpoint serves whatever is in memory
 // instantly. A cold miss (first request before the boot warm finishes) kicks
 // a background generation and returns { insight: null } so clients show
 // their local heuristic summary until the brief lands — no spinner, no wait.
@@ -53,8 +53,10 @@ export interface AiInsightResponse {
   insight:    AiInsight | null
 }
 
-// Every ten minutes (operator, 2026-10-16; hourly before).
-const REFRESH_MS = 10 * 60_000
+// Every thirty minutes (operator, 2026-12-09: "a fleet summary … update every 30 minutes"; ten
+// from 2026-10-16, hourly before). It is now the only AI text: the units' briefs and insights
+// no longer ask the model (vehicles/vehicle-brief, vehicles/vehicle-insight).
+export const REFRESH_MS = 30 * 60_000
 
 /**
  * Who has asked for a brief, and when. The sweep regenerates only these.
@@ -1940,8 +1942,10 @@ export async function getAiInsight(orgId: string): Promise<AiInsightResponse> {
   if (hit) {
     // A server without the sweep (fleet-parallel) would otherwise serve its
     // first brief for ever. It still writes one only for what is asked of it.
+    // With the sweep, an organisation nobody looked at for a while is skipped, so its brief can
+    // be hours old when someone comes back: written anew once it has missed a whole round.
     const at = hit.insight ? Date.parse(hit.insight.generatedAt) : 0
-    if (!sweeping && Date.now() - at > REFRESH_MS) void generateFor(orgId)
+    if (Date.now() - at > (sweeping ? 2 * REFRESH_MS : REFRESH_MS)) void generateFor(orgId)
     return hit
   }
   void generateFor(orgId)
@@ -1949,7 +1953,7 @@ export async function getAiInsight(orgId: string): Promise<AiInsightResponse> {
 }
 
 /**
- * Regeneration every REFRESH_MS (ten minutes) — started from index.ts.
+ * Regeneration every REFRESH_MS (thirty minutes) — started from index.ts.
  *
  * The FIRST pass covers every organisation, so each has a brief from boot.
  * After that it regenerates only organisations whose brief somebody has asked

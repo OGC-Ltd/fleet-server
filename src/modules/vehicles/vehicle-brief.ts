@@ -45,6 +45,12 @@ import { getFleetSnapshot } from '../telemetry/telemetry.service.js'
 import { NO_FUEL_ARRIVED } from '../fuel/fuel-adjudication.js'
 import { GRAMMAR_RULES, tidyProse } from '../../lib/prose-grammar.js'
 
+/** Whether the model phrases a unit's brief. Off (operator, 2026-12-09: "not llm request per
+ *  each unit but rather ensure that a fleet summary is given and update every 30 minutes"):
+ *  a click answers with the facts sentence alone, and the one AI text is the fleet's brief
+ *  (dashboard/ai-insight). The model path below is kept for the day this is turned back on. */
+export const UNIT_BRIEF_MODEL = false
+
 /** How long a click's fresh request waits for the model before answering
  *  from facts (the model still lands detached if it is slower). Measured on
  *  the box 2026-10-20: VEHICLE_BRIEF_MODEL answers in ~2 s, ~2.8 s at worst. */
@@ -806,7 +812,7 @@ export async function getVehicleBrief(
     // gate each of those would buy a completion for a sentence that differs
     // from the last one by a decimal point.
     const askedAt = lastModelAsk.get(key) ?? 0
-    if (env.OPENAI_API_KEY && (fresh || Date.now() - askedAt >= CACHE_TTL_MS)) {
+    if (UNIT_BRIEF_MODEL && env.OPENAI_API_KEY && (fresh || Date.now() - askedAt >= CACHE_TTL_MS)) {
       lastModelAsk.set(key, Date.now())
       const asked = askModel(facts)
         .then((brief) => { if (brief.source === 'model') remember(key, brief); return brief })
