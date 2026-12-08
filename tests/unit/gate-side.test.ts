@@ -1,134 +1,134 @@
 import { describe, it, expect } from 'vitest'
 import {
-  newSideState, premisesRing, sideOf, stepGateSide, fenceDistanceM, passTime,
-  MAX_PASS_GAP_MS, SIDE_MARGIN_M, type Gate, type Fix,
+  atPoint, distanceM, newGateState, roadPointFor, stepGate,
+  MAX_PASS_GAP_MS, MAX_TRANSIT_MS, type Gate, type Point,
 } from '../../src/lib/gate-side.js'
 
-// Nzoia's main gate as the operator gave it (2026-12-08), and the real fence
-// from the site survey. The gate is 41 m inside the west fence, ~90 m from the
-// south fence; the factory, weighbridges and workshops lie north-east.
-const GATE: Gate = { lat: 0.566611, lng: 34.652944, radiusM: 40 }
-const RING = premisesRing('NZOIA')!
+// The operator's points (2026-12-08), 40 m round each.
+const NZOIA_GATE: Gate = { lat: 0.566611, lng: 34.652944, radiusM: 40 }
+const NZOIA_ROAD = roadPointFor('NZOIA')!
+const KABRAS_GATE: Gate = { lat: 0.3767059, lng: 34.8347611, radiusM: 40 }   // "1"
+const KABRAS_ROAD = roadPointFor('KABRAS')!                                    // "2"
 
-/** x metres east and y metres north of the gate. */
-const at = (x: number, y: number) => ({
-  lat: GATE.lat + y / 111_320,
-  lng: GATE.lng + x / (111_320 * Math.cos((GATE.lat * Math.PI) / 180)),
+/** x metres east and y metres north of a point. */
+const off = (o: Point, x: number, y: number): Point => ({
+  lat: o.lat + y / 111_320,
+  lng: o.lng + x / (111_320 * Math.cos((o.lat * Math.PI) / 180)),
+})
+const between = (a: Point, b: Point, t: number): Point => ({
+  lat: a.lat + t * (b.lat - a.lat), lng: a.lng + t * (b.lng - a.lng),
 })
 
-const ROAD       = at(-200, 0)    // west of the gate, out on the road
-const ROAD_NORTH = at(-200, 150)  // further along the road outside
-const YARD       = at(150, 150)   // inside, towards the factory
-const AT_GATE    = at(0, 0)
-const IN_BAND    = at(0, 60)      // past the barrier, not yet past the 80 m band
-const NEAR_FENCE = at(-50, 80)    // a few metres outside the west fence
+// Nzoia: the road point is 46 m west-south-west of the gate; the factory is
+// north-east. The road runs north-south past the road point.
+const N_YARD       = off(NZOIA_GATE, 150, 150)
+const N_ROAD_NORTH = off(NZOIA_ROAD, -2, 120)
+const N_ROAD_SOUTH = off(NZOIA_ROAD, 2, -120)
 
 const T0 = Date.parse('2026-12-08T05:00:00.000Z')
 
-/** Feed fixes 60 s apart (or at the given offsets) and collect the crossings. */
-function run(points: { lat: number; lng: number }[], stepMs = 60_000) {
-  const st = newSideState()
-  const out: { way: string; atMs: number; i: number }[] = []
-  points.forEach((p, i) => {
-    const fix: Fix = { ...p, atMs: T0 + i * stepMs }
-    const c = stepGateSide(st, fix, GATE, RING)
-    if (c) out.push({ ...c, i })
-  })
-  return out
+/** Feed fixes `stepMs` apart and collect what they complete. */
+function run(gate: Gate, road: Point, points: Point[], stepMs = 60_000) {
+  const st = newGateState()
+  return points.flatMap((p, i) =>
+    stepGate(st, { ...p, atMs: T0 + i * stepMs }, gate, road).map(c => ({ ...c, i })))
 }
+const nz = (points: Point[], stepMs?: number) => run(NZOIA_GATE, NZOIA_ROAD, points, stepMs)
+const kb = (points: Point[], stepMs?: number) => run(KABRAS_GATE, KABRAS_ROAD, points, stepMs)
 
-describe('the Nzoia survey', () => {
-  it('has a perimeter, with the gate inside it 41 m from the fence', () => {
-    expect(RING.length).toBeGreaterThan(80)
-    expect(Math.round(fenceDistanceM(GATE, RING, AT_GATE))).toBe(41)
+describe('the points', () => {
+  it('are where the operator put them', () => {
+    expect(Math.round(distanceM(NZOIA_GATE, NZOIA_ROAD))).toBe(46)
+    expect(Math.round(distanceM(KABRAS_GATE, KABRAS_ROAD))).toBe(23)
+    expect(NZOIA_ROAD).toEqual({ lat: 0.5664669, lng: 34.6525565 })
+    expect(KABRAS_ROAD).toEqual({ lat: 0.3766020, lng: 34.8345865 })
+    expect(roadPointFor('SUKARI')).toBeNull()
+    expect(roadPointFor(null)).toBeNull()
   })
 
-  it('puts the road outside and the factory side inside', () => {
-    expect(sideOf(GATE, RING, ROAD)).toBe('out')
-    expect(sideOf(GATE, RING, ROAD_NORTH)).toBe('out')
-    expect(sideOf(GATE, RING, YARD)).toBe('in')
-    // The surveyed Factory Entrance pin.
-    expect(sideOf(GATE, RING, { lat: 0.5682962, lng: 34.6546295 })).toBe('in')
+  it('put a position inside both circles at the nearer point', () => {
+    expect(atPoint(KABRAS_GATE, KABRAS_ROAD, between(KABRAS_GATE, KABRAS_ROAD, 0.2), null)).toBe('gate')
+    expect(atPoint(KABRAS_GATE, KABRAS_ROAD, between(KABRAS_GATE, KABRAS_ROAD, 0.8), null)).toBe('road')
+    expect(atPoint(KABRAS_GATE, KABRAS_ROAD, off(KABRAS_GATE, 0, 200), null)).toBeNull()
   })
 
-  it('will not name a side within the margin of the fence', () => {
-    expect(fenceDistanceM(GATE, RING, NEAR_FENCE)).toBeLessThan(SIDE_MARGIN_M)
-    expect(sideOf(GATE, RING, NEAR_FENCE)).toBeNull()
-  })
-
-  it('is only read for an organisation that has one listed', () => {
-    expect(premisesRing('KABRAS')).toBeNull()
-    expect(premisesRing(null)).toBeNull()
+  it('keep a unit standing midway where it was', () => {
+    const mid = between(KABRAS_GATE, KABRAS_ROAD, 0.55)   // a little nearer the road
+    expect(atPoint(KABRAS_GATE, KABRAS_ROAD, mid, 'gate')).toBe('gate')
+    expect(atPoint(KABRAS_GATE, KABRAS_ROAD, mid, null)).toBe('road')
   })
 })
 
-describe('stepGateSide', () => {
-  it('reads outside → gate → inside as IN, at the moment it reached the gate', () => {
-    const c = run([ROAD, AT_GATE, AT_GATE, YARD])
-    expect(c).toEqual([{ way: 'in', atMs: T0 + 60_000, i: 3 }])
+describe('Nzoia', () => {
+  it('road then gate is a sign in', () => {
+    const c = nz([NZOIA_ROAD, NZOIA_GATE])
+    expect(c.map(x => x.way)).toEqual(['in'])
+    // Stamped where the line between the two fixes moved to the gate.
+    expect(c[0]!.atMs).toBeGreaterThan(T0)
+    expect(c[0]!.atMs).toBeLessThanOrEqual(T0 + 60_000)
   })
 
-  it('reads inside → gate → outside as OUT, at the first fix clear of it', () => {
-    const c = run([YARD, AT_GATE, IN_BAND, ROAD])
-    expect(c).toEqual([{ way: 'out', atMs: T0 + 3 * 60_000, i: 3 }])
+  it('gate then road is a sign out', () => {
+    expect(nz([NZOIA_GATE, NZOIA_ROAD]).map(x => x.way)).toEqual(['out'])
   })
 
-  it('says nothing for a pass-by on the road', () => {
-    expect(run([ROAD, AT_GATE, ROAD_NORTH])).toEqual([])
+  it('logs nothing for a lorry passing on the road', () => {
+    expect(nz([N_ROAD_NORTH, NZOIA_ROAD, N_ROAD_SOUTH])).toEqual([])
+    expect(nz([N_ROAD_NORTH, N_ROAD_SOUTH], 20_000)).toEqual([])
   })
 
-  it('says nothing for a unit that drove up to the barrier and turned back', () => {
-    expect(run([YARD, IN_BAND, AT_GATE, YARD])).toEqual([])
+  it('logs nothing for a unit that drives up to the gate from inside and back', () => {
+    expect(nz([N_YARD, NZOIA_GATE, NZOIA_GATE, N_YARD])).toEqual([])
   })
 
-  it('narrates nothing on the first fixes after a restart at the gate', () => {
-    // The side before the gate is unknown, so the crossing is not reported.
-    expect(run([AT_GATE, AT_GATE, YARD])).toEqual([])
-  })
-
-  it('reports a round trip both ways', () => {
-    const c = run([YARD, AT_GATE, ROAD, ROAD_NORTH, ROAD, AT_GATE, YARD])
+  it('logs a round trip both ways', () => {
+    const c = nz([N_YARD, NZOIA_GATE, NZOIA_ROAD, N_ROAD_NORTH, NZOIA_ROAD, NZOIA_GATE, N_YARD])
     expect(c.map(x => x.way)).toEqual(['out', 'in'])
   })
 
-  it('counts a drive straight through the gate with no fix at the barrier', () => {
-    // 30 s apart, one fix 150 m out on the road and the next 150 m in: the
-    // line between them runs through the gate.
-    const c = run([at(-150, 0), at(150, 0), YARD], 30_000)
-    expect(c).toHaveLength(1)
-    expect(c[0]!.way).toBe('in')
-    // Interpolated half-way between the two fixes.
-    expect(c[0]!.atMs).toBe(T0 + 15_000)
+  it('narrates nothing on the first sighting after a restart', () => {
+    expect(nz([NZOIA_GATE])).toEqual([])
+    expect(nz([NZOIA_ROAD])).toEqual([])
+  })
+
+  it('counts a drive straight through with no fix at either point', () => {
+    // Out of the yard and onto the road between two fixes 30 s apart.
+    const from = off(NZOIA_GATE, 60, 25)
+    const to = off(NZOIA_ROAD, -60, -20)
+    expect(distanceM(NZOIA_GATE, from)).toBeGreaterThan(40)
+    expect(distanceM(NZOIA_ROAD, to)).toBeGreaterThan(40)
+    expect(nz([from, to], 30_000).map(x => x.way)).toEqual(['out'])
   })
 
   it('does not draw a line across a coverage gap', () => {
-    const c = run([at(-150, 0), at(150, 0), YARD], MAX_PASS_GAP_MS + 60_000)
+    const from = off(NZOIA_GATE, 60, 25)
+    const to = off(NZOIA_ROAD, -60, -20)
+    expect(nz([from, to], MAX_PASS_GAP_MS + 60_000)).toEqual([])
+  })
+
+  it('is not one move when the second point comes long after the first', () => {
+    // At the gate, then out of sight for longer than any move takes.
+    const c = nz([NZOIA_GATE, N_YARD, N_YARD, N_YARD, NZOIA_ROAD], (MAX_TRANSIT_MS + 60_000) / 2)
     expect(c).toEqual([])
-  })
-
-  it('does not take a fix near the fence as the unit having gone out', () => {
-    // Without the margin, the wander to NEAR_FENCE would set the side to
-    // "out", and the real exit after it would read outside → outside.
-    const c = run([YARD, NEAR_FENCE, YARD, AT_GATE, ROAD])
-    expect(c.map(x => x.way)).toEqual(['out'])
-  })
-
-  it('keeps the gate time while the side is still undecided', () => {
-    // Out through the gate, then along the fence before turning away: decided
-    // on the last fix, stamped at the first fix clear of the band.
-    const c = run([YARD, AT_GATE, NEAR_FENCE, NEAR_FENCE, ROAD])
-    expect(c).toEqual([{ way: 'out', atMs: T0 + 2 * 60_000, i: 4 }])
-  })
-
-  it('crossing the fence away from the gate is no gate event', () => {
-    // From the road north of the site straight into the yard: another way in,
-    // not this gate.
-    expect(run([at(-200, 400), at(150, 400)])).toEqual([])
   })
 })
 
-describe('passTime', () => {
-  it('is null when the line misses the gate', () => {
-    expect(passTime(GATE, { ...at(-150, 100), atMs: 0 }, { ...at(150, 100), atMs: 30_000 })).toBeNull()
+describe('Kabras', () => {
+  it('1 then 2 is a sign out', () => {
+    expect(kb([KABRAS_GATE, KABRAS_ROAD]).map(x => x.way)).toEqual(['out'])
+  })
+
+  it('2 then 1 is a sign in', () => {
+    expect(kb([KABRAS_ROAD, KABRAS_GATE]).map(x => x.way)).toEqual(['in'])
+  })
+
+  it('a lorry waiting between the two, wandering a few metres, signs nothing', () => {
+    const wander = [0.45, 0.55, 0.42, 0.58, 0.5, 0.6, 0.4].map(t => between(KABRAS_GATE, KABRAS_ROAD, t))
+    expect(kb([KABRAS_GATE, ...wander], 30_000)).toEqual([])
+  })
+
+  it('logs one sign out when it then drives off', () => {
+    const wander = [0.45, 0.55, 0.42].map(t => between(KABRAS_GATE, KABRAS_ROAD, t))
+    expect(kb([KABRAS_GATE, ...wander, KABRAS_ROAD], 30_000).map(x => x.way)).toEqual(['out'])
   })
 })

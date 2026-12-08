@@ -318,26 +318,28 @@ describe('trackYardArrival', () => {
 })
 
 /**
- * Nzoia: a surveyed fence round the gate (lib/gate-side). IN and OUT come from
- * which side of it the unit is on either side of the gate, so a lorry passing
- * on the road is no longer a departure.
+ * Nzoia and Kabras: a gate point and a road point, 40 m round each
+ * (lib/gate-side). Road then gate is a sign in, gate then road a sign out, so a
+ * lorry passing on the road is no longer an arrival and a departure.
  */
-describe('a gate with a surveyed fence (Nzoia)', () => {
+describe('a gate with a road point (Nzoia, Kabras)', () => {
   const NZ = { lat: 0.566611, lng: 34.652944 }
-  const nz = (x: number, y: number) => ({
-    lat: NZ.lat + y / 111_320,
-    lng: NZ.lng + x / (111_320 * Math.cos((NZ.lat * Math.PI) / 180)),
+  const NZ_ROAD = { lat: 0.5664669, lng: 34.6525565 }
+  const off = (o: { lat: number; lng: number }, x: number, y: number) => ({
+    lat: o.lat + y / 111_320,
+    lng: o.lng + x / (111_320 * Math.cos((o.lat * Math.PI) / 180)),
   })
-  const ROAD = nz(-200, 0)
-  const ROAD_NORTH = nz(-200, 150)
-  const YARD = nz(150, 150)
-  const GATE_FIX = nz(0, 0)
+  const YARD = off(NZ, 150, 150)
+  const ROAD_NORTH = off(NZ_ROAD, -2, 120)
+  const ROAD_SOUTH = off(NZ_ROAD, 2, -120)
+
+  const orgRow = (code: string) => ({
+    code, hubLat: null, hubLng: null, gateLat: NZ.lat, gateLng: NZ.lng, gateRadiusM: 40,
+  })
 
   beforeEach(() => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    ;(prismaMock.organisation.findUnique as any).mockResolvedValue({
-      code: 'NZOIA', hubLat: null, hubLng: null, gateLat: NZ.lat, gateLng: NZ.lng, gateRadiusM: 40,
-    })
+    ;(prismaMock.organisation.findUnique as any).mockResolvedValue(orgRow('NZOIA'))
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     ;(prismaMock.dispatch.count as any).mockResolvedValue(0)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -347,47 +349,58 @@ describe('a gate with a surveyed fence (Nzoia)', () => {
 
   const types = () => published().map(c => c[0]!['alertType'])
 
-  it('logs a unit coming in from the road as one MOVEMENT_ENTRY, stamped at the gate', async () => {
-    await frame(ROAD)
-    await frame(GATE_FIX)
-    const atGate = clock
+  it('logs road then gate as one MOVEMENT_ENTRY sign-in', async () => {
+    await frame(NZ_ROAD)
+    const atRoad = clock
+    await frame(NZ)
     await frame(YARD)
 
     expect(types()).toEqual(['MOVEMENT_ENTRY'])
     const item = published()[0]![0]
-    expect(item['text']).toBe('KTCC 870B · AUGUSTINE OWINO NYAMWOK came in through the gate.')
-    expect((item['at'] as Date).getTime()).toBe(atGate)
+    expect(item['text']).toBe('KTCC 870B · AUGUSTINE OWINO NYAMWOK signed in at the gate.')
+    const at = (item['at'] as Date).getTime()
+    expect(at).toBeGreaterThan(atRoad)
+    expect(at).toBeLessThanOrEqual(atRoad + 60_000)
     expect(item['source']).toBe('telemetry')
   })
 
-  it('logs a unit leaving the yard as one GATE_EXIT', async () => {
+  it('logs gate then road as one GATE_EXIT sign-out', async () => {
     await frame(YARD)
-    await frame(GATE_FIX)
-    await frame(ROAD)
+    await frame(NZ)
+    await frame(NZ_ROAD)
+    await frame(ROAD_NORTH)
 
     expect(types()).toEqual(['GATE_EXIT'])
-    expect(published()[0]![0]['text']).toBe('KTCC 870B · AUGUSTINE OWINO NYAMWOK went out through the gate.')
+    expect(published()[0]![0]['text']).toBe('KTCC 870B · AUGUSTINE OWINO NYAMWOK signed out at the gate.')
   })
 
-  it('logs nothing for a lorry that passes the gate on the road', async () => {
-    // The two-circle rule called this a departure: at the gate, then clear.
-    await frame(ROAD)
-    await frame(GATE_FIX)
+  it('logs nothing for a lorry that passes on the road', async () => {
     await frame(ROAD_NORTH)
+    await frame(NZ_ROAD)
+    await frame(ROAD_SOUTH)
     expect(publishNotification).not.toHaveBeenCalled()
   })
 
-  it('keeps the two-circle rule for an organisation with no survey listed', async () => {
+  it('applies to Kabras too', async () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     ;(prismaMock.organisation.findUnique as any).mockResolvedValue({
-      code: 'KABRAS', hubLat: null, hubLng: null, gateLat: NZ.lat, gateLng: NZ.lng, gateRadiusM: 40,
+      ...orgRow('KABRAS'), gateLat: 0.3767059, gateLng: 34.8347611,
     })
     invalidateYardCache()
-    await frame(ROAD)
-    await frame(GATE_FIX)
+    await frame({ lat: 0.3767059, lng: 34.8347611 })   // 1
+    await frame({ lat: 0.3766020, lng: 34.8345865 })   // 2
+    expect(types()).toEqual(['GATE_EXIT'])
+  })
+
+  it('keeps the two-circle rule for an organisation with no road point', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ;(prismaMock.organisation.findUnique as any).mockResolvedValue(orgRow('WESTSUGAR'))
+    invalidateYardCache()
+    await frame(off(NZ, -200, 0))
+    await frame(NZ)
     await frame(ROAD_NORTH)
-    // The same pass-by, read by the order of two circles: an arrival AND a
-    // departure. This is what the fence fixes for Nzoia.
+    // Any visit to the gate, read by the order of two circles: an arrival AND
+    // a departure, whichever side it came from.
     expect(types()).toEqual(['MOVEMENT_ENTRY', 'GATE_EXIT'])
   })
 })
