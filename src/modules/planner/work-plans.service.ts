@@ -43,7 +43,8 @@ import type { RefillTank } from './fuel-refills.js'
 import { Prisma } from '../../../generated/prisma/client.js'
 import { addDays, buildPlanSubmissions, type PlanSubmissions } from './plan-submissions.js'
 import { issueChunks, issueReadFrom, keptIssues, mergeIssues, ISSUE_ROW_LIMIT } from './fuel-issues.js'
-import { buildFactoryOps, dayChunks, requestFrom, OPS_ROW_LIMIT, REQUEST_CHUNK_DAYS, type FactoryOps } from './factory-ops.js'
+import { buildFactoryOps, dayChunks, requestFrom, FILL_CHUNK_DAYS, OPS_ROW_LIMIT, REQUEST_CHUNK_DAYS, type FactoryOps } from './factory-ops.js'
+import { ServiceUnavailableError } from '../../core/errors/errors.js'
 
 const FACTORY_OF_ORG: Record<string, string> = Object.fromEntries(
   Object.entries(MACHINE_FACTORY_TO_ORG).map(([factory, org]) => [org, factory]),
@@ -289,8 +290,15 @@ export async function factoryOpsFor(orgId: string, from: string, to: string): Pr
   const hit = opsCache.get(key)
   if (!hit || Date.now() - hit.at >= CACHE_MS) {
     const capped: string[] = []
+    // A read FactorySuite did not answer in time is said as such, not as an unexpected error
+    const inTime = <T>(what: string, read: Promise<T>): Promise<T> => read.catch((err: unknown) => {
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw new ServiceUnavailableError(`FactorySuite took too long to send the ${what}. Try again in a minute.`)
+      }
+      throw err
+    })
     const chunked = <T>(what: string, start: string, read: (a: string, b: string) => Promise<T[]>, days?: number): Promise<T[]> =>
-      Promise.all(dayChunks(start, to, days).map(([a, b]) => read(a, b).then((rows) => {
+      Promise.all(dayChunks(start, to, days).map(([a, b]) => inTime(what === 'fills' ? 'pump vouchers' : `fuel ${what}`, read(a, b)).then((rows) => {
         if (rows.length >= OPS_ROW_LIMIT) capped.push(`${what} ${a} to ${b}`)
         return rows
       }))).then(parts => parts.flat())
@@ -299,9 +307,9 @@ export async function factoryOpsFor(orgId: string, from: string, to: string): Pr
       return null
     })
     const out = Promise.all([
-      chunked('fills', from, (a, b) => client().listSivs(a, b, factory)),
+      chunked('fills', from, (a, b) => client().listSivs(a, b, factory), FILL_CHUNK_DAYS),
       chunked('requests', requestFrom(from), (a, b) => client().listFuelRequests(a, b, factory), REQUEST_CHUNK_DAYS),
-      client().listWorkPlans(from, to, factory),
+      inTime('work plans', client().listWorkPlans(from, to, factory)),
       soft(client().listFieldRecords('audits', from, to, factory), 'field audits'),
       soft(client().listFieldRecords('checks', from, to, factory), 'field checks'),
       soft(client().listFieldRecords('sightings', from, to, factory), 'field sightings'),
@@ -309,7 +317,7 @@ export async function factoryOpsFor(orgId: string, from: string, to: string): Pr
         where: { organisationId: orgId, ...LIVE_FENCE },
         select: { id: true, name: true, isActive: true, type: true, polygonCoords: true, centerLat: true, centerLng: true, radiusM: true },
       }),
-      client().listMachines(),
+      inTime('machine register', client().listMachines()),
     ]).then(([sivs, requests, plans, audits, checks, sightings, fences, machines]) => buildFactoryOps({
       factory, from, to, sivs, requests, plans, audits, checks, sightings,
       fences: fences.map(f => ({ ...f, type: String(f.type) })),

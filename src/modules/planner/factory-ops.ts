@@ -40,6 +40,14 @@ export const OPS_ROW_LIMIT = 1000
 /** Days in one read of the fills: about 100 fills a day at most, so under the limit. */
 export const OPS_CHUNK_DAYS = 7
 /**
+ * Days in one read of the fills (the pump vouchers, /fuel/sivs) for the Operations report.
+ * FactorySuite answers that feed at about 40 ms a voucher, so 1 to 7 Dec (516 vouchers) took
+ * 19.7 s and passed the client's 20 s limit, and the whole report failed (9 Dec 2026). Two days
+ * came back in 11 s at most, read alongside each other; one day was no faster, as the feed slows
+ * when asked for many days at once.
+ */
+export const FILL_CHUNK_DAYS = 2
+/**
  * Days in one read of the fuel requests: Mufindi made up to 227 a day in late
  * November, so 7 days (1,289 from 23 to 29 Nov) passed the feed's limit and
  * the read stopped at 1000.
