@@ -1,5 +1,6 @@
 /**
- * A run of a unit's fleet days in one response: each day exactly as GET …/telemetry/day answers it.
+ * A run of a unit's fleet days in one response: each day as GET …/telemetry/day answers it, less
+ * the speed limit at each reading (`lim`), which the reports that read runs never use.
  *
  * For the Monthly report, which reads a month of every unit. One request per unit-day meant
  * 6,900 requests for Menengai's November (239 trackers), and from Kenya each one waits out a
@@ -14,7 +15,7 @@
  */
 import type { RequestHandler } from 'express'
 import { z } from 'zod'
-import { getVehicleDaySeries } from './telemetry.service.js'
+import { readVehicleDaySeries } from './telemetry.service.js'
 import { vehicleExistsInOrg } from './telemetry.repository.js'
 import { cachedDay, keepDay, settled } from './day-series-cache.js'
 import { hasVoltages } from './day-voltage-fill.js'
@@ -55,9 +56,12 @@ async function dayJson(vehicleId: string, orgId: string, day: string, now: numbe
     const kept = await cachedDay(vehicleId, day, now)
     if (kept) return { json: kept, complete: true }
   }
-  const data = await getVehicleDaySeries(vehicleId, orgId, { day })
+  // Without the speed limit at each reading: the reports that read runs only sum the day, and on
+  // Kasulu the limits are a zone lookup per position (9 Dec 2026: the Operations performance report’s
+  // "Each unit’s days" slow). Such a day is not kept: the unit card reads the cache for its limits.
+  const { data, limitsLeftOut } = await readVehicleDaySeries(vehicleId, orgId, { day }, undefined, { limits: false })
   const json = JSON.stringify(data)
-  if (finished && data.complete && !data.truncated && hasVoltages(data)) void keepDay(vehicleId, day, json)
+  if (finished && data.complete && !data.truncated && hasVoltages(data) && !limitsLeftOut) void keepDay(vehicleId, day, json)
   return { json, complete: data.complete }
 }
 

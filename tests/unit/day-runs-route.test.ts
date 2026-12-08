@@ -17,7 +17,16 @@ const daySeries = vi.fn(async (_v: string, _o: string, q: { day?: string }) => (
   complete: Date.parse(`${q.day}T00:00:00+03:00`) + 86_400_000 <= Date.now(), truncated: false, count: 2,
   t: [0, 60], fuelMl: [100_000, 99_000], vext: [27.1, 27.2], vint: [null, null],
 }))
-vi.mock('../../src/modules/telemetry/telemetry.service.js', () => ({ getVehicleDaySeries: daySeries }))
+// A unit whose org would draw a limit at each reading: the run leaves them out (`limitsLeftOut`)
+let limited = false
+const readDay = vi.fn(async (v: string, o: string, q: { day?: string }, _db?: unknown, opts = { limits: true }) => {
+  const data = await daySeries(v, o, q)
+  return { data: limited && opts.limits ? { ...data, lim: data.t.map(() => 60) } : data, limitsLeftOut: limited && !opts.limits }
+})
+vi.mock('../../src/modules/telemetry/telemetry.service.js', () => ({
+  getVehicleDaySeries: async (...a: Parameters<typeof readDay>) => (await readDay(...a)).data,
+  readVehicleDaySeries: readDay,
+}))
 const exists = vi.fn(async (v: string, o: string) => v === 'veh1' && o === 'org1')
 vi.mock('../../src/modules/telemetry/telemetry.repository.js', () => ({ vehicleExistsInOrg: exists }))
 
@@ -43,7 +52,7 @@ async function call(handler: typeof getVehicleDayRunHandler, query: Record<strin
 }
 const run = (from: string, to: string, orgId?: string) => call(getVehicleDayRunHandler, { from, to }, orgId)
 
-beforeEach(() => { cache._clearDayMemory(); daySeries.mockClear(); exists.mockClear() })
+beforeEach(() => { cache._clearDayMemory(); daySeries.mockClear(); exists.mockClear(); readDay.mockClear(); limited = false })
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }))
 
 describe('a run of days', () => {
@@ -83,6 +92,27 @@ describe('a run of days', () => {
     const { body, headers } = await run(today, ahead)
     expect((body!.data['days'] as unknown[]).length).toBe(1)
     expect(headers['Cache-Control']).toBe('no-store')
+  })
+
+  it('asks for the days without the speed limit at each reading', async () => {
+    await run('2026-09-25', '2026-09-26')
+    expect(readDay).toHaveBeenCalledTimes(2)
+    for (const c of readDay.mock.calls) expect(c[4]).toEqual({ limits: false })
+  })
+
+  it('does not keep a day it read without limits, so the unit card still gets them from the cache', async () => {
+    limited = true
+    const r = await run('2026-08-10', '2026-08-11')
+    expect((r.body!.data['days'] as Array<Record<string, unknown>>).every((d) => !('lim' in d))).toBe(true)
+    await run('2026-08-10', '2026-08-11')
+    expect(daySeries).toHaveBeenCalledTimes(4)
+    // the day route reads it afresh, limits and all, and keeps it; the run then reads it from there
+    const one = await call(getVehicleDaySeriesHandler, { day: '2026-08-10' })
+    expect(one.body!.data['lim']).toEqual([60, 60])
+    daySeries.mockClear()
+    const again = await run('2026-08-10', '2026-08-10')
+    expect(daySeries).not.toHaveBeenCalled()
+    expect((again.body!.data['days'] as Array<Record<string, unknown>>)[0]['lim']).toEqual([60, 60])
   })
 
   it('takes 1 to 31 days, forwards only', () => {

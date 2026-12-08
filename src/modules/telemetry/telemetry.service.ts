@@ -244,8 +244,22 @@ export async function getVehiclePlayback(
  * caller may keep them for good. Today's are a running total, and `since` lets
  * the caller fetch only what arrived after its last row.
  */
-/** `db`: the report pool (lib/report-db) when a Fuel Report asks; the live pool otherwise. */
+/**
+ * `db`: the report pool (lib/report-db) when a Fuel Report asks; the live pool otherwise.
+ * `opts.limits: false` leaves out the speed limit at each reading (`lim`). For readers that only
+ * sum the day (the 10-day route: the Monthly and Operations performance reports). On an org whose
+ * limit depends on place (Kasulu) the limits are a zone lookup per position, most of a busy day's
+ * cost, and those reports never draw them. Such a day says so in `limitsLeftOut`, and must not be
+ * kept in the shared day cache: the unit card's speed chart reads its days from there.
+ */
 export async function getVehicleDaySeries(vehicleId: string, orgId: string, q: DaySeriesQuery, db: typeof prisma = prisma) {
+  return (await readVehicleDaySeries(vehicleId, orgId, q, db, { limits: true })).data
+}
+
+/** getVehicleDaySeries, with `limitsLeftOut`: whether `lim` would have been there. */
+export async function readVehicleDaySeries(
+  vehicleId: string, orgId: string, q: DaySeriesQuery, db: typeof prisma = prisma, opts: { limits: boolean } = { limits: true },
+) {
   const day = q.day ?? fleetDayKey().toISOString().slice(0, 10)
   const { from, to } = fleetDayBounds(day)
   if (from.getTime() > Date.now()) {
@@ -263,8 +277,10 @@ export async function getVehicleDaySeries(vehicleId: string, orgId: string, q: D
   let lim: number[] | undefined
   const v = await db.vehicle.findUnique({ where: { id: vehicleId }, select: { vehicleType: true, registrationPlate: true } })
   // A generator has no limit at all (lib/generator), so none per reading either.
-  if (!isGeneratorUnit(v?.registrationPlate, v?.vehicleType)
-      && (speedPolicyFor(orgId) || vehicleSpeedLimitFor(v?.registrationPlate) != null)) {
+  const limited = !isGeneratorUnit(v?.registrationPlate, v?.vehicleType)
+    && (speedPolicyFor(orgId) != null || vehicleSpeedLimitFor(v?.registrationPlate) != null)
+  const limitsLeftOut = limited && !opts.limits
+  if (limited && opts.limits) {
     const type = v?.vehicleType ?? null
     const plate = v?.registrationPlate ?? null
     // Each position asked once. A parked unit reports the same (5-dp) spot
@@ -285,7 +301,7 @@ export async function getVehicleDaySeries(vehicleId: string, orgId: string, q: D
     })
   }
 
-  return {
+  const data = {
     vehicleId,
     day,
     from: from.getTime(),
@@ -297,6 +313,7 @@ export async function getVehicleDaySeries(vehicleId: string, orgId: string, q: D
     ...raw.cols,
     ...(lim ? { lim } : {}),
   }
+  return { data, limitsLeftOut }
 }
 
 /** The long-window path — see getVehicleTrack. Same shape, sampled contents. */
