@@ -3670,6 +3670,41 @@ model DashcamAlarm {
   @@map("dashcam_alarms")
 }
 
+/// What VSS last told us about one dashcam's connection, kept so the Unit
+/// Status report can answer "when did this camera last connect" without
+/// asking VSS once per device at read time.
+///
+/// VSS has no bulk call for this: `queryDeviceStatus.action` takes ONE
+/// deviceID and returns one row (measured 9 Dec 2026 — passing three ids
+/// comma-separated returned only the first). With the client's 2 s global
+/// pacing a full fleet sweep is ~11.5 min, which is a nightly job's work,
+/// not a page load's. The nightly sweep (lib/queues/vss-last-seen) fills
+/// this table and the report reads it.
+///
+/// Keyed by VSS's own device number, NOT by vehicle: a camera is matched to
+/// a unit by plate at read time (modules/dashcam/vss-match), and that match
+/// is imperfect. Keying by device keeps what VSS said true even when the
+/// match changes.
+model VssDeviceStatus {
+  /// VSS device number (an IMEI on this fleet).
+  deviceId      String    @id @map("device_id")
+  /// API 8.5 access mode as last read: >=1 online, -1 offline, 0 unknown.
+  accessMode    Int       @map("access_mode")
+  /// NULL = VSS has never seen this camera connect.
+  lastOnlineAt  DateTime? @map("last_online_at")
+  lastOfflineAt DateTime? @map("last_offline_at")
+  /// VSS's own name and plate for the device, as a fallback for matching.
+  plate         String?
+  name          String?
+  /// When this row was refreshed. The report shows it so nobody reads a
+  /// stale sweep as live.
+  checkedAt     DateTime  @map("checked_at")
+
+  @@index([checkedAt])
+  @@map("vss_device_status")
+}
+
+
 /// That an organisation's dashcam day was captured, and what it held: tells "no alarms" from "not captured".
 model DashcamCaptureDay {
   organisationId String   @map("organisation_id")
