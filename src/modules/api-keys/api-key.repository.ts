@@ -1,10 +1,6 @@
-import { createHash, randomBytes } from 'crypto'
 import { prisma } from '../../lib/prisma.js'
+import { newIngestKey } from '../../lib/ingest-key.js'
 import type { CreateApiKey, UpdateApiKey } from './api-key.schema.js'
-
-function sha256(input: string) {
-  return createHash('sha256').update(input).digest('hex')
-}
 
 const select = {
   id: true, organisationId: true, label: true, isActive: true,
@@ -12,8 +8,8 @@ const select = {
 }
 
 export async function create(orgId: string, createdById: string, dto: CreateApiKey) {
-  const rawKey = randomBytes(32).toString('hex')
-  const keyHash = sha256(rawKey)
+  // The hash covers the whole key, prefix included: exactly what the device will send.
+  const { rawKey, keyHash } = newIngestKey()
   const apiKey = await prisma.ingestApiKey.create({
     data: {
       organisationId: orgId,
@@ -25,7 +21,7 @@ export async function create(orgId: string, createdById: string, dto: CreateApiK
     select,
   })
   // Raw key returned ONCE — not stored
-  return { ...apiKey, rawKey: `flt_${rawKey}` }
+  return { ...apiKey, rawKey }
 }
 
 export async function findAll(orgId: string) {
