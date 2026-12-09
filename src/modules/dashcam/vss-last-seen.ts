@@ -87,6 +87,67 @@ async function write(d: VssDevice, o: {
   })
 }
 
+
+/**
+ * A camera seen online costs nothing to learn from: the bulk device list
+ * already says it is connected, so "last connected" is now. The nightly sweep
+ * writes these for free, and so does every look at the Unit Status report
+ * (operator, 9 Dec 2026) — which is how a camera that comes up at midday gets
+ * recorded without waiting for 03:00.
+ *
+ * What it cannot do is help an OFFLINE camera. The bulk list carries no dates,
+ * so when one was last connected still only comes from the per-device call the
+ * nightly sweep makes.
+ *
+ * Throttled: a page refreshed every few seconds must not rewrite the same rows
+ * each time. Never throws — the caller treats it as fire-and-forget, and a
+ * failed stamp is worth a log and nothing more.
+ */
+const STAMP_EVERY_MS = 60_000
+let lastStampAt = 0
+
+export async function stampOnline(
+  devices: readonly VssDevice[],
+  o: { now?: () => number; force?: boolean } = {},
+): Promise<number> {
+  const clock = o.now ?? Date.now
+  const at = clock()
+  if (!o.force && at - lastStampAt < STAMP_EVERY_MS) return 0
+  const online = devices.filter((d) => d.accessMode >= 1)
+  if (online.length === 0) return 0
+  lastStampAt = at
+
+  try {
+    const when = new Date(at)
+    // One statement rather than a few hundred round trips. `lastOfflineAt` is
+    // left as it was: being online now says nothing about when it last went off.
+    await prisma.$executeRaw`
+      INSERT INTO vss_device_status (device_id, access_mode, last_online_at, plate, name, checked_at)
+      SELECT * FROM UNNEST(
+        ${online.map((d) => d.deviceId)}::text[],
+        ${online.map((d) => d.accessMode)}::int[],
+        ${online.map(() => when)}::timestamp[],
+        ${online.map((d) => d.plate || null)}::text[],
+        ${online.map((d) => d.name || null)}::text[],
+        ${online.map(() => when)}::timestamp[]
+      )
+      ON CONFLICT (device_id) DO UPDATE SET
+        access_mode    = EXCLUDED.access_mode,
+        last_online_at = EXCLUDED.last_online_at,
+        plate          = EXCLUDED.plate,
+        name           = EXCLUDED.name,
+        checked_at     = EXCLUDED.checked_at`
+    return online.length
+  } catch (err) {
+    // Includes the table not being there yet: nothing to do but carry on.
+    logger.warn({ err, online: online.length }, 'VSS last-seen: online cameras not stamped')
+    return 0
+  }
+}
+
+/** Tests reach in to undo the throttle between cases. */
+export function resetStampThrottle(): void { lastStampAt = 0 }
+
 /**
  * One sweep. `budgetMs` stops it cleanly rather than running into the morning
  * — whatever it got is written, and the next night asks for the rest (the
