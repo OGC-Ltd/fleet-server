@@ -80,6 +80,16 @@ const isTheftCase = (r: { drainCause: string | null }): boolean =>
  * An org missing from this list has no fuel ledger and no fuel feed items,
  * however well instrumented its vehicles are — which is exactly what those two
  * fleets looked like between onboarding and this line.
+ *
+ * The template does not have to belong to the org's own account. Wialon finds
+ * fillings and drains from the UNIT's fuel sensor and the detection settings
+ * stored on the unit; the template picks the tables. (West Kenya's and Sukari's
+ * templates gave the same fills on the same four units, 2026-11-23 — see
+ * NZOIA_FROM_SUKARI.) Timsales shows why that matters: it owns an account whose
+ * resource the token cannot see, so it was left off this list at onboarding
+ * (2026-10-07) and had no fuel ledger at all. Its units carry the same access as
+ * Aquamist's, and Aquamist's template run on Timsales KAN 715F on 2026-12-04
+ * gave 7 days of events (1 filling, 199 L; 6 drains), so it borrows that one.
  */
 export const ORG_RESOURCES: ReadonlyArray<{ code: string; resourceId: number }> = [
   { code: 'KASULU',    resourceId: KASULU_WIALON_ACCOUNT_ID },
@@ -90,8 +100,10 @@ export const ORG_RESOURCES: ReadonlyArray<{ code: string; resourceId: number }> 
   { code: 'KABRAS',    resourceId: WEST_SUGAR_REPORT_RESOURCE_ID },
   { code: 'NZOIA',     resourceId: WEST_SUGAR_REPORT_RESOURCE_ID },
   // 2026-10-07: template 1 "Aquamist Advanced Fuel Analysis Report Per Vehicle".
-  // TIMSALES is absent: the token sees no resource for its account.
   { code: 'AQUAMIST',  resourceId: AQUAMIST_RESOURCE_ID },
+  // Borrowed from Aquamist (see above): the token sees no resource of Timsales'
+  // own. If the reseller shares one, point this at TIMSALES_WIALON_ACCOUNT_ID.
+  { code: 'TIMSALES',  resourceId: AQUAMIST_RESOURCE_ID },
 ]
 
 /**
@@ -417,9 +429,10 @@ export async function syncVehicleFuelEvents(
           },
         })
         ledgerId = created?.id ?? null
-        // Visible to the rest of THIS pass: one report can return the same event
-        // twice across tables, and nothing else stops a double insert now that
-        // the check is not a fresh query per event.
+        // Claimed at once so that reconcile never takes the new row for retracted.
+        // A claimed row matches nothing else in this pass, so this does NOT
+        // absorb a second copy of the same event. Copies are dropped where the
+        // report is read (distinctFillings in wialon.reports).
         if (created) {
           knownFills.push({
             id: created.id, filledAt: f.filledAt, filledMl: f.filledMl,
@@ -603,8 +616,10 @@ export async function syncVehicleFuelEvents(
     // delete. Wialon dropping the event from its settled answer is not
     // evidence against what our probe saw, and deleting it here took KDR
     // 431Q's open case off the Alerts page with no decision recorded. The same
-    // for one that has been reviewed: its decision is the record.
-    const staleTheftRows = knownThefts
+    // for one that has been reviewed: its decision is the record. And none at
+    // all on a fillings-only pass: its drains were never read, so nothing
+    // claimed them, and every drain in the window would look retracted.
+    const staleTheftRows = (opts.fillingsOnly ? [] : knownThefts)
       .filter(r => !claimedThefts.has(r.id) && r.dismissedAt == null && r.beganAt >= opts.from
         && !isTheftCase(r) && r.reviewStatus == null)
     const staleThefts = staleTheftRows.map(r => r.id)
@@ -733,6 +748,13 @@ export function mergeCandidates(...lists: SyncVehicle[][]): SyncVehicle[] {
  * vehicle comes up in turn, whatever its telemetry did. `slice` is derived from
  * the clock by the caller, so the rotation survives restarts and needs no
  * cursor to be stored anywhere.
+ *
+ * Active vehicles only. The registry sync deactivates a vehicle whose unit is
+ * gone from Wialon, and Wialon refuses any call about that unit with "Access
+ * denied (7)", so each one came round in the rotation only to log a warning
+ * and take a place in the batch (43 units gave that warning on 2026-10-30).
+ * A unit Control Tech switched off is deactivated too; it no longer reports,
+ * so there is nothing new of it to settle.
  */
 export async function listVehicleSlice(
   orgId: string,
@@ -740,7 +762,7 @@ export async function listVehicleSlice(
   size:  number,
 ): Promise<SyncVehicle[]> {
   const all = await prisma.vehicle.findMany({
-    where:   { organisationId: orgId, deviceId: { startsWith: 'wialon:' } },
+    where:   { organisationId: orgId, isActive: true, deviceId: { startsWith: 'wialon:' } },
     select:  { id: true, deviceId: true, registrationPlate: true },
     orderBy: { id: 'asc' },        // stable across cycles; plate can be edited
   })

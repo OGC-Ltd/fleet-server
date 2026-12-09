@@ -48,7 +48,7 @@ describe('the Gate log route', () => {
     await call({ alertType: 'SPEEDING', day: '2026-11-25' })
     const [orgId, q] = reader.calls[0] as [string, Record<string, unknown>]
     expect(orgId).toBe('org_1')
-    expect(q['alertTypes']).toEqual(['DISPATCH', 'MOVEMENT_ENTRY', 'SALE_DISPATCH', 'SALE_RETURN'])
+    expect(q['alertTypes']).toEqual(['DISPATCH', 'MOVEMENT_ENTRY', 'GATE_EXIT', 'SALE_DISPATCH', 'SALE_RETURN'])
     expect(q['day']).toBe('2026-11-25')
     expect(q['grants']).toEqual([])
     expect(GATE_LOG_ALERT_TYPES).not.toContain('MOVEMENT_EXIT')
@@ -118,6 +118,12 @@ describe('the gate on the Gate log route (event panel map, 2026-11-26)', () => {
     expect(await gateOf()).toEqual({ lat: -0.8, lng: 34.4, radiusM: 45 })
     org.row = { gateLat: -0.8, gateLng: 34.4, gateRadiusM: null }
     expect(await gateOf()).toEqual({ lat: -0.8, lng: 34.4, radiusM: 60 })
+  })
+  it("sends the gate point the log is read against for Nzoia and Kabras, whatever the columns hold", async () => {
+    org.row = { code: 'NZOIA', gateLat: null, gateLng: null, gateRadiusM: null }
+    expect(await gateOf()).toEqual({ lat: 0.566611, lng: 34.652944, radiusM: 40 })
+    org.row = { code: 'KABRAS', gateLat: 0.376764, gateLng: 34.834689, gateRadiusM: 40 }
+    expect(await gateOf()).toEqual({ lat: 0.3767059, lng: 34.8347611, radiusM: 40 })
   })
   it('sends null where no gate is recorded or the read fails, and still lists the day', async () => {
     reader.items = [item('DISPATCH', '2026-11-26T05:00:00Z')]

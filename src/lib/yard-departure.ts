@@ -41,6 +41,13 @@
  * and unlike waiting for consecutive frames it costs no delay, which is the
  * whole point of the change.
  *
+ * The order of two circles cannot tell the yard from the road: a lorry passing
+ * on the road reads as an arrival and then a departure. An organisation with a
+ * road point outside its gate (Nzoia, Kabras: lib/gate-side GATE_SITES) reads
+ * road-then-gate as a sign-in and gate-then-road as a sign-out instead, or,
+ * where the operator has drawn a gate line there (Kabras, 2026-12-08), which
+ * way the track crosses that line.
+ *
  * A vehicle never seen at the gate gets a BOUNDED notification instead of a
  * precise one: 9 of 54 departures in the replay had no fix at the gate at all,
  * behind coverage gaps whose 99th percentile is 20 minutes. We know it left. We
@@ -53,6 +60,10 @@ import { logger } from './logger.js'
 import { publishNotification } from './notifications/notification.store.js'
 import { haversineM, YARD_RADIUS_M } from './dispatch-trip.js'
 import { isPlausibleFix } from './fix-plausibility.js'
+import {
+  gateLineFor, gateSiteFor, newGateState, newLineState, stepGate, stepLine,
+  type GateCrossing, type GateLine, type GateSite, type GateState, type LineState,
+} from './gate-side.js'
 
 /**
  * Hysteresis band outside the gate radius. Sized above the fleet's positional
@@ -85,8 +96,22 @@ const ARRIVAL_SIGN_OUT_MAX_AGE_MS = 72 * 3_600_000
 const DEFAULT_GATE_RADIUS_M = 60
 
 interface OrgGeo {
-  hub:  { lat: number; lng: number } | null
-  gate: { lat: number; lng: number; radiusM: number } | null
+  hub:     { lat: number; lng: number } | null
+  gate:    { lat: number; lng: number; radiusM: number } | null
+  /** True when the org has no FactorySuite dispatches — GPS-only gate crossing detection applies. */
+  gpsOnly: boolean
+  /**
+   * The gate and road points (lib/gate-side GATE_SITES), for an organisation
+   * that signs units in and out by road-then-gate and gate-then-road. Its gate
+   * also stands in for `gate` above. Null keeps the two-circle rule below.
+   */
+  site: GateSite | null
+  /**
+   * The gate line the operator drew for such an organisation (lib/gate-side
+   * gateLineFor): where there is one, which way the track crosses it decides,
+   * and `site` only says which side is the yard. Null: the points decide.
+   */
+  line: GateLine | null
 }
 
 const geoCache = new Map<string, { geo: OrgGeo; loadedAt: number }>()
@@ -109,19 +134,56 @@ interface VehicleState {
 
 const state = new Map<string, VehicleState>()
 
+/** Per-vehicle gate-or-road state, for organisations with a road point. */
+const gateState = new Map<string, GateState>()
+
+/** Per-vehicle side of the gate line, for organisations that have one. */
+const lineState = new Map<string, LineState>()
+
+/**
+ * The organisation's gate line, read from its fences so a redrawn line takes
+ * effect with the next cache refresh, no deploy. Archived fences are out;
+ * `isActive` is not consulted, because switching a fence off only stops its
+ * alerts. A failed read leaves the points to decide.
+ */
+async function readGateLine(orgId: string, site: GateSite): Promise<GateLine | null> {
+  try {
+    const fences = await prisma.geofence.findMany({
+      where:  { organisationId: orgId, type: 'LINE', archivedAt: null },
+      select: { name: true, purpose: true, polygonCoords: true, widthM: true },
+    })
+    return gateLineFor(fences ?? [], site)
+  } catch (err) {
+    logger.warn({ err, orgId }, 'Gate line: could not read the gate fence; the gate and road points decide')
+    return null
+  }
+}
+
 async function getGeo(orgId: string): Promise<OrgGeo> {
   const hit = geoCache.get(orgId)
   if (hit && Date.now() - hit.loadedAt < GEO_TTL_MS) return hit.geo
 
-  const org = await prisma.organisation.findUnique({
-    where:  { id: orgId },
-    select: { hubLat: true, hubLng: true, gateLat: true, gateLng: true, gateRadiusM: true },
-  })
+  const [org, dispatchCount] = await Promise.all([
+    prisma.organisation.findUnique({
+      where:  { id: orgId },
+      select: { code: true, hubLat: true, hubLng: true, gateLat: true, gateLng: true, gateRadiusM: true },
+    }),
+    prisma.dispatch.count({ where: { organisationId: orgId } }),
+  ])
+  // A listed organisation's points win over its gate columns, which deploys
+  // never fill (they need a migration run by hand).
+  const site = gateSiteFor(org?.code)
+  const gate = site
+    ? { ...site.gate }
+    : org?.gateLat != null && org.gateLng != null
+      ? { lat: org.gateLat, lng: org.gateLng, radiusM: org.gateRadiusM ?? DEFAULT_GATE_RADIUS_M }
+      : null
   const geo: OrgGeo = {
     hub: org?.hubLat != null && org.hubLng != null ? { lat: org.hubLat, lng: org.hubLng } : null,
-    gate: org?.gateLat != null && org.gateLng != null
-      ? { lat: org.gateLat, lng: org.gateLng, radiusM: org.gateRadiusM ?? DEFAULT_GATE_RADIUS_M }
-      : null,
+    gate,
+    gpsOnly: dispatchCount === 0,
+    site,
+    line: site ? await readGateLine(orgId, site) : null,
   }
   geoCache.set(orgId, { geo, loadedAt: Date.now() })
   return geo
@@ -153,6 +215,27 @@ export async function trackYardDeparture(p: YardDepartureInput): Promise<void> {
 
   const geo = await getGeo(p.orgId)
   if (!geo.gate && !geo.hub) return
+
+  // The gate line, or else the gate and road points, decide both directions
+  // here, and trackYardArrival stands aside: the two-circle rule below cannot
+  // tell the yard from the road.
+  if (geo.site) {
+    const fix = { lat, lng, atMs }
+    if (geo.line) {
+      let ls = lineState.get(p.vehicleId)
+      if (!ls) { ls = newLineState(); lineState.set(p.vehicleId, ls) }
+      for (const crossing of stepLine(ls, fix, geo.line)) {
+        await announceSide(p, crossing, 'line')
+      }
+      return
+    }
+    let st = gateState.get(p.vehicleId)
+    if (!st) { st = newGateState(); gateState.set(p.vehicleId, st) }
+    for (const crossing of stepGate(st, fix, geo.site)) {
+      await announceSide(p, crossing, 'points')
+    }
+    return
+  }
 
   const here = { lat, lng }
   const beyondHub = geo.hub ? haversineM(geo.hub, here) > YARD_RADIUS_M : false
@@ -190,7 +273,7 @@ export async function trackYardDeparture(p: YardDepartureInput): Promise<void> {
     if (st.sawGate) {
       // Inside the hysteresis band the vehicle has not committed to leaving.
       if (fromGate > geo.gate.radiusM + DEPARTURE_BUFFER_M) {
-        await announce(p, st, 'gate')
+        await announce(p, st, 'gate', geo.gpsOnly)
       }
       return
     }
@@ -202,7 +285,7 @@ export async function trackYardDeparture(p: YardDepartureInput): Promise<void> {
   // when a gate IS configured and we simply missed the vehicle at it, the
   // notification says so rather than implying we watched it leave.
   if (wasBeyondHub === false && beyondHub) {
-    await announce(p, st, geo.gate ? 'bounded' : 'yard')
+    await announce(p, st, geo.gate ? 'bounded' : 'yard', geo.gpsOnly)
   }
 }
 
@@ -257,6 +340,8 @@ export async function trackYardArrival(p: YardDepartureInput): Promise<void> {
   // unit that merely drove past. An org with no gate recorded gets nothing here
   // rather than something misleading. Kasulu is in exactly that position today.
   if (!geo.gate) return
+  // Sign-ins at a gate with a road point are trackYardDeparture's (announceSide).
+  if (geo.site) return
 
   const st = state.get(p.vehicleId)
   // Seeding is trackYardDeparture's job — both run on the same frame from
@@ -321,6 +406,46 @@ async function announceArrival(p: YardDepartureInput): Promise<void> {
 }
 
 /**
+ * A sign-in or sign-out at a gate with a road point (lib/gate-side): out is a
+ * GATE_EXIT and in a MOVEMENT_ENTRY, the two gate-log lines a GPS-only
+ * organisation has, stamped when the unit crossed the gate line, or moved from
+ * one point to the other where no line is drawn (`by`, for the debug log).
+ * Both keyed per unit per 5 minutes, so GPS wander between the barrier and the
+ * road updates one line instead of adding several.
+ */
+async function announceSide(p: YardDepartureInput, c: GateCrossing, by: 'line' | 'points'): Promise<void> {
+  const at  = new Date(c.atMs)
+  const who = p.driverName ? ` · ${p.driverName}` : ''
+  if (c.way === 'out') {
+    await publishNotification({
+      orgId:     p.orgId,
+      // Same key as the two-circle GATE_EXIT: one line per unit per 5 minutes.
+      id:        `yd-${p.vehicleId}-${Math.floor(c.atMs / 300_000)}`,
+      source:    'telemetry',
+      alertType: 'GATE_EXIT',
+      severity:  'info',
+      text:      `${p.plate}${who} signed out at the gate.`,
+      at,
+      plate:     p.plate,
+      vehicleId: p.vehicleId,
+    })
+  } else {
+    await publishNotification({
+      orgId:     p.orgId,
+      id:        `ya-${p.vehicleId}-${Math.floor(c.atMs / 300_000)}`,
+      source:    'telemetry',
+      alertType: 'MOVEMENT_ENTRY',
+      severity:  'success',
+      text:      `${p.plate}${who} signed in at the gate.`,
+      at,
+      plate:     p.plate,
+      vehicleId: p.vehicleId,
+    })
+  }
+  logger.debug({ plate: p.plate, way: c.way, at: at.toISOString(), by }, 'Gate sign-in/out published')
+}
+
+/**
  * `gate`    — watched it clear the barrier; the precise case.
  * `yard`    — org has no gate recorded, so the old hub radius still applies and
  *             the wording stays honest about which boundary was crossed.
@@ -328,16 +453,39 @@ async function announceArrival(p: YardDepartureInput): Promise<void> {
  */
 type Precision = 'gate' | 'yard' | 'bounded'
 
-async function announce(p: YardDepartureInput, st: VehicleState, precision: Precision): Promise<void> {
+async function announce(p: YardDepartureInput, st: VehicleState, precision: Precision, gpsOnly: boolean): Promise<void> {
   // Only now, on the transition itself, is a dispatch worth looking up.
   const dispatch = await prisma.dispatch.findFirst({
     where:   { vehicleId: p.vehicleId, actualReturnAt: null },
     orderBy: { dispatchedAt: 'desc' },
     select:  { id: true, destination: true, dispatchedAt: true },
   })
-  // No open dispatch: the vehicle is moving, but nothing claimed it was going
-  // anywhere. That is not a departure, it is just traffic.
-  if (!dispatch) return
+  if (!dispatch) {
+    // For the precise gate case only: the GPS saw the vehicle inside the gate
+    // radius then beyond the hysteresis band — that is a crossing regardless of
+    // paperwork. Orgs that run no FactorySuite integration (Kabras, Nzoia) need
+    // this to have any departure line in the gate log at all.
+    // Guard: FactorySuite orgs have dispatches — a missing open dispatch there
+    // just means the vehicle hasn't been signed out yet.
+    if (precision !== 'gate' || !gpsOnly) return
+    const at  = new Date(p.capturedAt)
+    const who = p.driverName ? ` · ${p.driverName}` : ''
+    await publishNotification({
+      orgId:     p.orgId,
+      // 5-minute bucket: one event per vehicle per crossing window, not per fix.
+      id:        `yd-${p.vehicleId}-${Math.floor(at.getTime() / 300_000)}`,
+      source:    'telemetry',
+      alertType: 'GATE_EXIT',
+      severity:  'info',
+      text:      `${p.plate}${who} left the gate.`,
+      at,
+      plate:     p.plate,
+      vehicleId: p.vehicleId,
+    })
+    st.sawGate = false
+    logger.debug({ plate: p.plate }, 'Gate exit published (no dispatch)')
+    return
+  }
   // A dispatch is announced once. Without this the bounded fallback could
   // restate — and blunt — a departure the gate had already reported precisely.
   if (st.announcedFor === dispatch.id) return
@@ -402,4 +550,6 @@ export function invalidateYardCache(orgId?: string): void {
 /** Forget per-vehicle state. Tests only. */
 export function resetYardPresence(): void {
   state.clear()
+  gateState.clear()
+  lineState.clear()
 }

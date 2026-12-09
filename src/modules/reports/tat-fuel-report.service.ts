@@ -100,6 +100,8 @@ export interface TatRow {
   km: number | null
   rate: number | null
   tankL: number | null
+  /** The litres a trip to its station should take (operator, 8 Dec 2026); null where none is set. */
+  expectedL: number | null
   comment: TatComment
   base: string
 }
@@ -167,6 +169,38 @@ export function fenceTrips(stays: Stay[], from: number, to: number): FenceTrip[]
     out.push({ startAt, endAt: end, leftAt: last.out })
   }
   return out
+}
+
+/**
+ * The fuel a trip to each station is expected to take, in litres (operator,
+ * 8 Dec 2026: "Khalab 80 litres, Magut 45 liters, Seila 80 liters"). The
+ * station is matched as the sheet spells it, and as it is misspelt.
+ *
+ * A station reached by more than one route lists each route's km and litres;
+ * a trip takes the route its KM is nearest (operator, 8 Dec 2026: Khalaba
+ * 126 km → 70 L and 155 km → 80 L, so up to 140.5 km is 70 L; Seila 154 km
+ * → 80 L whatever the KM).
+ */
+const EXPECTED_FUEL: ReadonlyArray<{ station: RegExp; litres: number } | { station: RegExp; routes: ReadonlyArray<readonly [km: number, litres: number]> }> = [
+  { station: /\bkhalaba?\b/i, routes: [[126, 70], [155, 80]] },
+  { station: /\bmagut\b/i, litres: 45 },
+  { station: /\b(?:selia|seila|selient)\b/i, litres: 80 },
+]
+
+/**
+ * The litres a trip to this station is expected to take, or null where none is
+ * set. Where the station has routes and the trip read no distance, none. Pure.
+ */
+export function expectedFuelL(station: string | null | undefined, km: number | null = null): number | null {
+  if (!station) return null
+  const hit = EXPECTED_FUEL.find(e => e.station.test(station))
+  if (!hit) return null
+  if ('litres' in hit) return hit.litres
+  if (km == null || km < MIN_TRIP_KM) return null
+  // Nearest route; halfway between two goes to the longer
+  let best = hit.routes[0]!
+  for (const r of hit.routes) if (Math.abs(km - r[0]) <= Math.abs(km - best[0])) best = r
+  return best[1]
 }
 
 /** "Kabras to Magut Route" → Magut, "Naitiri - Rai Paper Route" → Rai Paper. Pure. */
@@ -306,7 +340,7 @@ async function tripRows(unit: Unit, windows: TripWindow[], readings: Reading[]):
       station: w.station, driver: w.driver,
       fuel, km: round2(bal.distanceKm),
       rate: bal.kmPerL == null ? null : round2(bal.kmPerL),
-      tankL: unit.tankL, comment, base: unit.base,
+      tankL: unit.tankL, expectedL: expectedFuelL(w.station, round2(bal.distanceKm)), comment, base: unit.base,
     }
   })
 }
@@ -482,7 +516,7 @@ async function buildReport(orgId: string, day: string, allowed: Set<string> | nu
       vehicleId: u.id, plate: u.plate, group: groupOf(u), source: null,
       dispatchedAt: o?.dispatchedAt.getTime() ?? null, leftAt: null, returnedAt: null,
       station: o?.destination ?? null, driver: o?.driverName ?? null,
-      fuel: null, km: null, rate: null, tankL: u.tankL, base: u.base,
+      fuel: null, km: null, rate: null, tankL: u.tankL, expectedL: expectedFuelL(o?.destination), base: u.base,
       comment: idleComment({ readings: c?.readings ?? 0, fuelReadings: c?.fuel ?? 0, open: Boolean(o) || Boolean(off?.under), tankL: u.tankL }),
     }]
   })

@@ -93,7 +93,9 @@ describe('buildFactoryOps', () => {
     const plans = [
       plan('CIVIL', '2026-11-29', 'APPROVED', '2026-11-28T15:00:00', [], 'Dev Admin'),
       plan('CIVIL', '2026-11-30', 'APPROVED', '2026-11-29T18:00:00', [], 'Approver'),
+      plan('CIVIL', '2026-11-30', 'APPROVED', '2026-11-29T10:00:00', [], 'Approver'), // the day's first plan, on time
       plan('FACTORY', '2026-11-30', 'SUBMITTED', '2026-11-29T09:00:00'),
+      plan('FACTORY', '2026-11-29', 'MISSED', '2026-11-28T11:00:00'), // sent, never decided
       plan('FACTORY', '2026-11-28', 'CANCELLED', '2026-11-27T09:00:00'),
       plan('ROADS', '2026-10-31', 'APPROVED', '2026-10-30T09:00:00'),
     ]
@@ -101,12 +103,13 @@ describe('buildFactoryOps', () => {
     expect(out.onTime).toEqual({
       from: '2026-11-28', to: '2026-11-30', days: 3,
       departments: [
-        { department: 'CIVIL', onTime: 1, late: 1, none: 1 },
-        { department: 'FACTORY', onTime: 1, late: 0, none: 2 },
+        { department: 'CIVIL', onTime: 1, late: 1, lateAdded: 1, none: 1 },
+        { department: 'FACTORY', onTime: 2, late: 0, lateAdded: 0, none: 1 },
       ],
     })
     expect(out.plans.map(p => [p.day, p.status, p.reviewedBy])).toEqual([
-      ['2026-11-28', 'CANCELLED', null], ['2026-11-29', 'APPROVED', 'Dev Admin'], ['2026-11-30', 'APPROVED', 'Approver'], ['2026-11-30', 'SUBMITTED', null],
+      ['2026-11-28', 'CANCELLED', null], ['2026-11-29', 'APPROVED', 'Dev Admin'], ['2026-11-29', 'MISSED', null],
+      ['2026-11-30', 'APPROVED', 'Approver'], ['2026-11-30', 'APPROVED', 'Approver'], ['2026-11-30', 'SUBMITTED', null],
     ])
   })
 
@@ -129,6 +132,21 @@ describe('buildFactoryOps', () => {
     ])
   })
 
+  it('gives the same planned output line by line, with the machine, activity and planned hours and km', () => {
+    const plans = [
+      plan('ROADS', '2026-11-20', 'APPROVED', null, [
+        line({ machine: 'WB-03 ', activity: 'Spraying Water', expectedOutput: 80000, outputUnit: 'Km', plannedHours: 8, plannedKm: 200 }),
+        line({ expectedOutput: 3, outputUnit: null, unit: 'Trips', plannedHours: null }),
+        line({ expectedOutput: 9, outputUnit: 'Mtrs', active: false }), line({ expectedOutput: 0, outputUnit: 'Mtrs' }),
+      ]),
+      plan('ROADS', '2026-11-21', 'DRAFT', null, [line({ expectedOutput: 1000, outputUnit: 'Mtrs' })]),
+    ]
+    expect(buildFactoryOps({ ...base, plans }).outputLines).toEqual([
+      { department: 'ROADS', day: '2026-11-20', machine: 'WB-03', activity: 'Spraying Water', unit: 'Km', quantity: 80000, plannedHours: 8, plannedKm: 200 },
+      { department: 'ROADS', day: '2026-11-20', machine: 'EX-01', activity: 'Digging', unit: 'Trips', quantity: 3, plannedHours: null, plannedKm: null },
+    ])
+  })
+
   it('counts field records in the month and those entered as Test Data; a feed that failed is unknown', () => {
     const out = buildFactoryOps({
       ...base,
@@ -136,7 +154,23 @@ describe('buildFactoryOps', () => {
       checks: [{ id: 'c1', recordedAt: '2026-11-05T08:00:00', checkedBy: 'Test Data' }],
       sightings: null,
     })
-    expect(out.field).toEqual({ audits: 2, auditsTest: 1, checks: 1, checksTest: 1, sightings: null })
+    expect(out.field).toEqual({ audits: 2, auditsTest: 1, checks: 1, checksTest: 1, sightings: null, sightingRows: null })
+  })
+
+  it('gives each sighting in the month, oldest first, with how far outside its planned area it was', () => {
+    const out = buildFactoryOps({
+      ...base,
+      sightings: [
+        { id: 's1', seenAt: '2026-11-17T11:29:08.926', department: 'IRRIGATION', supervisor: 'Sarah Mbago', machine: 'EX-21', insidePlannedArea: false, metresOutside: 5881 },
+        { id: 's2', seenAt: '2026-11-17T11:01:16.035', department: 'IRRIGATION', supervisor: ' Almachius Delisdedith ', machine: 'EX-03', insidePlannedArea: null, metresOutside: null },
+        { id: 's3', seenAt: '2026-10-31T09:00:00', department: 'ROADS', supervisor: 'Someone', machine: 'GR-01' },
+      ],
+    })
+    expect(out.field.sightings).toBe(2)
+    expect(out.field.sightingRows).toEqual([
+      { seenAt: '2026-11-17T11:01:16.035', department: 'IRRIGATION', supervisor: 'Almachius Delisdedith', machine: 'EX-03', inside: null, metresOutside: null },
+      { seenAt: '2026-11-17T11:29:08.926', department: 'IRRIGATION', supervisor: 'Sarah Mbago', machine: 'EX-21', inside: false, metresOutside: 5881 },
+    ])
   })
 
   it('places each approved work location at its fence, as the Live Map does, with road corridors beside', () => {
@@ -157,15 +191,16 @@ describe('buildFactoryOps', () => {
     expect(out.roads).toEqual([{ name: 'Main Haulage road from Factory to Zone3', line: [[30.4, -4.0], [30.41, -4.01]] }])
   })
 
-  it('carries the register’s category and rate for every machine of the factory', () => {
+  it('carries the register’s category, rate and down status for every machine of the factory', () => {
     const machines = [
-      { id: 'm1', factoryCode: F, reference: 'EX-05 ', category: 'Excavator', consumptionBasis: 'HOUR', expectedConsumption: 15 },
-      { id: 'm2', factoryCode: F, reference: 'T895DSZ', category: null, consumptionBasis: 'KM_PER_LITRE', expectedConsumption: null },
+      { id: 'm1', factoryCode: F, reference: 'EX-05 ', category: 'Excavator', consumptionBasis: 'HOUR', expectedConsumption: 15,
+        status: 'BROKEN_DOWN', downSince: '2026-11-16', downReason: 'Final drive problem' },
+      { id: 'm2', factoryCode: F, reference: 'T895DSZ', category: null, consumptionBasis: 'KM_PER_LITRE', expectedConsumption: null, status: 'AVAILABLE' },
       { id: 'm3', factoryCode: 'SANDBOX', reference: 'X-1', category: 'Truck', consumptionBasis: 'HOUR', expectedConsumption: 9 },
     ]
     expect(buildFactoryOps({ ...base, machines }).register).toEqual([
-      { reference: 'EX-05', category: 'Excavator', basis: 'HOUR', rate: 15 },
-      { reference: 'T895DSZ', category: null, basis: 'KM_PER_LITRE', rate: null },
+      { reference: 'EX-05', category: 'Excavator', basis: 'HOUR', rate: 15, status: 'BROKEN_DOWN', downSince: '2026-11-16', downReason: 'Final drive problem' },
+      { reference: 'T895DSZ', category: null, basis: 'KM_PER_LITRE', rate: null, status: 'AVAILABLE', downSince: null, downReason: null },
     ])
   })
 

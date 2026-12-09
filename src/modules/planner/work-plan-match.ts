@@ -150,6 +150,29 @@ export interface MapWorkPlans {
   locations: Array<{ name: string; fenceId: string | null; fenceName: string | null }>
   /** Machines on the plans with no vehicle of ours (hired trucks, no GPS). */
   unplacedMachines: string[]
+  /** FactorySuite's own Control Room figures for the day. */
+  factorySuite: FactorySuiteDayFigures
+}
+
+/**
+ * FactorySuite's own figures for the day, as its Control Room and Work Plans
+ * print them (operator 2026-12-04: "factorysuite has 145", "you can see 148
+ * machines"). They count plan lines and fuel requests, one per machine per
+ * shift, over every department; the map counts machines. On 4 Dec: 148 lines,
+ * 145 approved for the day, 3 awaiting decision, 8 vehicle requests.
+ * The request figures are null when FactorySuite's requests could not be read.
+ */
+export interface FactorySuiteDayFigures {
+  /** Its Work Plans "machines": the lines on the day's approved plans. */
+  linesOnApproved: number
+  /** "Approved for the day": the day's approved fuel requests, plan lines' and vehicle requests'. */
+  approvedForDay: number | null
+  /** Of those, vehicle requests: no plan line of the day names their machine and shift. */
+  approvedVehicleRequests: number | null
+  /** "Awaiting decision": plan lines' fuel requests waiting in its approval queue. */
+  awaitingDecision: number | null
+  /** "Vehicle requests": vehicle requests waiting for a decision. */
+  vehicleRequests: number | null
 }
 
 export interface PumpIssue {
@@ -189,10 +212,130 @@ export function pumpIssue(i: RaiFactorySuiteFuelIssueRow): PumpIssue {
   }
 }
 
-/** A request's key: FactorySuite ties a request to its line by machine, day
- *  and shift, not by the line's id. */
+/** A request's machine-shift: its machine, day and shift. The external feed
+ *  carries no line id, so a request's line is looked for under this key
+ *  (pairRequests). */
 export const requestKey = (machine: string, day: string, shift: number | null | undefined): string =>
   `${foldName(machine)}|${day}|${shift ?? 1}`
+
+/** A plan's standing, higher stands: approved (or released) over pending (draft, submitted) over rejected over cancelled. A status FactorySuite adds later counts as pending. */
+const STATUS_RANK: Record<string, number> = {
+  APPROVED: 4, RELEASED: 4,
+  SUBMITTED: 3, DRAFT: 3,
+  REJECTED: 2,
+  CANCELLED: 1,
+}
+export const statusRank = (status: string | null | undefined) => STATUS_RANK[String(status ?? '').toUpperCase()] ?? 3
+
+/** Which of two requests for one line stands: approved over pending over refused. */
+const REQUEST_STANDING: Record<string, number> = { APPROVED: 3, ISSUED: 3, FULFILLED: 3, COMPLETED: 3, PENDING: 2, REJECTED: 0, CANCELLED: 0, WITHDRAWN: 0 }
+const requestStanding = (status: string | null | undefined): number => REQUEST_STANDING[String(status ?? '').trim().toUpperCase()] ?? 1
+
+/** A plan line as pairRequests weighs it. */
+export interface PairLine {
+  /** Its plan's department and status. */
+  department: string | null | undefined
+  planStatus: string | null | undefined
+  fullTank: boolean
+  /** The litres the line asked for; none on a full tank. */
+  litres: number | null
+  /** Its shift start, "06:00:00". */
+  start: string
+  id: string
+}
+
+/** A plan line as pairRequests weighs it, from the line and its plan. */
+export const pairLine = (p: Pick<RaiFactorySuiteWorkPlanRow, 'department' | 'status'>, l: Pick<RaiFactorySuiteWorkPlanLine, 'fullTank' | 'litresRequested' | 'shiftStart' | 'id'>): PairLine => ({
+  department: p.department,
+  planStatus: p.status,
+  fullTank: l.fullTank === true,
+  litres: l.fullTank ? null : l.litresRequested ?? null,
+  start: String(l.shiftStart ?? ''),
+  id: l.id,
+})
+export type PairRequest = Pick<RaiFactorySuiteFuelRequestRow, 'department' | 'fullTank' | 'litresRequested' | 'status'>
+
+/**
+ * One machine-shift's plan lines and fuel requests (requestKey), paired one to
+ * one. FactorySuite makes a request for each released line and ties the two by
+ * the line's id, which its external feed leaves out, and a machine-shift can
+ * hold several of each (operator 2026-12-04: the Fuelling plan read 31,637 L
+ * for 2 Dec where FactorySuite's "Litres on the plan" read 32,176 L, because a
+ * machine-shift kept one request and dropped the rest):
+ *   • EX-31: two Irrigation lines, 06:00 and 18:00, each with its own 400 L.
+ *   • KSPSDG-04: Irrigation's line with a pending request, Civil's with an
+ *     approved 20 L.
+ *   • MTR-13: its Control Room line, and a 50 L request from Fuel operations
+ *     that no line asked for.
+ * A pair prefers, in turn: the line's plan department on the request, the same
+ * full-tank choice, the same litres, the request that stands (DG-03, 25 Nov: a
+ * refused request, then an approved one), the line that holds first (best
+ * plan, earliest start), the request read first. Returns [line index, request
+ * index] pairs; a line or request in none has no partner.
+ */
+export function pairRequests(lines: PairLine[], requests: PairRequest[]): Array<[number, number]> {
+  const score = (l: PairLine, r: PairRequest) => [
+    foldName(r.department) === foldName(l.department) ? 1 : 0,
+    (r.fullTank === true) === l.fullTank ? 1 : 0,
+    r.fullTank !== true && !l.fullTank && r.litresRequested != null && r.litresRequested === l.litres ? 1 : 0,
+    requestStanding(r.status),
+  ]
+  const holdsFirst = (a: PairLine, b: PairLine) =>
+    (statusRank(b.planStatus) - statusRank(a.planStatus)) || a.start.localeCompare(b.start) || a.id.localeCompare(b.id)
+  const pairs = lines.flatMap((l, li) => requests.map((r, ri) => ({ li, ri, s: score(l, r) })))
+  pairs.sort((a, b) => {
+    for (let i = 0; i < a.s.length; i++) if (a.s[i] !== b.s[i]) return b.s[i] - a.s[i]
+    return holdsFirst(lines[a.li], lines[b.li]) || a.ri - b.ri
+  })
+  const lineTaken = new Set<number>()
+  const requestTaken = new Set<number>()
+  const out: Array<[number, number]> = []
+  for (const { li, ri } of pairs) {
+    if (lineTaken.has(li) || requestTaken.has(ri)) continue
+    lineTaken.add(li)
+    requestTaken.add(ri)
+    out.push([li, ri])
+  }
+  return out
+}
+
+/** Plan and fuel request statuses that are not approved: waiting, sent back or withdrawn. */
+const NOT_APPROVED = new Set(['', 'DRAFT', 'SUBMITTED', 'PENDING', 'REJECTED', 'CANCELLED', 'WITHDRAWN'])
+/**
+ * Whether a plan's or a fuel request's status is an approved one. The site's
+ * lib/workPlanMap approvedStatus mirrors it: change one, change the other.
+ */
+export const isApprovedStatus = (status: string | null | undefined): boolean =>
+  !NOT_APPROVED.has(String(status ?? '').trim().toUpperCase())
+/** A fuel request refused or withdrawn: out of FactorySuite's approval queue. */
+const SENT_BACK = /^(REJECTED|CANCELLED|WITHDRAWN)$/
+
+/** FactorySuite's own figures for the day (FactorySuiteDayFigures) from its plans and fuel requests. */
+export function factorySuiteFigures(
+  day: string,
+  plans: Array<Pick<MapWorkPlan, 'status'> & { lines: Array<Pick<MapWorkPlanLine, 'machine' | 'shiftNo'>> }>,
+  requests: RaiFactorySuiteFuelRequestRow[] | undefined,
+): FactorySuiteDayFigures {
+  let linesOnApproved = 0
+  for (const p of plans) if (isApprovedStatus(p.status)) linesOnApproved += p.lines.length
+  if (!requests) return { linesOnApproved, approvedForDay: null, approvedVehicleRequests: null, awaitingDecision: null, vehicleRequests: null }
+  // A request on a plan line is in its approval queue; one no line names is a
+  // vehicle request (Transport's buses, Security), as factory-fuel tells them apart
+  const onLine = new Set(plans.flatMap(p => p.lines.map(l => requestKey(l.machine, day, l.shiftNo))))
+  const out = { linesOnApproved, approvedForDay: 0, approvedVehicleRequests: 0, awaitingDecision: 0, vehicleRequests: 0 }
+  for (const r of requests) {
+    if (r.planDate !== day) continue
+    const planned = onLine.has(requestKey(r.machine, r.planDate, r.shift))
+    if (isApprovedStatus(r.status)) {
+      out.approvedForDay += 1
+      if (!planned) out.approvedVehicleRequests += 1
+    } else if (!SENT_BACK.test(String(r.status ?? '').trim().toUpperCase())) {
+      if (planned) out.awaitingDecision += 1
+      else out.vehicleRequests += 1
+    }
+  }
+  return out
+}
 
 /** The register's status as the card says it; AVAILABLE says nothing. */
 const STATUS_FLAG: Record<string, string> = { BROKEN_DOWN: 'Broken down', IN_WORKSHOP: 'In the workshop', WORKSHOP: 'In the workshop' }
@@ -232,8 +375,26 @@ export function buildMapWorkPlans(
 ): MapWorkPlans {
   const machineByRef = new Map<string, RaiFactorySuiteMachineRow>()
   for (const m of extras.machines ?? []) if (m.reference) machineByRef.set(foldName(m.reference), m)
-  const requestFor = new Map<string, RaiFactorySuiteFuelRequestRow>()
-  for (const r of extras.requests ?? []) requestFor.set(requestKey(r.machine, r.planDate, r.shift), r)
+  // Each line's own fuel request (pairRequests), as the Fuel page pairs them
+  const requestOf = new Map<RaiFactorySuiteWorkPlanLine, RaiFactorySuiteFuelRequestRow>()
+  const linesAt = new Map<string, Array<{ p: RaiFactorySuiteWorkPlanRow; l: RaiFactorySuiteWorkPlanLine }>>()
+  for (const p of rows) {
+    if (p.startDate > day || p.endDate < day) continue
+    for (const l of p.lines ?? []) {
+      if (l.active === false) continue
+      const k = requestKey(l.machine, day, l.shiftNo)
+      linesAt.set(k, [...(linesAt.get(k) ?? []), { p, l }])
+    }
+  }
+  const requestsAt = new Map<string, RaiFactorySuiteFuelRequestRow[]>()
+  for (const r of extras.requests ?? []) {
+    const k = requestKey(r.machine, r.planDate, r.shift)
+    requestsAt.set(k, [...(requestsAt.get(k) ?? []), r])
+  }
+  for (const [k, at] of linesAt) {
+    const rs = requestsAt.get(k) ?? []
+    for (const [li, ri] of pairRequests(at.map(({ p, l }) => pairLine(p, l)), rs)) requestOf.set(at[li].l, rs[ri])
+  }
   const issuesOf = new Map<string, RaiFactorySuiteFuelIssueRow[]>()
   for (const i of extras.issues ?? []) {
     if (!i.requestId) continue
@@ -277,7 +438,7 @@ export function buildMapWorkPlans(
         const to = from != null && l.plannedHours != null ? from + l.plannedHours * 3_600_000 : null
         const m = machineByRef.get(foldName(l.machine)) ?? null
         const flag = statusFlag(m?.status)
-        const request = requestFor.get(requestKey(l.machine, day, l.shiftNo)) ?? null
+        const request = requestOf.get(l) ?? null
         return {
           id: l.id,
           taskId: l.taskId,
@@ -320,5 +481,6 @@ export function buildMapWorkPlans(
     plans,
     locations: [...locations.values()].sort((a, b) => a.name.localeCompare(b.name)),
     unplacedMachines: [...unplaced].sort(),
+    factorySuite: factorySuiteFigures(day, plans, extras.requests),
   }
 }

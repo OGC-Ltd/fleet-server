@@ -86,7 +86,24 @@ describe('TAT and Fuel', () => {
   })
   it('fills every column', () => {
     expect(tatCells(body.rows[0]!)).toHaveLength(TAT_HEADS.length)
-    expect(tatCells(body.rows[1]!)[8]).toBe('–')
+    expect(tatCells(body.rows[1]!)[10]).toBe('–')
+  })
+  it('has Expected beside Consumption, a dash where the station has none set', () => {
+    expect(TAT_HEADS.slice(5, 8)).toEqual(['Consumption', 'Expected (L)', 'Variance (L)'])
+    const withExpected = tatFuelPdfBodySchema.parse({ fleet: 'West Kenya', day: '2026-11-03', rows: [{ ...body.rows[0]!, expectedL: 45 }] })
+    expect(tatCells(withExpected.rows[0]!)[6]).toBe('45.0')
+    expect(tatCells(body.rows[0]!)[6]).toBe('–')
+  })
+  it('states the variance against the station’s standard, signed (operator, 8 Dec 2026)', () => {
+    const of = (row: unknown) => tatCells(tatFuelPdfBodySchema.parse({ fleet: 'West Kenya', day: '2026-11-03', rows: [row] }).rows[0]!)[7]
+    // The trip used 40 L
+    expect(of({ ...body.rows[0]!, expectedL: 30 })).toBe('+10.0')
+    expect(of({ ...body.rows[0]!, expectedL: 45 })).toBe('-5.0')
+    expect(of({ ...body.rows[0]!, expectedL: 40 })).toBe('0.0')
+    // No standard for the station, and a probe the report does not trust
+    expect(of(body.rows[0]!)).toBe('–')
+    expect(of({ ...body.rows[0]!, expectedL: 30, comment: 'INCOMPLETE TRIP' })).toBe('–')
+    expect(of({ ...body.rows[1]!, expectedL: 30 })).toBe('–')
   })
   it('draws, under the day and the fleet', async () => {
     expect(isPdf(await renderTatFuelPdf(body, { orgCode: 'SUKARI' }))).toBe(true)

@@ -339,6 +339,27 @@ describe('reconcile — the provider retracts an event', () => {
     expect(prismaMock.fuelTheft.deleteMany).toHaveBeenCalledWith({ where: { id: { in: ['ft_stale'] } } })
   })
 
+  it('leaves drains alone on a fillings-only pass, and still removes a retracted fill', async () => {
+    // A fillings-only pass reads no drains, so it claims none. Before this
+    // guard, every drain in its window looked retracted and was deleted: a
+    // history repair of fills (sync-fuel-events --fillings-only --reconcile)
+    // would have emptied the drain ledger for the same months.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ;(prismaMock.fuelTheft.findMany as any).mockResolvedValue([stale])
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ;(prismaMock.fuelFilling.findMany as any).mockResolvedValue([
+      { id: 'ff_stale', filledAt: OLD, filledMl: 40_000, initialFuelLevelMl: 720_000, finalFuelLevelMl: 760_000 },
+    ])
+    vi.mocked(fetchUnitFuelEvents).mockResolvedValue({ fillings: [], thefts: [] })
+
+    const out = await syncVehicleFuelEvents({} as never, SOURCE, VEHICLE,
+      opts({ from: SETTLE_FROM, reconcile: true, fillingsOnly: true }))
+
+    expect(out.removed).toBe(1)
+    expect(prismaMock.fuelFilling.deleteMany).toHaveBeenCalledWith({ where: { id: { in: ['ff_stale'] } } })
+    expect(prismaMock.fuelTheft.deleteMany).not.toHaveBeenCalled()
+  })
+
   it('updates a provisional alert when the provider retracts its settled report', async () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     ;(prismaMock.fuelTheft.findMany as any).mockResolvedValue([stale])

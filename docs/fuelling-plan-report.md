@@ -85,7 +85,8 @@ logos, a cover head and a strip with the day, number of sites, state, when it
 was prepared and by whom. Then, flowing onto new pages only when a section does
 not fit:
 
-1. The opening sentence, figures in bold, and five tiles: machines fuelled,
+1. The opening sentence, figures in bold, and six tiles: machines fuelled,
+   litres planned (the litre figures only; "excl. N full tank plans" under it),
    litres delivered, not fuelled, fuelled short, as planned.
 2. **Where every planned machine stands**: one bar by status.
 3. **Progress by site**: machines fuelled of machines planned.
@@ -110,7 +111,7 @@ planned (violet over, sky blue fuelling now).
 
 ## The page
 
-The five figures in the header; Today, Yesterday or any one day from the
+The six figures in the header; Today, Yesterday or any one day from the
 calendar; the opening sentence; the status bar, whose key filters the machine
 list; progress by site and litres by type side by side; a machine search; and
 the machine list grouped by status. CSV follows the filters on screen; PDF,

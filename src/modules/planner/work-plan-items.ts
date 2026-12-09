@@ -14,7 +14,7 @@
  */
 
 import type { RaiFactorySuiteWorkPlanLine, RaiFactorySuiteWorkPlanRow } from '../../providers/raifactorysuite/raifactorysuite.client.js'
-import { requestKey } from './work-plan-match.js'
+import { requestKey, statusRank } from './work-plan-match.js'
 
 /** A plan line as the watch keeps it, with the plan fields it needs. */
 export interface WorkPlanItem {
@@ -112,14 +112,8 @@ export function itemEdits(prev: Pick<WorkPlanItem, 'status' | 'day' | 'line'>, n
  * The watch's own table still keeps every FactorySuite line as it is.
  */
 
-/** Higher stands. A status FactorySuite adds later counts as pending. */
-const STATUS_RANK: Record<string, number> = {
-  APPROVED: 4, RELEASED: 4,
-  SUBMITTED: 3, DRAFT: 3,
-  REJECTED: 2,
-  CANCELLED: 1,
-}
-export const statusRank = (status: string | null | undefined) => STATUS_RANK[String(status ?? '').toUpperCase()] ?? 3
+/** A plan's standing (work-plan-match, beside the request pairing that weighs it too). */
+export { statusRank }
 
 /**
  * The plans with no line that copies better-standing work: a line whose

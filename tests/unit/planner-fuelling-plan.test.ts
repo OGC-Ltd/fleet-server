@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { foldName } from '../../src/modules/planner/work-plan-match.js'
 import { buildFactoryFuel, type FactoryFuel, type FuelIssue, type FuelPlanLine, type FuelVehicleRequest } from '../../src/modules/planner/factory-fuel.js'
-import { buildFuellingPlan, deliveredSub, fuellingLead, fuellingStatus, typeWords } from '../../src/modules/planner/fuelling-plan.js'
+import { buildFuellingPlan, deliveredSub, fuellingLead, plannedSub, fuellingStatus, typeWords } from '../../src/modules/planner/fuelling-plan.js'
 import { renderFuellingPlanPdf } from '../../src/modules/planner/fuelling-plan.pdf.js'
 
 const DAY = '2026-11-25'
@@ -58,7 +58,7 @@ describe('buildFuellingPlan', () => {
         line('EX-28', { shiftNo: 2, litresRequested: 400 }),
         line('DG-12', { fuelingLocation: 'Nursery B', litresRequested: 800 }),
         line('FES130', { fullTank: true, litresRequested: null, fuelingLocation: 'Logistics Centre 2' }),
-        line('CTR-08', { planStatus: 'DRAFT' }),
+        line('CTR-08', { planStatus: 'DRAFT', requestStatus: null }),
         line('CTR-03', { requestStatus: 'PENDING' }),
         line('DG-03', { requestStatus: 'REJECTED' }),
         line('EX-17', { day: '2026-11-24' }),
@@ -133,7 +133,22 @@ describe('buildFuellingPlan', () => {
     expect(fuellingLead(plan)).toContain('the pumps issued 593 litres: 380 against 400 litres planned and 213 into full tanks.')
   })
 
-  it('keeps the requests no plan line asked for apart from the Fuel page lines', () => {
+  it('says what the planned litres cover: full tanks left out, else the machines', () => {
+    const withFull = buildFuellingPlan(fuel({
+      lines: [line('EX-28', { litresRequested: 400 }), line('T895DSZ', { fullTank: true, litresRequested: null })],
+      issues: [],
+    }), DAY, Date.parse('2026-11-28T08:00:00Z'))
+    expect(withFull.totals).toMatchObject({ plannedL: 400, withFigure: 1, fullTanks: 1 })
+    expect(plannedSub(withFull.totals)).toBe('excl. 1 "full tank" plan')
+    const figures = buildFuellingPlan(fuel({
+      lines: [line('EX-28', { litresRequested: 400 }), line('EX-29', { litresRequested: 250 })],
+      issues: [],
+    }), DAY, Date.parse('2026-11-28T08:00:00Z'))
+    expect(figures.totals).toMatchObject({ plannedL: 650, withFigure: 2 })
+    expect(plannedSub(figures.totals)).toBe('for 2 machines')
+  })
+
+  it('keeps the requests no plan line took apart from the Fuel page lines', () => {
     const plans = [{
       id: 'p', factoryCode: 'MUFINDI PAPER MILLS', planCode: 'WP', department: 'CIVIL', startDate: DAY, endDate: DAY, status: 'APPROVED',
       lines: [{ id: 'l1', taskId: 't1', machine: 'EX-28', activity: 'Dig', active: true, shiftNo: 1, litresRequested: 400 }],
@@ -143,12 +158,60 @@ describe('buildFuellingPlan', () => {
       { id: 'r2', machine: 'KSPBUS-02', department: 'TRANSPORT', planDate: DAY, shift: 1, status: 'APPROVED', litresRequested: 90 },
     ]
     const issues = [{ id: 'i1', machine: 'KSPBUS-02', issueDate: DAY, requestId: 'r2', completed: true, quantityIssued: 88 }]
-    // A rejected request and an approved one for the same machine-shift: the approved one stands (DG-03, 25 Nov)
+    // A rejected request and an approved one for the same machine-shift: the line takes the approved one (DG-03, 25 Nov)
     requests.push({ id: 'r0', machine: 'EX-28', planDate: DAY, shift: 1, status: 'REJECTED', litresRequested: 300 })
     const out = buildFactoryFuel('MUFINDI PAPER MILLS', DAY, DAY, plans, requests, issues, [], [])
     expect(out.lines.map(l => [l.machine, l.requestId, l.requestStatus])).toEqual([['EX-28', 'r1', 'APPROVED']])
-    expect(out.vehicleRequests).toEqual([{ requestId: 'r2', day: DAY, machine: 'KSPBUS-02', department: 'TRANSPORT', shiftNo: 1, status: 'APPROVED', fullTank: false, litresRequested: 90, issuedLitres: 88 }])
+    // The refused one is listed with the requests no line took, and counts nowhere
+    expect(out.vehicleRequests).toEqual([
+      { requestId: 'r0', day: DAY, machine: 'EX-28', department: null, shiftNo: 1, status: 'REJECTED', fullTank: false, litresRequested: 300, issuedLitres: 0 },
+      { requestId: 'r2', day: DAY, machine: 'KSPBUS-02', department: 'TRANSPORT', shiftNo: 1, status: 'APPROVED', fullTank: false, litresRequested: 90, issuedLitres: 88 },
+    ])
     expect(out.machines.map(m => m.reference)).toEqual(['EX-28', 'KSPBUS-02'])
+    expect(buildFuellingPlan(out, DAY, AFTER).machines.map(m => [m.machine, m.plannedL]).sort()).toEqual([['EX-28', 400], ['KSPBUS-02', 90]])
+  })
+
+  // User 2026-12-04: "liters on the plan is 32,176l for 2nd December but on my fuelling plan report is 31637".
+  // FactorySuite's Litres on the plan adds every approved request's litres; a machine-shift can hold several.
+  it("plans FactorySuite's Litres on the plan: every approved request once, on its own line or none (2 Dec)", () => {
+    const D2 = '2026-12-02'
+    const ln = (id: string, machine: string, over: Record<string, unknown> = {}) =>
+      ({ id, taskId: `t-${id}`, machine, activity: 'Work', active: true, shiftNo: 1, shiftStart: '06:00:00', fullTank: true, litresRequested: null, ...over })
+    const plan = (id: string, department: string, status: string, lines: ReturnType<typeof ln>[]) =>
+      ({ id, factoryCode: 'MUFINDI PAPER MILLS', planCode: `WP-261202-${id}`, department, startDate: D2, endDate: D2, status, lines })
+    const rq = (id: string, machine: string, department: string, status: string, litresRequested: number | null, over: Record<string, unknown> = {}) =>
+      ({ id, machine, department, planDate: D2, shift: 1, status, litresRequested, fullTank: true, ...over })
+    const plans = [
+      // EX-31: two Irrigation lines in shift 1, each with its own 400 L request
+      plan('IRR', 'IRRIGATION', 'APPROVED', [ln('e1', 'EX-31'), ln('e2', 'EX-31', { shiftStart: '18:00:00' }), ln('k1', 'KSPSDG-04')]),
+      // KSPSDG-04: Irrigation's request pending, Civil's approved
+      plan('CIV', 'CIVIL', 'APPROVED', [ln('k2', 'KSPSDG-04', { fullTank: false, litresRequested: 20 })]),
+      // MTR-13: its Control Room line, and a Fuel operations request no line asked for
+      plan('CR', 'CONTROL ROOM', 'APPROVED', [ln('m1', 'MTR-13')]),
+      // LMV-17 (27 Nov): an approved request on a line of a cancelled plan
+      plan('FAC-3', 'FACTORY', 'CANCELLED', [ln('v1', 'LMV-17', { fullTank: false, litresRequested: 15 })]),
+    ]
+    const requests = [
+      rq('r1', 'EX-31', 'IRRIGATION', 'APPROVED', 400), rq('r2', 'EX-31', 'IRRIGATION', 'APPROVED', 400),
+      rq('r3', 'KSPSDG-04', 'IRRIGATION', 'PENDING', null), rq('r4', 'KSPSDG-04', 'CIVIL', 'APPROVED', 20, { fullTank: false }),
+      rq('r5', 'MTR-13', 'Fuel operations', 'APPROVED', 50, { fullTank: false }), rq('r6', 'MTR-13', 'CONTROL ROOM', 'APPROVED', 90),
+      rq('r7', 'LMV-17', 'FACTORY', 'APPROVED', 60, { fullTank: false }),
+      // A full tank vehicle request carries a figure, and FactorySuite counts it
+      rq('r8', 'KSPBUS-02', 'TRANSPORT', 'APPROVED', 120),
+    ]
+    const fuel = buildFactoryFuel('MUFINDI PAPER MILLS', D2, D2, plans, requests, [], [], [])
+    const of = (id: string) => fuel.lines.find(l => l.lineId === id)
+    expect([of('e1')?.requestId, of('e2')?.requestId].sort()).toEqual(['r1', 'r2'])
+    expect([of('k1')?.requestStatus, of('k2')?.requestStatus]).toEqual(['PENDING', 'APPROVED'])
+    expect(of('m1')?.requestId).toBe('r6')
+    expect(fuel.vehicleRequests.map(v => v.requestId).sort()).toEqual(['r5', 'r8'])
+
+    const out = buildFuellingPlan(fuel, D2, Date.parse('2026-12-03T08:00:00Z'))
+    const approvedL = requests.filter(r => r.status === 'APPROVED').reduce((t, r) => t + (r.litresRequested ?? 0), 0)
+    expect(approvedL).toBe(1140)
+    expect(out.totals.plannedL).toBe(approvedL)
+    expect(out.machines.map(m => [m.machine, m.plannedL]).sort()).toEqual([['EX-31', 800], ['KSPBUS-02', 120], ['KSPSDG-04', 20], ['LMV-17', 60], ['MTR-13', 140]])
+    expect(out.pendingLines).toBe(1)
   })
 })
 

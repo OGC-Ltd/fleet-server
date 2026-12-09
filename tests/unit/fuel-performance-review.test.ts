@@ -26,6 +26,22 @@ describe('names and groups', () => {
     expect(equipmentGroup(null, 'MUFINDI - FTT 04')).toBe('Trucks')
     expect(equipmentGroup('DIESEL GENERATORS', 'MUFINDI - DG 12')).toBe('Diesel generators')
   })
+  it('takes the generators and the Challengers as FactorySuite files them', () => {
+    // its DIESEL GENERATORS category, or a DG unit with no category; its other generator categories are other equipment
+    expect(equipmentGroup(null, 'DG-21')).toBe('Diesel generators')
+    expect(equipmentGroup('Diesel Generator', 'DG-18')).toBe('Other equipment')
+    expect(equipmentGroup('SMALL DIESEL GENERATORS', 'KSPSDG-02')).toBe('Other equipment')
+    expect(equipmentGroup('FES - Generator', 'FES282')).toBe('Other equipment')
+    // FES files its machines as "FES - <make>": the make decides, and an FES number alone says nothing
+    expect(equipmentGroup('FES - Challenger', 'FES731')).toBe('Challenger tractors')
+    expect(equipmentGroup('FES - Massey Ferguson', 'FES709')).toBe('Other tractors')
+    expect(equipmentGroup('FES-Mahindra', 'FESMAHINDRA567')).toBe('Other tractors')
+    expect(equipmentGroup('FES - Grader', 'FES130')).toBe('Graders')
+    expect(equipmentGroup('FES - LMV', 'FES 01')).toBe('Light vehicles')
+    expect(equipmentGroup(null, 'FES 703')).toBe('Other equipment')
+    // a bowser stays a truck by its plate family
+    expect(equipmentGroup('DIESEL BOWSER', 'DB-04')).toBe('Trucks')
+  })
 })
 
 describe('classification', () => {

@@ -1,6 +1,6 @@
 import type { RequestHandler } from 'express'
-import { createHash } from 'crypto'
 import { prisma } from '../lib/prisma.js'
+import { ingestKeyHashes } from '../lib/ingest-key.js'
 import { UnauthorizedError } from '../core/errors/errors.js'
 
 export const ingestAuth: RequestHandler = async (req, _res, next) => {
@@ -11,10 +11,11 @@ export const ingestAuth: RequestHandler = async (req, _res, next) => {
     }
 
     const rawKey = authHeader.slice(7)
-    const keyHash = createHash('sha256').update(rawKey).digest('hex')
 
-    const apiKey = await prisma.ingestApiKey.findUnique({
-      where: { keyHash },
+    // key_hash is unique, so at most one row per hash; the second hash only
+    // finds keys the API made before 9 Dec 2026 (see lib/ingest-key.ts).
+    const apiKey = await prisma.ingestApiKey.findFirst({
+      where: { keyHash: { in: ingestKeyHashes(rawKey) } },
       select: { id: true, organisationId: true, isActive: true, expiresAt: true },
     })
 

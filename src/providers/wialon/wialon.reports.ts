@@ -31,6 +31,7 @@
  */
 
 import type { WialonClient } from './wialon.client.js'
+import { fuelSensorsBuiltOn, type WialonSensor } from './wialon.sensors.js'
 
 // ─── raw response shapes ───────────────────────────────────────────────────
 
@@ -119,6 +120,8 @@ export interface FuelFillingEvent {
   finalFuelLevelMl:   number | null
   location:           string | null
   mileageAtFillKm:    number | null
+  /** The row's "Sensor name", where the template has that column. */
+  sensor?:            string | null
 }
 
 export interface FuelTheftEvent {
@@ -146,6 +149,7 @@ export function mapFillings(table: ReportTable, rows: ReportRow[]): FuelFillingE
   const iFinal   = columnIndex(h, [/^final fuel level$/i, /final.*level/i])
   const iPlace   = columnIndex(h, [/^location$/i, /location/i])
   const iMileage = columnIndex(h, [/^mileage$/i])
+  const iSensor  = columnIndex(h, [/^sensor name$/i])
 
   const out: FuelFillingEvent[] = []
   for (const row of rows) {
@@ -160,6 +164,7 @@ export function mapFillings(table: ReportTable, rows: ReportRow[]): FuelFillingE
       finalFuelLevelMl:   toMl(cellNumber(at(row, iFinal))),
       location:           cellText(at(row, iPlace)),
       mileageAtFillKm:    cellNumber(at(row, iMileage)),
+      sensor:             cellText(at(row, iSensor)),
     })
   }
   return out
@@ -209,6 +214,44 @@ export function mapThefts(table: ReportTable, rows: ReportRow[]): FuelTheftEvent
   return out
 }
 
+// ─── copies of one event ───────────────────────────────────────────────────
+
+/**
+ * One event per fill, however many rows the report gave it.
+ *
+ * Advanced Fuel Analysis lists a filling once PER fuel level sensor (its
+ * "Sensor name" column), and some units carry the same sensor more than once.
+ * On 2026-12-04 Timsales LOGGER 13 had "Main Tank (Qty 100 L)" three times on
+ * io_270 and KAU 669V had its tank sensor twice, so every fill came back as two
+ * or three identical rows. The ledger match compares an event with rows stored before
+ * the pass, never with a row the same pass just created, so each copy became
+ * its own fuel_fillings row: 30 extra on Timsales, 133 on Aquamist.
+ *
+ * A copy has the same time, volume and levels, to the second and the
+ * millilitre. Two real fills on one unit never share all four. The first row
+ * is kept.
+ */
+export function distinctFillings(events: FuelFillingEvent[]): FuelFillingEvent[] {
+  return firstOfEach(events, f =>
+    [f.filledAt.getTime(), f.filledMl, f.initialFuelLevelMl, f.finalFuelLevelMl].join('|'))
+}
+
+/** The same rule for drains: start, end, volume and levels. */
+export function distinctThefts(events: FuelTheftEvent[]): FuelTheftEvent[] {
+  return firstOfEach(events, t =>
+    [t.beganAt.getTime(), t.detectedAt.getTime(), t.stolenMl, t.initialFuelLevelMl, t.finalFuelLevelMl].join('|'))
+}
+
+function firstOfEach<T>(events: T[], key: (e: T) => string): T[] {
+  const seen = new Set<string>()
+  return events.filter(e => {
+    const k = key(e)
+    if (seen.has(k)) return false
+    seen.add(k)
+    return true
+  })
+}
+
 // ─── execution ─────────────────────────────────────────────────────────────
 
 export interface ReportTemplate { id: number; n?: string; ct?: string }
@@ -238,8 +281,25 @@ export interface UnitFuelEvents {
   thefts:   FuelTheftEvent[]
 }
 
+/** Unit data flags for the sensor lookup: base + sensors. */
+const UNIT_SENSOR_FLAGS = 0x1 | 0x1000
+
 /**
  * Run one per-unit fuel report and return its filling and drain events.
+ *
+ * Advanced Fuel Analysis gives a filling once per fuel level sensor, so two
+ * rules apply before anything is returned:
+ *
+ *   1. **Where a unit has a combined fuel sensor, fills come from it**
+ *      (dropFillsOnParts). A unit with main + reserve tanks and a virtual
+ *      tank over them gave each refuel two or three times, plus every small
+ *      rise its probes saw, and the ledger stored them all. A part's fill
+ *      the combined sensor missed still counts from 100 L up. Drain tables
+ *      carry no sensor column, so drains are kept as reported.
+ *   2. **Exact copies are dropped** (distinctFillings, distinctThefts).
+ *
+ * The unit's sensors are read first. If that read fails, the call fails, the
+ * same as a failed report, so a refuel is never stored once per sensor again.
  *
  * `cleanup_result` runs even on failure — an abandoned result stays allocated
  * on Wialon's side, and this is called once per vehicle per night.
@@ -250,6 +310,11 @@ export async function fetchUnitFuelEvents(
 ): Promise<UnitFuelEvents> {
   const out: UnitFuelEvents = { fillings: [], thefts: [] }
   const maxRows = opts.maxRows ?? 5000
+
+  const unit = await client.call<{ item?: { sens?: Record<string, WialonSensor> } }>('core/search_item', {
+    id: opts.unitId, flags: UNIT_SENSOR_FLAGS,
+  })
+  const builtOn = fuelSensorsBuiltOn(unit?.item?.sens)
 
   try {
     const res = await client.call<{ reportResult?: { tables?: ReportTable[] } }>('report/exec_report', {
@@ -285,5 +350,66 @@ export async function fetchUnitFuelEvents(
     await client.call('report/cleanup_result', {}).catch(() => { /* best effort */ })
   }
 
-  return out
+  const fillings = dropFillsOnParts(out.fillings, builtOn)
+  return { fillings: distinctFillings(fillings), thefts: distinctThefts(out.thefts) }
+}
+
+/** A part's fill and a combined sensor's fill this close together are one refuel. */
+export const SAME_REFUEL_MS = 15 * 60_000
+
+/** A fill the combined sensor did not report still counts from this size up. */
+export const MISSED_REFUEL_ML = 100_000
+
+/**
+ * A unit's fills read from its combined fuel sensor (see fuelSensorsBuiltOn),
+ * plus the big refuels that sensor missed.
+ *
+ * - **A combined sensor's fills** are kept. So are fills on a sensor that no
+ *   formula reads, and every row of a template with no sensor column.
+ * - **A part's fill within SAME_REFUEL_MS of a fill on a sensor built on it**
+ *   is the same refuel, and is dropped. Across sensors, one refuel's rows are
+ *   at most a minute apart: KBY 767G's 22 Jan 2026 refuel came at 06:28:24
+ *   on the reserve and virtual tanks and 06:28:54 on the main one.
+ * - **A part's fill the combined sensor did not report** counts only from
+ *   MISSED_REFUEL_ML up, and once: where two parts saw it, the larger stays.
+ *
+ * Over a year (27 Nov 2025 to 4 Dec 2026) on Aquamist's 19 such units and
+ * Timsales BULLDOZER 08, the combined sensors reported 1,596 fills
+ * (147,362 L). The parts reported another 11,647 (188,007 L) that the
+ * combined sensors did not:
+ * - 90% were under 30 L, mostly on KBY 766G, KBY 768G and KBZ 910V. That is
+ *   the parts' noise, which the combined sensor does not report.
+ * - About 35 were 100 L or more. Those are real refuels that the combined
+ *   sensor missed because one of its parts was dead or absent:
+ *   - BULLDOZER 08 averages ProbeA and ProbeB. ProbeB (io_273) read 7000 in
+ *     over 99% of messages on 8 Oct and 2–3 Nov 2026, and the average
+ *     reported no fill at all. ProbeA saw 421.61 L on 15 Oct and 453.70 L on
+ *     17 Nov, each filling the 640 L tank.
+ *   - KBY 767G's virtual tank missed four refuels of 190 to 250 L on its main
+ *     tank: 5, 16 and 20 Dec 2025 and 9 Jan 2026.
+ *
+ * Two tanks filled within SAME_REFUEL_MS of each other, with their sum
+ * sensor reporting neither fill, count as the larger fill only. That needs
+ * the sum sensor to fail at the moment both tanks are filled.
+ */
+export function dropFillsOnParts(fills: FuelFillingEvent[], builtOn: Map<string, Set<string>>): FuelFillingEvent[] {
+  if (builtOn.size === 0) return fills
+  const combinedOver = new Map<string, string[]>()
+  for (const [combined, parts] of builtOn) {
+    for (const part of parts) combinedOver.set(part, [...(combinedOver.get(part) ?? []), combined])
+  }
+  const over = (f: FuelFillingEvent): string[] => (f.sensor == null ? [] : combinedOver.get(f.sensor) ?? [])
+  const near = (a: FuelFillingEvent, b: FuelFillingEvent): boolean =>
+    Math.abs(a.filledAt.getTime() - b.filledAt.getTime()) <= SAME_REFUEL_MS
+
+  const missed = fills
+    .filter(f => over(f).length > 0 && f.filledMl >= MISSED_REFUEL_ML
+      && !fills.some(c => c.sensor != null && over(f).includes(c.sensor) && near(c, f)))
+    .sort((a, b) => b.filledMl - a.filledMl)
+  const counted = new Set<FuelFillingEvent>()
+  for (const f of missed) {
+    const seen = [...counted].some(k => near(k, f) && over(k).some(c => over(f).includes(c)))
+    if (!seen) counted.add(f)
+  }
+  return fills.filter(f => over(f).length === 0 || counted.has(f))
 }

@@ -28,6 +28,7 @@ const ORG_RESOURCES = [
   { code: 'KABRAS',    resourceId: WEST_SUGAR_REPORT_RESOURCE_ID },
   { code: 'NZOIA',     resourceId: WEST_SUGAR_REPORT_RESOURCE_ID },
   { code: 'AQUAMIST',  resourceId: AQUAMIST_RESOURCE_ID },
+  { code: 'TIMSALES',  resourceId: AQUAMIST_RESOURCE_ID },
 ]
 
 const since = process.argv[2] ?? '2026-10-23T00:00:00Z'

@@ -187,6 +187,10 @@ async function main() {
         corrected += out.corrected
         removed  += out.removed
         notified += out.published
+        // A repair should say where it lands, not only how much in total.
+        if (RECONCILE && (out.removed > 0 || out.fillings + out.thefts > 0)) {
+          console.log(`     ${v.registrationPlate}: ${out.removed} ${APPLY ? 'removed' : 'to remove'}, ${out.fillings + out.thefts} ${APPLY ? 'added' : 'to add'}`)
+        }
       } catch (err) {
         failed++
         console.log(`     ✗ ${v.registrationPlate}: ${err instanceof Error ? err.message : err}`)

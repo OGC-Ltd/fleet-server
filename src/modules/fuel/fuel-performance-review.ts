@@ -272,16 +272,25 @@ const EAT_MS = 3 * 3_600_000
 /**
  * The document's equipment groups, from the register's 49 messy categories
  * and, where it has none, the plate's family prefix (EX, DZ, FT…).
+ *
+ * FactorySuite's own categories decide the generators and the Challengers
+ * (user, 2 Dec 2026: FactorySuite lists 21 generators; "Challenger" must be
+ * what it files as one). Diesel generators are its DIESEL GENERATORS category,
+ * or a DG unit it gives no category; its other generator categories (small,
+ * FES's own, hired) are other equipment. FES is the department that files
+ * its machines as "FES - <make>", so the make is read, and an FES number
+ * alone says nothing about the machine.
  */
 export function equipmentGroup(category: string | null, name: string): string {
-  const c = (category ?? '').toLowerCase()
+  const c = (category ?? '').trim().toLowerCase().replace(/^fes\s*-\s*/, '')
   const ref = unitRef(name).toUpperCase()
+  if (/generator/.test(c)) return c === 'diesel generators' ? 'Diesel generators' : 'Other equipment'
   if (/excavat/.test(c) || /^EX\b/.test(ref)) return 'Excavators'
   if (/dozer/.test(c) || /^DZ\b/.test(ref)) return 'Bulldozers'
-  if (/generator/.test(c) || /^DG\b/.test(ref)) return 'Diesel generators'
+  if (!c && /^DG\b/.test(ref)) return 'Diesel generators'
   if (/^case\b/.test(c)) return 'CASE tractors'
-  if (/challenger/.test(c) || /^FES\s*\d/.test(ref)) return 'Challenger tractors'
-  if (/tractor/.test(c) || /^CTR\b/.test(ref)) return 'Other tractors'
+  if (/challenger/.test(c)) return 'Challenger tractors'
+  if (/tractor|massey|mahindra|fendt/.test(c) || /^CTR\b/.test(ref)) return 'Other tractors'
   if (/truck/.test(c) || /^(FTT?|DB|HFT|HPT|HST)\b/.test(ref)) return 'Trucks'
   if (/loader/.test(c) || /^WL\b/.test(ref)) return 'Wheel loaders'
   if (/grader/.test(c) || /^GR\b/.test(ref)) return 'Graders'

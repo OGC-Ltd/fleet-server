@@ -145,6 +145,6 @@
   },
   "overrides": {
     "effect": "3.22.1",
-    "cross-spawn": "7.1.0"
+    "cross-spawn": "7.1.1"
   }
 }

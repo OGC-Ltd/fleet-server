@@ -61,6 +61,8 @@ router.post('/reports/tankers', requirePermission('telemetry:read'), validateBod
 router.get('/reports/tat-fuel', requirePermission('telemetry:read'), validateQuery(tatFuelReportQuerySchema), reportGate, ctrl.getTatFuelReportData)
 router.get('/reports/speed', requirePermission('telemetry:read'), validateQuery(tatFuelReportQuerySchema), reportGate, ctrl.getSpeedReportData)
 router.get('/reports/probe-disconnections', requirePermission('telemetry:read'), validateQuery(probeReportQuerySchema), reportGate, ctrl.getProbeReportData)
+router.get('/reports/dashcam-health', requirePermission('telemetry:read'), ctrl.getDashcamHealthReport)
+router.get('/reports/dashcam-health/pdf', requirePermission('telemetry:read'), ctrl.downloadDashcamHealthPdf)
 // Worked out here, not in the page (v47): fleet days from and to, inclusive.
 router.get('/reports/fuel-consumption-rate', requirePermission('telemetry:read'), validateQuery(dayRangeQuerySchema), reportGate, ranged.fuelConsumptionRate)
 router.post('/reports/unit-distance', requirePermission('telemetry:read'), validateBody(unitDistanceBodySchema), reportGate, ranged.unitDistance)

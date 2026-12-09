@@ -3,16 +3,18 @@
  * report for Mufindi, 25 Nov 2026): one day, every machine an approved work
  * plan or vehicle request asked fuel for, against what the pumps put in.
  *
- *   Planned   — every machine on an approved plan line that day whose fuel
- *               request is approved (or not yet released), and every
- *               approved fuel request no plan line asked for (Transport's
- *               buses and hired vehicles: FuelVehicleRequest). A machine on
- *               two shifts is one machine, its litres added.
- *   Litres    — the litres on the line's fuel request, as FactorySuite's own
- *               report counts them (a full tank's request carries a figure),
- *               else what the line asked for. A full tank with no figure is
- *               "Full tank": it counts in the machine totals, never in a litre
- *               total or a percentage.
+ *   Planned   — every machine with an approved fuel request that day, on its
+ *               plan line (each line has its own request: factory-fuel,
+ *               pairRequests) or on none (Transport's buses and hired
+ *               vehicles: FuelVehicleRequest), and every machine on an
+ *               approved plan line whose request is not released yet. A
+ *               machine on two shifts is one machine, its litres added.
+ *   Litres    — the litres on the fuel request, as FactorySuite's "Litres on
+ *               the plan" adds them (a full tank's request carries a figure;
+ *               2 Dec: 201 approved requests, 32,176 L), else, before the
+ *               request is released, what the line asked for. A full tank with
+ *               no figure is "Full tank": it counts in the machine totals,
+ *               never in a litre total or a percentage.
  *   Fuelled   — the day's completed fuellings at the pumps, by machine.
  *   Status    — Fuelling now (a fuelling still open), Not fuelled, Short
  *               (more than 10% under), Over (more than 10% over), As planned.
@@ -30,17 +32,13 @@
  */
 
 import type { FactoryFuel, FuelMachine } from './factory-fuel.js'
-import { foldName } from './work-plan-match.js'
+import { foldName, isApprovedStatus as approved } from './work-plan-match.js'
 
 export const FUELLING_STATUSES = ['Fuelling now', 'Short', 'Over', 'Not fuelled', 'As planned'] as const
 export type FuellingStatus = typeof FUELLING_STATUSES[number]
 
 /** Within this share of the planned litres is As planned. */
 export const AS_PLANNED_SHARE = 0.1
-
-/** Plan statuses that have not been approved, or were withdrawn: not planned. */
-const NOT_APPROVED = new Set(['', 'DRAFT', 'SUBMITTED', 'PENDING', 'REJECTED', 'CANCELLED', 'WITHDRAWN'])
-const approved = (status: string | null | undefined) => !NOT_APPROVED.has(String(status ?? '').trim().toUpperCase())
 
 export interface FuellingMachine {
   /** The day it was planned for (a range lists a machine once for each day it was planned). */
@@ -110,6 +108,8 @@ export interface FuellingPlan {
     fullTanks: number
     /** Litres planned on plans with a figure. */
     plannedL: number
+    /** Planned machines with a litre figure: the ones `plannedL` covers. */
+    withFigure: number
     /** Litres fuelled on every planned machine. */
     fuelledL: number
     /** Litres fuelled on plans with a figure: the share's top. */
@@ -175,13 +175,15 @@ function dayPlan(fuel: FactoryFuel, day: string, register: ReadonlyMap<string, F
   let rejectedLines = 0
   for (const l of fuel.lines) {
     if (l.day !== day) continue
-    // As FactorySuite's own report: a line counts once its plan and its fuel
-    // request are approved (25 Nov: CTR-03, EX-08, BH-03, MTR-06 and MTR-10 sat
-    // on approved plans with pending requests and were not in it). A line whose
-    // request is not released yet (17:00 the evening before) counts on its plan.
-    const req = String(l.requestStatus ?? '').trim().toUpperCase()
-    if (!approved(l.planStatus) || (req && !approved(req))) {
-      if (/^(REJECTED|CANCELLED|WITHDRAWN)$/.test(req)) rejectedLines += 1; else pendingLines += 1
+    // As FactorySuite counts its plan, a line counts by its own fuel request
+    // once it has one: "Litres on the plan" adds every approved request's
+    // litres (2 Dec: 201 requests, 32,176 L), and its own report left out
+    // lines with pending requests (25 Nov: CTR-03, EX-08, BH-03, MTR-06 and
+    // MTR-10). A line whose request is not released yet (17:00 the evening
+    // before) counts on its plan.
+    const status = String(l.requestStatus ?? '').trim().toUpperCase() || String(l.planStatus ?? '').trim().toUpperCase()
+    if (!approved(status)) {
+      if (/^(REJECTED|CANCELLED|WITHDRAWN)$/.test(status)) rejectedLines += 1; else pendingLines += 1
       continue
     }
     const a = acc(l.machine)
@@ -199,7 +201,8 @@ function dayPlan(fuel: FactoryFuel, day: string, register: ReadonlyMap<string, F
     const a = acc(v.machine)
     if (fresh) a.request = true
     a.department ??= v.department
-    const litres = v.fullTank ? null : v.litresRequested
+    // A full tank's request carries a figure too, and FactorySuite counts it
+    const litres = v.litresRequested
     if (v.fullTank) a.fullTank = true
     if (litres == null) a.noFigure = true
     else a.plannedL = add(a.plannedL, litres)
@@ -289,6 +292,7 @@ export function buildFuellingPlan(
     fullTankWaiting: machines.filter(m => m.status === 'Not fuelled' && m.fullTank).length,
     fullTanks: machines.filter(m => m.fullTank).length,
     plannedL: sum(withFigure, m => m.plannedL ?? 0),
+    withFigure: withFigure.length,
     fuelledL: sum(machines, m => m.fuelledL),
     fuelledOnFiguresL: sum(withFigure, m => m.fuelledL),
     shortfallL: sum(machines.filter(m => m.status === 'Short'), m => -(m.diffL ?? 0)),
@@ -327,6 +331,16 @@ const fmt = (n: number) => Math.round(n).toLocaleString('en-GB')
  * litre went against a plan figure, else what the figure takes in besides
  * (25 Nov: 6,651 L, "incl. 691 L into full tanks").
  */
+/**
+ * The line under "Litres planned" (operator 2026-12-03: put the planned figure
+ * in the report): which machines the litres cover. A full tank has no figure,
+ * so it is left out of the total and said so.
+ */
+export function plannedSub(t: FuellingPlan['totals']): string {
+  if (t.fullTanks > 0) return `excl. ${fmt(t.fullTanks)} "full tank" plan${t.fullTanks === 1 ? '' : 's'}`
+  return `for ${fmt(t.withFigure)} machine${t.withFigure === 1 ? '' : 's'}`
+}
+
 export function deliveredSub(t: FuellingPlan['totals']): string {
   const intoFull = round(t.fuelledL - t.fuelledOnFiguresL)
   const extra = [

@@ -5,7 +5,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   baseOf, groupOf, isPrimeMover, PRIME_MOVERS, fenceTrips, idleComment, leftPremises, millStays, onRoster, placeStation, routeStation, sortRows, stationFromFences,
-  ticketStation, tripComment, PARKED_MS, type Reading,
+  ticketStation, tripComment, expectedFuelL, PARKED_MS, type Reading,
 } from '../../src/modules/reports/tat-fuel-report.service.js'
 import type { MorlFence } from '../../src/modules/reports/movement-report.service.js'
 
@@ -137,6 +137,39 @@ describe('the Comment column', () => {
     expect(idleComment({ ...idle, readings: 0 })).toBe('NOT UPDATING')
     expect(idleComment({ ...idle, fuelReadings: 0 })).toBe('PROBE FAILURE')
     expect(idleComment({ ...idle, fuelReadings: 0, tankL: null })).toBe('NO FLS')
+  })
+})
+
+describe('the Expected column', () => {
+  it('sets Khalaba 80 L, Magut 45 L and Selia 80 L, however the station is written', () => {
+    expect(expectedFuelL('Khalaba', 155)).toBe(80)
+    expect(expectedFuelL('KHALABA YARD', 155)).toBe(80)
+    expect(expectedFuelL('Khalab', 155)).toBe(80)
+    expect(expectedFuelL('Magut')).toBe(45)
+    expect(expectedFuelL(routeStation('Kabras to Magut Route'))).toBe(45)
+    expect(expectedFuelL(ticketStation('SELIENT YARD'))).toBe(80)
+    expect(expectedFuelL(placeStation('Selia Region'))).toBe(80)
+    expect(expectedFuelL('Seila')).toBe(80)
+  })
+  it("takes Khalaba's route nearest the trip's KM: 126 km is 70 L, 155 km is 80 L", () => {
+    expect(expectedFuelL('Khalaba', 126)).toBe(70)
+    expect(expectedFuelL('Khalaba', 98.4)).toBe(70)
+    expect(expectedFuelL('Khalaba', 140.4)).toBe(70)
+    expect(expectedFuelL('Khalaba', 140.5)).toBe(80)
+    expect(expectedFuelL('Khalaba', 190)).toBe(80)
+    expect(expectedFuelL('Khalaba', null)).toBeNull()
+    expect(expectedFuelL('Khalaba', 0.3)).toBeNull()
+  })
+  it('keeps Selia at 80 L and Magut at 45 L whatever the KM', () => {
+    expect(expectedFuelL('Seila', 154)).toBe(80)
+    expect(expectedFuelL('Selia', 120)).toBe(80)
+    expect(expectedFuelL('Magut', 300)).toBe(45)
+    expect(expectedFuelL('Selia', null)).toBe(80)
+  })
+  it('is null for any other station, or none', () => {
+    expect(expectedFuelL('Opapo')).toBeNull()
+    expect(expectedFuelL('Khalabani')).toBeNull()
+    expect(expectedFuelL(null)).toBeNull()
   })
 })
 

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { fenceForLocation, buildMapWorkPlans, foldName, needLitres, type FenceRef } from '../../src/modules/planner/work-plan-match.js'
+import { fenceForLocation, buildMapWorkPlans, foldName, needLitres, pairRequests, type FenceRef, type PairLine, type PairRequest } from '../../src/modules/planner/work-plan-match.js'
 import type { RaiFactorySuiteWorkPlanRow } from '../../src/providers/raifactorysuite/raifactorysuite.client.js'
 
 const fence = (id: string, name: string, isActive = true, type = 'POLYGON'): FenceRef => ({ id, name, isActive, type })
@@ -144,8 +144,94 @@ describe('buildMapWorkPlans: the plan card', () => {
     expect(out.plans[0]!.lines[0]!.pump).toBeNull()
   })
 
+  it("gives each of a machine-shift's lines its own request (KSPSDG-04, 2 Dec: Irrigation's pending, Civil's approved)", () => {
+    const day = '2026-12-02'
+    const irr: RaiFactorySuiteWorkPlanRow = { ...row, id: 'pi', planCode: 'WP-261202-IRR', department: 'IRRIGATION', startDate: day, endDate: day,
+      lines: [{ ...line, id: 'li', machine: 'KSPSDG-04', fullTank: true }] }
+    const civ: RaiFactorySuiteWorkPlanRow = { ...row, id: 'pc', planCode: 'WP-261202-CIV', department: 'CIVIL', startDate: day, endDate: day,
+      lines: [{ ...line, id: 'lc', machine: 'KSPSDG-04', fullTank: false, litresRequested: 20 }] }
+    // Read in this order, the last request used to stand for both lines
+    const requests = [
+      { id: 'rc', machine: 'KSPSDG-04', department: 'CIVIL', planDate: day, shift: 1, status: 'APPROVED', fullTank: false, litresRequested: 20 },
+      { id: 'ri', machine: 'KSPSDG-04', department: 'IRRIGATION', planDate: day, shift: 1, status: 'PENDING', fullTank: true, litresRequested: null },
+    ]
+    const out = buildMapWorkPlans(day, 'M', [irr, civ], vehicles, FENCES, { requests })
+    const statusOf = (planCode: string) => out.plans.find(p => p.planCode === planCode)!.lines[0]!.pump?.status
+    expect([statusOf('WP-261202-IRR'), statusOf('WP-261202-CIV')]).toEqual(['PENDING', 'APPROVED'])
+  })
+
   it('flags nothing for an available machine', () => {
     const out = buildMapWorkPlans('2026-11-14', 'M', [row], vehicles, FENCES, { machines: [{ ...machines[0]!, status: 'AVAILABLE' }] })
     expect(out.plans[0]!.lines[0]).toMatchObject({ flags: [], downReason: null })
+  })
+})
+
+describe('buildMapWorkPlans: FactorySuite\'s own figures (operator 2026-12-04: "factorysuite has 145", "148 machines")', () => {
+  const line = (id: string, machine: string, shiftNo = 1) => ({
+    id, taskId: `T-${id}`, machine, activity: 'Haulage', workLocation: 'Zone 4', shiftNo,
+    shiftStart: shiftNo === 1 ? '06:00:00' : '18:00:00', plannedHours: 10, active: true,
+  })
+  const plan = (id: string, status: string, lines: Array<ReturnType<typeof line>>): RaiFactorySuiteWorkPlanRow => ({
+    id, factoryCode: 'M', planCode: `WP-${id}`, department: 'IRRIGATION', startDate: '2026-12-04', endDate: '2026-12-04', status, lines,
+  })
+  const req = (machine: string, status: string, shift = 1, planDate = '2026-12-04') => ({ id: `${machine}-${shift}-${status}`, machine, planDate, shift, status })
+
+  it('counts lines on approved plans, approved requests, and waiting requests on a plan line or on none (4 Dec: 148, 145, 3, 8)', () => {
+    const rows = [
+      plan('a', 'APPROVED', [line('1', 'EX-01', 1), line('2', 'EX-01', 2), line('3', 'EX-04'), line('4', 'FT-03')]),
+      plan('s', 'SUBMITTED', [line('5', 'GR-01')]),
+    ]
+    const requests = [
+      req('EX-01', 'APPROVED', 1), req('EX-01', 'APPROVED', 2),   // one machine on both shifts: two, as FactorySuite counts
+      req('EX-04', 'PENDING'),                                     // in the approval queue
+      req('FT-03', 'REJECTED'),                                    // sent back: in neither
+      req('T971AMZ', 'PENDING'), req('KSPBUS-01', 'APPROVED'),     // vehicle requests: no plan line names them
+      req('EX-09', 'APPROVED', 1, '2026-12-05'),                   // another day
+    ]
+    const out = buildMapWorkPlans('2026-12-04', 'M', rows, [], FENCES, { requests })
+    expect(out.factorySuite).toEqual({ linesOnApproved: 4, approvedForDay: 3, approvedVehicleRequests: 1, awaitingDecision: 1, vehicleRequests: 1 })
+  })
+
+  it('says nothing of fuel requests it could not read, rather than none', () => {
+    const out = buildMapWorkPlans('2026-12-04', 'M', [plan('a', 'APPROVED', [line('1', 'EX-01')])], [], FENCES)
+    expect(out.factorySuite).toEqual({ linesOnApproved: 1, approvedForDay: null, approvedVehicleRequests: null, awaitingDecision: null, vehicleRequests: null })
+  })
+})
+
+// User 2026-12-04: the Fuelling plan read 31,637 L for 2 Dec, FactorySuite 32,176 L: one request was kept a machine-shift.
+describe('pairRequests: each line its own fuel request', () => {
+  const ln = (id: string, department: string, over: Partial<PairLine> = {}): PairLine =>
+    ({ id, department, planStatus: 'APPROVED', fullTank: true, litres: null, start: '06:00:00', ...over })
+  const rq = (department: string, status: string, litresRequested: number | null, fullTank = true): PairRequest =>
+    ({ department, status, litresRequested, fullTank })
+  /** Line id → the index of its request, or null. */
+  const paired = (lines: PairLine[], requests: PairRequest[]) => {
+    const out = new Map<string, number | null>(lines.map(l => [l.id, null]))
+    for (const [li, ri] of pairRequests(lines, requests)) out.set(lines[li]!.id, ri)
+    return Object.fromEntries(out)
+  }
+
+  it('gives a full tank line the full tank request, and leaves the other over (T483 DLC: 75 L beside a full tank)', () => {
+    expect(paired([ln('l', 'AGRICULTURE')], [rq('AGRICULTURE', 'APPROVED', 75, false), rq('AGRICULTURE', 'APPROVED', null)])).toEqual({ l: 1 })
+  })
+
+  it('matches the litres when the department and the full tank choice agree (MTR-12: 84 L and 80 L on an 80 L line)', () => {
+    const lines = [ln('s1', 'LAND DEV', { fullTank: false, litres: 80 })]
+    expect(paired(lines, [rq('LAND DEV', 'APPROVED', 84, false), rq('LAND DEV', 'APPROVED', 80, false)])).toEqual({ s1: 1 })
+  })
+
+  it('puts the approved request on the line that holds first when nothing else tells them apart (GL-01, 3 Dec)', () => {
+    const lines = [ln('b', 'AGRICULTURE'), ln('a', 'AGRICULTURE'), ln('c', 'AGRICULTURE')]
+    const requests = [rq('AGRICULTURE', 'PENDING', 103), rq('AGRICULTURE', 'PENDING', 103), rq('AGRICULTURE', 'APPROVED', 103)]
+    expect(paired(lines, requests)).toEqual({ a: 2, b: 0, c: 1 })
+  })
+
+  it('gives no request to a line on a plan still waiting when its department did not ask (DWP NO4, 4 Dec)', () => {
+    const lines = [ln('fac', 'FACTORY', { planStatus: 'SUBMITTED', fullTank: false, litres: 20, start: '08:00:00' }), ln('irr', 'IRRIGATION')]
+    expect(paired(lines, [rq('IRRIGATION', 'APPROVED', null)])).toEqual({ fac: null, irr: 0 })
+  })
+
+  it('takes the approved request over a refused one for the same line (DG-03, 25 Nov)', () => {
+    expect(paired([ln('l', 'FACTORY')], [rq('FACTORY', 'REJECTED', 150), rq('FACTORY', 'APPROVED', 150)])).toEqual({ l: 1 })
   })
 })
