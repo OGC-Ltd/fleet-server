@@ -603,6 +603,17 @@ const schema = z.object({
   // How many past fleet days each night captures again (late uploads, alarms typed late).
   DASHCAM_CAPTURE_DAYS: z.coerce.number().int().min(1).max(13).optional().default(3),
 
+  // When each dashcam last connected to VSS (lib/queues/vss-last-seen). VSS
+  // has no bulk call for it, so a full sweep is one request per offline
+  // device through the 2 s paced queue — measured 690 s for 344 on 9 Dec 2026.
+  VSS_LAST_SEEN: z.enum(['apply', 'off']).optional().default('apply'),
+  // 00:00 UTC = 03:00 EAT, behind the 01:30 EAT alarm capture: both are
+  // VSS-heavy and the capture matters more.
+  VSS_LAST_SEEN_CRON: z.string().optional().default('0 0 * * *'),
+  // A cycle stops cleanly at this and leaves the rest for the next night,
+  // oldest reading first, so it can never run into the morning.
+  VSS_LAST_SEEN_BUDGET_MS: z.coerce.number().int().min(60_000).max(3_600_000).optional().default(1_200_000),
+
   // The vss-worker (src/vss-worker.ts, lib/queues/vss-sync.ts): every
   // organisation's dashcam day from VSS, one organisation at a time, into
   // dashcam_alarms and the Redis day cache the Alarms page and reports read.

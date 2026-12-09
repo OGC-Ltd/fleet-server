@@ -2,6 +2,7 @@
  * The dashboard's Alarms tab (dashcam alarms from Control Tech's VSS).
  *
  *   GET /api/v1/vss/cameras?org=<orgId>
+ *   GET /api/v1/vss/unit-status?org=<orgId>
  *   GET /api/v1/vss/alarms?org=<orgId>&since=<ISO>
  *   GET /api/v1/vss/file?org=<orgId>&k=<key>[&download=1]
  *   GET  /api/v1/vss/alarms/:alarmId/feedback?org=<orgId>
@@ -23,6 +24,7 @@ import { logger } from '../../lib/logger.js'
 import { fetchVssFile, VssError, VSS_TOO_FREQUENT, VSS_LOGIN_LIMITED } from '../../providers/vss/index.js'
 import { pairedCameraCount, getAlarms, fileFor } from './dashcam.service.js'
 import { ALARM_ID, feedbackBodySchema, feedbackFor, addFeedback } from './dashcam-feedback.js'
+import { unitStatus } from './unit-status.service.js'
 
 const orgFromQuery: RequestHandler = (req, _res, next) => {
   const org = typeof req.query['org'] === 'string' ? req.query['org'] : ''
@@ -140,6 +142,21 @@ router.get('/file', ...guard, async (req, res, next) => {
     req.on('close', () => up.destroy())
   } catch (err) {
     if (err instanceof VssError) return sendError(res, 502, err.message)
+    next(err)
+  }
+})
+
+/**
+ * Unit Status: every active unit in the organisation, with its tracker's and
+ * its dashcam's state. Read-only. VSS being down does not fail it — the
+ * camera columns come back unknown and `vssReachable` says so.
+ */
+router.get('/unit-status', ...guard, noStore, async (req, res, next) => {
+  try {
+    sendSuccess(res, await unitStatus(req.params['orgId'] as string, {
+      vehicleIds: req.authz?.vehicleIds ?? null,
+    }))
+  } catch (err) {
     next(err)
   }
 })

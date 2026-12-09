@@ -7,7 +7,9 @@
  *  · each night, the last few days again for late uploads and late alarm
  *    types (lib/queues/dashcam-capture, moved here from the API server);
  *  · at start and hourly, every past day of the last 13 that was missed or
- *    cut short, oldest first, while VSS still holds it (lib/queues/vss-backfill).
+ *    cut short, oldest first, while VSS still holds it (lib/queues/vss-backfill);
+ *  · each night at 03:00 EAT, when each dashcam last connected, for the Unit
+ *    Status report (lib/queues/vss-last-seen).
  *
  * Reports are the report worker's (src/report-worker.ts); this one only keeps
  * the dashcam cache and tables up to date.
@@ -31,6 +33,7 @@ const { disconnectRedis } = await import('./lib/redis.js')
 const { startVssSync } = await import('./lib/queues/vss-sync.js')
 const { startDashcamCapture } = await import('./lib/queues/dashcam-capture.js')
 const { startVssBackfill } = await import('./lib/queues/vss-backfill.js')
+const { startVssLastSeen } = await import('./lib/queues/vss-last-seen.js')
 const { vssAvailable } = await import('./providers/vss/index.js')
 const { flushTelemetry } = await import('./lib/tracing.js')
 
@@ -44,6 +47,7 @@ if (!vssAvailable()) {
   handles.push(await startVssSync())
   handles.push(await startDashcamCapture())
   handles.push(await startVssBackfill())
+  handles.push(await startVssLastSeen())
 }
 
 let stopping = false
