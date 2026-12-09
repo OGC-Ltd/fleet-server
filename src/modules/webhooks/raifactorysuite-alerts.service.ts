@@ -26,7 +26,7 @@ import { prisma } from '../../lib/prisma.js'
 import { logger } from '../../lib/logger.js'
 import { eventBus } from '../../lib/event-bus.js'
 import { parseProviderTimeOr } from '../../lib/provider-time.js'
-import { resolveOrgId } from './factory-map.js'
+import { resolveAlertOrgId } from './factory-map.js'
 
 /** Alert type → live-feed severity. Unknown types default to `info`. */
 const SEVERITY_BY_TYPE: Record<string, 'info' | 'warning' | 'critical'> = {
@@ -81,7 +81,7 @@ export async function ingestAlerts(
   const result: IngestResult = { created: 0, updated: 0, skipped: 0 }
 
   for (const a of alerts) {
-    const organisationId = await resolveOrgId(a.factoryCode)
+    const organisationId = await resolveAlertOrgId(a.factoryCode)
     if (!organisationId) {
       result.skipped++
       logger.warn({ factoryCode: a.factoryCode, alertId: a.id }, 'Provider alert for an unmapped factory — skipped')
