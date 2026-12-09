@@ -748,6 +748,13 @@ export function mergeCandidates(...lists: SyncVehicle[][]): SyncVehicle[] {
  * vehicle comes up in turn, whatever its telemetry did. `slice` is derived from
  * the clock by the caller, so the rotation survives restarts and needs no
  * cursor to be stored anywhere.
+ *
+ * Active vehicles only. The registry sync deactivates a vehicle whose unit is
+ * gone from Wialon, and Wialon refuses any call about that unit with "Access
+ * denied (7)", so each one came round in the rotation only to log a warning
+ * and take a place in the batch (43 units gave that warning on 2026-10-30).
+ * A unit Control Tech switched off is deactivated too; it no longer reports,
+ * so there is nothing new of it to settle.
  */
 export async function listVehicleSlice(
   orgId: string,
@@ -755,7 +762,7 @@ export async function listVehicleSlice(
   size:  number,
 ): Promise<SyncVehicle[]> {
   const all = await prisma.vehicle.findMany({
-    where:   { organisationId: orgId, deviceId: { startsWith: 'wialon:' } },
+    where:   { organisationId: orgId, isActive: true, deviceId: { startsWith: 'wialon:' } },
     select:  { id: true, deviceId: true, registrationPlate: true },
     orderBy: { id: 'asc' },        // stable across cycles; plate can be edited
   })
