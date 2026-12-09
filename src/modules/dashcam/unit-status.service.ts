@@ -82,9 +82,9 @@ export interface UnitStatusReport {
   organisation: { id: string; name: string; code: string } | null
   generatedAt:  string
   /**
-   * How old the OFFLINE cameras' last-connected times are — the nightly
-   * sweep's work. Not the newest row in the table: an online camera's row is
-   * rewritten on every view, so that would always read "just now".
+   * The OLDEST reading behind the offline cameras' dates, so the screen can
+   * say how stale the column may be. Deliberately the worst case: a newest
+   * would be made fresh by any single camera read a moment ago.
    */
   sweptAt:      string | null
   /**
@@ -102,6 +102,25 @@ export interface UnitStatusReport {
     fitted: number; notFitted: number
     vssOnline: number; vssQuiet: number; vssStale: number; vssNever: number
   }
+}
+
+
+/**
+ * How old the offline cameras' dates may be: the OLDEST reading among the
+ * cameras that are offline right now, or among everything when VSS cannot say
+ * which are which.
+ *
+ * The worst case on purpose. A newest would be lifted by any single camera
+ * read a moment ago — seen on 9 Dec 2026, when 27 cameras stamped at 14:47
+ * dropped offline and made the page claim 14:47 while three hundred others
+ * still carried the 12:07 reading.
+ */
+export function oldestReading(
+  stored: ReadonlyArray<{ deviceId: string; checkedAt: Date }>,
+  offlineNow: ReadonlySet<string>,
+): Date | null {
+  const rows = offlineNow.size > 0 ? stored.filter((r) => offlineNow.has(r.deviceId)) : stored
+  return rows.reduce<Date | null>((a, r) => (a == null || r.checkedAt < a ? r.checkedAt : a), null)
 }
 
 /**
@@ -189,18 +208,19 @@ export async function unitStatus(
     logger.warn({ err, orgId }, 'Unit status: no stored VSS readings — last-connected left blank')
   }
   const storedBy = new Map(stored.map((r) => [r.deviceId, r]))
-  /* How old the OFFLINE cameras' times are, which is the only thing `sweptAt`
-     can honestly describe. An online camera's row is rewritten every time
-     anyone opens this page (stampOnline), so the newest checked_at of ALL
-     rows is always a few seconds ago — it would make the offline times look
-     fresh when they are still the night's. Counting only the cameras that are
-     offline right now leaves it saying what it means. */
+  /* How old the OFFLINE cameras' dates may be — the WORST case, not the best.
+     Two earlier attempts at this were both wrong:
+       · newest checked_at of all rows: stamping rewrites online rows on every
+         view, so it always read "just now".
+       · newest checked_at among offline rows: a camera read minutes ago and
+         dropped since makes the whole column look fresh while three hundred
+         others still carry the night's reading. Seen on 9 Dec 2026 — 27
+         cameras stamped at 14:47 went offline, and the page claimed 14:47
+         while everything else was from 12:07.
+     The oldest reading is the only one that cannot overstate: the dates on
+     screen are at worst this old. */
   const offlineNow = new Set(devices.filter((d) => d.accessMode < 1).map((d) => d.deviceId))
-  const sweptAt = stored.reduce<Date | null>(
-    (a, r) => (offlineNow.size > 0 && !offlineNow.has(r.deviceId) ? a
-      : a == null || r.checkedAt > a ? r.checkedAt : a),
-    null,
-  )
+  const sweptAt = oldestReading(stored, offlineNow)
 
   const rows: UnitStatusRow[] = vehicles.map((v) => {
     const conn = connectionStatus(v.deviceId)

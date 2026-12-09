@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect } from 'vitest'
-import { dotFor, onlineFromAccessMode, STALE_DAYS } from '../../src/modules/dashcam/unit-status.service.js'
+import { dotFor, oldestReading, onlineFromAccessMode, STALE_DAYS } from '../../src/modules/dashcam/unit-status.service.js'
 
 const now = Date.parse('2026-12-09T09:00:00+03:00')
 const ago = (days: number) => new Date(now - days * 86_400_000)
@@ -68,5 +68,44 @@ describe('onlineFromAccessMode', () => {
 
   it('leaves the dot Unknown for a camera VSS cannot speak for', () => {
     expect(dotFor(onlineFromAccessMode(0), null, Date.now())).toBe('unknown')
+  })
+})
+
+/*
+ * What the screen says about how stale the Last connected column is. The real
+ * failure this guards (9 Dec 2026): 27 cameras were stamped at 14:47 and then
+ * went offline, and a "newest" rule had the page claim 14:47 while three
+ * hundred other offline cameras still carried the 12:07 reading.
+ */
+describe('oldestReading', () => {
+  const row = (deviceId: string, at: string) => ({ deviceId, checkedAt: new Date(at) })
+  const seed = '2026-12-09T09:07:00Z'
+  const recent = '2026-12-09T11:47:00Z'
+
+  it('reports the oldest reading, not the newest', () => {
+    const stored = [row('a', seed), row('b', recent)]
+    const got = oldestReading(stored, new Set(['a', 'b']))
+    expect(got?.toISOString()).toBe(new Date(seed).toISOString())
+  })
+
+  it('a camera read minutes ago does not make the column look fresh', () => {
+    const stored = [row('justRead', recent), ...Array.from({ length: 300 }, (_, i) => row(`old${i}`, seed))]
+    const offline = new Set(stored.map((r) => r.deviceId))
+    expect(oldestReading(stored, offline)?.toISOString()).toBe(new Date(seed).toISOString())
+  })
+
+  it('ignores cameras that are online, whose rows are rewritten on every view', () => {
+    const stored = [row('onlineNow', '2026-12-09T12:43:00Z'), row('offline', seed)]
+    expect(oldestReading(stored, new Set(['offline']))?.toISOString()).toBe(new Date(seed).toISOString())
+  })
+
+  // VSS unreachable: nothing is known to be offline, so every row counts.
+  it('falls back to every row when nothing is known to be offline', () => {
+    const stored = [row('a', seed), row('b', recent)]
+    expect(oldestReading(stored, new Set())?.toISOString()).toBe(new Date(seed).toISOString())
+  })
+
+  it('is null when there is nothing stored', () => {
+    expect(oldestReading([], new Set(['a']))).toBeNull()
   })
 })
