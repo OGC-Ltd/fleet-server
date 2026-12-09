@@ -31,7 +31,7 @@ vi.mock('../../src/providers/vss/index.js', async (orig) => {
 })
 
 import { prismaMock } from '../helpers/prisma.mock.js'
-const { sweepLastSeen } = await import('../../src/modules/dashcam/vss-last-seen.js')
+const { sweepLastSeen, stampOnline, resetStampThrottle } = await import('../../src/modules/dashcam/vss-last-seen.js')
 
 const device = (deviceId: string, accessMode: number) =>
   ({ deviceId, name: `cam ${deviceId}`, plate: `K ${deviceId}`, channels: [], accessMode })
@@ -43,6 +43,8 @@ beforeEach(() => {
   prismaMock.$queryRaw.mockResolvedValue([{ ok: true }])
   prismaMock.vssDeviceStatus.findMany.mockResolvedValue([] as never)
   prismaMock.vssDeviceStatus.upsert.mockResolvedValue({} as never)
+  prismaMock.$executeRaw.mockResolvedValue(0 as never)
+  resetStampThrottle()
 })
 
 describe('sweepLastSeen', () => {
@@ -112,5 +114,47 @@ describe('the report when the sweep has never run', () => {
     expect(out.sweptAt).toBeNull()
     expect(out.rows[0]!.vssLastOnlineAt).toBeNull()
     expect(out.rows[0]!.trackerLastAt).toBe('2026-12-09T06:00:00.000Z')
+  })
+})
+
+/*
+ * Looking at the Unit Status report records whichever cameras are online at
+ * that moment (operator, 9 Dec 2026). It is free — the bulk list already said
+ * so — and it is what keeps a camera that comes up at midday from waiting
+ * until 03:00 to be noticed.
+ */
+describe('stampOnline', () => {
+  it('records the connected cameras and ignores the rest', async () => {
+    const n = await stampOnline([device('a', 5), device('b', -1), device('c', 4), device('d', 0)])
+    expect(n).toBe(2)
+    expect(prismaMock.$executeRaw).toHaveBeenCalledTimes(1)
+  })
+
+  it('writes nothing when none are connected', async () => {
+    expect(await stampOnline([device('b', -1), device('d', 0)])).toBe(0)
+    expect(prismaMock.$executeRaw).not.toHaveBeenCalled()
+  })
+
+  // A page refreshed every few seconds must not rewrite the same rows each time.
+  it('throttles repeat calls', async () => {
+    const now = () => 1_000_000
+    expect(await stampOnline([device('a', 5)], { now })).toBe(1)
+    expect(await stampOnline([device('a', 5)], { now })).toBe(0)
+    expect(prismaMock.$executeRaw).toHaveBeenCalledTimes(1)
+  })
+
+  it('writes again once the throttle has passed', async () => {
+    let t = 1_000_000
+    expect(await stampOnline([device('a', 5)], { now: () => t })).toBe(1)
+    t += 61_000
+    expect(await stampOnline([device('a', 5)], { now: () => t })).toBe(1)
+    expect(prismaMock.$executeRaw).toHaveBeenCalledTimes(2)
+  })
+
+  // The report calls this without awaiting it: a failed write is a log, never
+  // a failed page. Includes the table not existing yet.
+  it('never throws when the write fails', async () => {
+    prismaMock.$executeRaw.mockRejectedValue(new Error('relation does not exist') as never)
+    await expect(stampOnline([device('a', 5)])).resolves.toBe(0)
   })
 })

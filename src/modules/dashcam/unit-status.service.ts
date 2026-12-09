@@ -36,6 +36,13 @@
  *                   plate reads as not fitted.
  *   vssOnline       accessMode from the cached bulk device list — live, one
  *                   call for the whole account.
+ *                   Looking at this report also RECORDS the cameras that are
+ *                   online while you look (stampOnline), so one that comes up
+ *                   at midday is kept without waiting for 03:00. It costs no
+ *                   extra VSS call — the bulk list already said so. An offline
+ *                   camera cannot be helped this way: the list carries no
+ *                   dates, so its last-connected time still comes from the
+ *                   nightly per-device sweep.
  *   vssLastOnlineAt the nightly sweep's stored reading (vss-last-seen). NOT
  *                   live: `sweptAt` says how old it is, and the screen shows
  *                   that so nobody reads it as now.
@@ -47,6 +54,7 @@ import { logger } from '../../lib/logger.js'
 import { connectionStatus } from '../../lib/connection-state.js'
 import { devicesFetchedAt, listDevices, vssAvailable } from '../../providers/vss/index.js'
 import { matchDevice } from './vss-match.js'
+import { stampOnline } from './vss-last-seen.js'
 
 /** Over this with no VSS connection and the camera reads as long gone. */
 export const STALE_DAYS = 7
@@ -73,7 +81,11 @@ export interface UnitStatusRow {
 export interface UnitStatusReport {
   organisation: { id: string; name: string; code: string } | null
   generatedAt:  string
-  /** When the stored VSS readings were last refreshed; null = never swept. */
+  /**
+   * How old the OFFLINE cameras' last-connected times are — the nightly
+   * sweep's work. Not the newest row in the table: an online camera's row is
+   * rewritten on every view, so that would always read "just now".
+   */
   sweptAt:      string | null
   /**
    * When the LIVE device list was actually fetched from VSS. It is cached for
@@ -158,6 +170,13 @@ export async function unitStatus(
     }
   }
 
+  /* Keep what this call already learned: every camera online right now has
+     "last connected = now", and that is free. Deliberately NOT awaited — the
+     report must not wait on a write, nor fail because one failed. */
+  if (vssReachable && devices.length > 0) {
+    void stampOnline(devices).catch(() => {})
+  }
+
   // The sweep's table may not be there yet (migration not applied, or this
   // deployed ahead of it). That is a missing COLUMN of the report, not a
   // failed report: the rest still answers and `sweptAt` stays null.
@@ -170,7 +189,18 @@ export async function unitStatus(
     logger.warn({ err, orgId }, 'Unit status: no stored VSS readings — last-connected left blank')
   }
   const storedBy = new Map(stored.map((r) => [r.deviceId, r]))
-  const sweptAt = stored.reduce<Date | null>((a, r) => (a == null || r.checkedAt > a ? r.checkedAt : a), null)
+  /* How old the OFFLINE cameras' times are, which is the only thing `sweptAt`
+     can honestly describe. An online camera's row is rewritten every time
+     anyone opens this page (stampOnline), so the newest checked_at of ALL
+     rows is always a few seconds ago — it would make the offline times look
+     fresh when they are still the night's. Counting only the cameras that are
+     offline right now leaves it saying what it means. */
+  const offlineNow = new Set(devices.filter((d) => d.accessMode < 1).map((d) => d.deviceId))
+  const sweptAt = stored.reduce<Date | null>(
+    (a, r) => (offlineNow.size > 0 && !offlineNow.has(r.deviceId) ? a
+      : a == null || r.checkedAt > a ? r.checkedAt : a),
+    null,
+  )
 
   const rows: UnitStatusRow[] = vehicles.map((v) => {
     const conn = connectionStatus(v.deviceId)
