@@ -50,6 +50,7 @@
 import { prisma } from '../../lib/prisma.js'
 import { logger } from '../../lib/logger.js'
 import { normalisePlate } from '../../providers/wialon/wialon.unit-name.js'
+import { MACHINE_FACTORY_TO_ORG } from '../../providers/raifactorysuite/raifactorysuite.machine-sync.js'
 
 /**
  * A factory the provider serves: who runs it, what to call it in a sentence,
@@ -189,16 +190,51 @@ export const SUGAR_GATES: string[] = Object.entries(FACTORIES)
   .map(([code]) => code)
 
 /**
+ * Who an ALERT from each factory goes to: every factory above, plus the sites
+ * whose alerts have an operator although the site is not in FACTORIES.
+ *
+ * Mufindi Paper Mills is Kasulu's mill. FactorySuite pushes its alerts (tractor
+ * overdue, driver blocked, …) like any other site's, and until 9 Dec 2026 every
+ * one was dropped as "Provider alert for an unmapped factory". Adding the mill
+ * to FACTORIES would do more than route its alerts: Kasulu would become the
+ * operator of record for every dispatch, movement and sale there by a unit we
+ * do not hold, and the entry needs a gate coordinate and a cargo nobody has
+ * given. An alert is a statement about the site, so its operator is enough.
+ *
+ * The pairing is the machine register's, imported rather than restated, so the
+ * two cannot disagree.
+ */
+export const ALERT_FACTORY_TO_ORG: Record<string, string> = {
+  ...MACHINE_FACTORY_TO_ORG,
+  ...FACTORY_TO_ORG,
+}
+
+/**
  * Cached because it is asked once per event on a hot path and the answer
  * cannot change without a deploy. A null is cached too: an unmapped factory
  * must not re-query for every one of its events.
  */
-const orgIdCache = new Map<string, string | null>()
+const orgIdCache      = new Map<string, string | null>()
+const alertOrgIdCache = new Map<string, string | null>()
 
+/** The factory's operator, for events: FACTORIES only. */
 export async function resolveOrgId(factoryCode: string): Promise<string | null> {
-  if (orgIdCache.has(factoryCode)) return orgIdCache.get(factoryCode) ?? null
-  const code = FACTORY_TO_ORG[factoryCode]
-  if (!code) { orgIdCache.set(factoryCode, null); return null }
+  return operatorOf(factoryCode, FACTORY_TO_ORG, orgIdCache)
+}
+
+/** The factory's operator, for alerts: FACTORIES and the alert-only sites. */
+export async function resolveAlertOrgId(factoryCode: string): Promise<string | null> {
+  return operatorOf(factoryCode, ALERT_FACTORY_TO_ORG, alertOrgIdCache)
+}
+
+async function operatorOf(
+  factoryCode: string,
+  table:       Record<string, string>,
+  cache:       Map<string, string | null>,
+): Promise<string | null> {
+  if (cache.has(factoryCode)) return cache.get(factoryCode) ?? null
+  const code = table[factoryCode]
+  if (!code) { cache.set(factoryCode, null); return null }
   const org = await prisma.organisation.findUnique({ where: { code }, select: { id: true } })
   if (!org) {
     // Mapped to an organisation that is not in the database — a typo in the
@@ -207,7 +243,7 @@ export async function resolveOrgId(factoryCode: string): Promise<string | null> 
     // different mistake.
     logger.warn({ factoryCode, orgCode: code }, 'Factory maps to an organisation code that does not exist')
   }
-  orgIdCache.set(factoryCode, org?.id ?? null)
+  cache.set(factoryCode, org?.id ?? null)
   return org?.id ?? null
 }
 
