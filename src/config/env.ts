@@ -625,6 +625,27 @@ const schema = z.object({
   // searches run back to back for minutes; widen it here if refusals persist.
   VSS_SEARCH_GAP_MS: z.coerce.number().int().min(2_000).max(120_000).optional().default(10_000),
 
+  // ── gpsiot.net ("NTSA"), the Menengai NTSA-approved tracker platform ──────
+  // A SECOND telemetry source beside Wialon. Keys are namespaced
+  // (device_id / external_id both "gpsiot:…") so sync-wialon, whose
+  // deactivation is scoped to "wialon:", can never touch these vehicles.
+  // Our client allowlists read-only paths: the same credential can otherwise
+  // send GPRS commands to trackers and delete assets.
+  GPSIOT_BASE_URL: z.string().optional().default('https://api.gpsiot.net'),
+  GPSIOT_KEY: z.string().optional().default(''),
+  GPSIOT_SECRET: z.string().optional().default(''),
+  GPSIOT_TIMEOUT_MS: z.coerce.number().int().min(5_000).max(120_000).optional().default(60_000),
+  // GPSDateTime on the live feed is this zone, measured 2026-12-02 (the docs
+  // never say). Windows' own name for it is what the Trip endpoints want.
+  GPSIOT_TIMEZONE: z.string().optional().default('Africa/Nairobi'),
+  GPSIOT_WINDOWS_TZ: z.string().optional().default('E. Africa Standard Time'),
+  // Ingest switch. OFF by default: deploying changes nothing until it is set.
+  GPSIOT_SYNC: z.enum(['apply', 'off']).optional().default('off'),
+  // Its own cadence, independent of POLL_INTERVAL_MS. The live feed is one
+  // call; only units that moved cost a history call, capped per cycle. Five
+  // minutes keeps that well inside the endpoint's 30/min.
+  GPSIOT_POLL_MS: z.coerce.number().int().min(60_000).max(3_600_000).optional().default(300_000),
+
   // Pump price for costing the fuel ledger (analytics/fuel-cost). NOTHING in
   // the schema records what fuel cost — a filling stores litres, not money —
   // so cost is always litres × a price supplied here, and the endpoint echoes

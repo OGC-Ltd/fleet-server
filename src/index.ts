@@ -5,6 +5,8 @@ import { acquireLeaderLock, type LeaderLock } from './lib/leader-lock.js'
 import { logger } from './lib/logger.js'
 import { flushTelemetry } from './lib/tracing.js'
 import { startPoller } from './lib/poller.js'
+import { GpsiotAdapter } from './providers/gpsiot/gpsiot.adapter.js'
+import { gpsiotAvailable } from './providers/gpsiot/gpsiot.client.js'
 import { startDbFollower } from './lib/db-follower.js'
 import { startTelemetryWorker }     from './lib/workers/telemetry.worker.js'
 import { startNotificationWorker }  from './lib/workers/notification.worker.js'
@@ -132,6 +134,22 @@ async function main() {
     : { stop: () => {}, flush: async () => {} }
   if (!env.POLL_ENABLED) logger.warn('POLL_ENABLED=false — telemetry poller/sim NOT started (API-only instance)')
 
+  // MENENGAI's NTSA speed limiters and light-vehicle trackers, from gpsiot.net
+  // (operator, 2026-12-02). A SECOND, independent poller: its own loop, its own
+  // cadence, its own failures. It cannot disturb the Wialon loop above, and its
+  // vehicles are keyed `gpsiot:` so neither provider can write the other's rows.
+  //
+  // OFF unless GPSIOT_SYNC=apply, so deploying this changes nothing until it is
+  // switched on; unsetting it and restarting stops it with no data loss.
+  const gpsiotPoller = env.POLL_ENABLED && env.GPSIOT_SYNC === 'apply' && gpsiotAvailable()
+    ? startPoller(new GpsiotAdapter(), { intervalMs: env.GPSIOT_POLL_MS, startDelayMs: 30_000 })
+    : { stop: () => {}, flush: async () => {} }
+  if (env.GPSIOT_SYNC === 'apply' && !gpsiotAvailable()) {
+    logger.warn('GPSIOT_SYNC=apply but gpsiot is not configured — poller NOT started')
+  } else if (env.GPSIOT_SYNC === 'apply' && env.POLL_ENABLED) {
+    logger.info({ everyMs: env.GPSIOT_POLL_MS }, 'gpsiot poller started')
+  }
+
   // RaiFactorySuite's alerts and dispatches arrive by WEBHOOK; this loop is the
   // reconcile safety net for the deliveries their sender retries a few times
   // and then drops. Independent of POLL_ENABLED: an API-only instance still
@@ -184,6 +202,7 @@ async function main() {
   const shutdown = async (signal: string) => {
     logger.info({ signal }, 'Shutdown signal received')
     poller.stop()
+    gpsiotPoller.stop()
     raiFactorySuite.stop()
     await retention.stop().catch((err) => logger.warn({ err }, 'Retention sweep shutdown failed'))
     await fuelSync.stop().catch((err) => logger.warn({ err }, 'Fuel sync shutdown failed'))
