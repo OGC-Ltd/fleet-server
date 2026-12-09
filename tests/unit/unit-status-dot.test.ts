@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect } from 'vitest'
-import { dotFor, STALE_DAYS } from '../../src/modules/dashcam/unit-status.service.js'
+import { dotFor, onlineFromAccessMode, STALE_DAYS } from '../../src/modules/dashcam/unit-status.service.js'
 
 const now = Date.parse('2026-12-09T09:00:00+03:00')
 const ago = (days: number) => new Date(now - days * 86_400_000)
@@ -37,5 +37,36 @@ describe('dotFor', () => {
   it('reads a unit we have heard from but have no connection flag for', () => {
     expect(dotFor(null, ago(1), now)).toBe('quiet')
     expect(dotFor(null, ago(30), now)).toBe('stale')
+  })
+})
+
+describe('onlineFromAccessMode', () => {
+  // VSS §8.5. Measured on the live account 9 Dec 2026: connected cameras
+  // answered 4 and 5, not 1 — the number names the link type, so anything
+  // >= 1 is connected.
+  it('treats any mode of 1 or more as connected', () => {
+    expect(onlineFromAccessMode(1)).toBe(true)
+    expect(onlineFromAccessMode(4)).toBe(true)
+    expect(onlineFromAccessMode(5)).toBe(true)
+  })
+
+  it('treats -1 as not connected', () => {
+    expect(onlineFromAccessMode(-1)).toBe(false)
+  })
+
+  // The bug this replaced: 0 became `false`, so the page said a camera was
+  // offline when VSS had only said it did not know.
+  it('treats 0 as unknown, never as offline', () => {
+    expect(onlineFromAccessMode(0)).toBeNull()
+  })
+
+  it('treats a missing or unreadable mode as unknown', () => {
+    expect(onlineFromAccessMode(null)).toBeNull()
+    expect(onlineFromAccessMode(undefined)).toBeNull()
+    expect(onlineFromAccessMode(Number.NaN)).toBeNull()
+  })
+
+  it('leaves the dot Unknown for a camera VSS cannot speak for', () => {
+    expect(dotFor(onlineFromAccessMode(0), null, Date.now())).toBe('unknown')
   })
 })
