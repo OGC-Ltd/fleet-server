@@ -45,7 +45,7 @@ import { Prisma } from '../../../generated/prisma/client.js'
 import { prisma } from '../../lib/prisma.js'
 import { logger } from '../../lib/logger.js'
 import { connectionStatus } from '../../lib/connection-state.js'
-import { listDevices, vssAvailable } from '../../providers/vss/index.js'
+import { devicesFetchedAt, listDevices, vssAvailable } from '../../providers/vss/index.js'
 import { matchDevice } from './vss-match.js'
 
 /** Over this with no VSS connection and the camera reads as long gone. */
@@ -75,6 +75,12 @@ export interface UnitStatusReport {
   generatedAt:  string
   /** When the stored VSS readings were last refreshed; null = never swept. */
   sweptAt:      string | null
+  /**
+   * When the LIVE device list was actually fetched from VSS. It is cached for
+   * ten minutes, so this is older than `generatedAt` and is the honest answer
+   * to "how current is the Camera column".
+   */
+  vssListAt:    string | null
   /** VSS could not be reached, so the dashcam columns are unknown, not "no". */
   vssReachable: boolean
   rows:         UnitStatusRow[]
@@ -84,6 +90,17 @@ export interface UnitStatusReport {
     fitted: number; notFitted: number
     vssOnline: number; vssQuiet: number; vssStale: number; vssNever: number
   }
+}
+
+/**
+ * VSS §8.5 access mode → connected, not connected, or genuinely unknown.
+ * `>= 1` is connected (the number says which link type), `-1` is not
+ * connected and `0` means VSS does not know. Reading a 0 as `false` reported
+ * a camera offline on VSS's own shrug, so it answers null.
+ */
+export function onlineFromAccessMode(mode: number | null | undefined): boolean | null {
+  if (mode == null || mode === 0 || Number.isNaN(mode)) return null
+  return mode >= 1
 }
 
 /** Where a timestamp falls: now, recent, or too long ago. */
@@ -160,7 +177,7 @@ export async function unitStatus(
     const tLast = lastFix.get(v.id) ?? null
     const device = vssReachable ? matchDevice(devices, [v.registrationPlate, v.name]) : null
     const keep = device ? storedBy.get(device.deviceId) ?? null : null
-    const vssOnline = device ? device.accessMode >= 1 : null
+    const vssOnline = device ? onlineFromAccessMode(device.accessMode) : null
     const vssLast = vssOnline ? new Date(now) : keep?.lastOnlineAt ?? null
     return {
       vehicleId:       v.id,
@@ -185,6 +202,7 @@ export async function unitStatus(
     organisation: org,
     generatedAt:  new Date(now).toISOString(),
     sweptAt:      sweptAt?.toISOString() ?? null,
+    vssListAt:    vssReachable ? devicesFetchedAt()?.toISOString() ?? null : null,
     vssReachable,
     rows,
     totals: {

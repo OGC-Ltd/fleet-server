@@ -293,6 +293,16 @@ export async function listDevices(): Promise<VssDevice[]> {
 }
 
 /**
+ * When the cached device list was actually fetched, or null before the first
+ * fetch. A caller that shows "online now" needs this: the list is up to
+ * DEVICE_TTL_MS old, so the time of the REQUEST would overstate how fresh the
+ * state is by as much as ten minutes.
+ */
+export function devicesFetchedAt(): Date | null {
+  return devices ? new Date(devices.at) : null
+}
+
+/**
  * What VSS knows about a device's connection (API §3.4, §8.5). The same call
  * also carries when it was last seen, which the unit's Faults tab shows:
  *
