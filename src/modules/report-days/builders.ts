@@ -14,6 +14,11 @@
  *  · unitdays (Night driving, Vehicle utilization): each unit's distance, time
  *    and fuel over the day, its first hours, and the night that starts it
  *    (the page's summariseWindows, unit-day.ts).
+ *  · movements (Movements): the day's movement sheet, 00:00 to 24:00.
+ *
+ * And the reports the server works out over a whole period, held as their
+ * last 7 days in one go (registerWeekBuilder): Fuel Consumption Rate, Alarm
+ * Distribution, Probe Disconnection.
  */
 
 import { prisma } from '../../lib/prisma.js'
@@ -25,7 +30,11 @@ import { reportDb } from '../../lib/report-db.js'
 import { getVehicleDaySeries } from '../telemetry/telemetry.service.js'
 import { cachedDay, settled } from '../telemetry/day-series-cache.js'
 import { decodeColumns, summariseWindows, type Ping as UnitPing, type WindowSum } from './unit-day.js'
-import { registerDayBuilder } from './report-days.js'
+import { registerDayBuilder, registerWeekBuilder } from './report-days.js'
+import { fuelConsumptionRate, alarmDistribution } from '../reports/range-reports.service.js'
+import { getProbeReport } from '../reports/probe-disconnection.service.js'
+import { buildTatFuelDay, type TatFuelReport } from '../reports/tat-fuel-report.service.js'
+import { getMovementReport, countRows, type MovementReport } from '../reports/movement-report.service.js'
 
 const HARSH = ['HARSH_ACCELERATION', 'HARSH_BRAKING']
 /** An overspeed counts in the report when it lasts longer than this (new-ui lib/fleetReports). */
@@ -206,4 +215,42 @@ registerDayBuilder<UnitDays>({
   scope: (d, ids) => Object.fromEntries(Object.entries(d).filter(([id]) => ids.has(id))),
   // The night that starts on a day ends at 04:00 the next morning
   reachMs: NIGHT.end * HOUR,
+})
+
+/* ── Movements ──────────────────────────────────────────────────────────── */
+
+/**
+ * The day's movement sheet, as GET /reports/movements?from&to answers it for
+ * the whole fleet day (the Movements tab's default: each day, 00:00 to 24:00),
+ * today's up to the build. Each unit's distance and fuel on it come from the
+ * unitdays day.
+ */
+export async function buildMovementsDay(orgId: string, day: string, upTo: number): Promise<MovementReport> {
+  const { from, to } = dayWindow(day)
+  return getMovementReport(orgId, { from, to: Math.min(to, upTo) }, null, upTo)
+}
+
+registerDayBuilder<MovementReport>({
+  report: 'movements',
+  build: buildMovementsDay,
+  scope: (r, ids) => {
+    const groups = r.groups.map((g) => ({ ...g, rows: g.rows.filter((x) => ids.has(x.vehicleId)) })).filter((g) => g.rows.length)
+    return { ...r, groups, counts: countRows(groups) }
+  },
+})
+
+/* ── Reports worked out over the whole period: held as the last 7 days ──── */
+
+registerWeekBuilder({ report: 'fuelConsumption', build: (orgId, from, to) => fuelConsumptionRate(orgId, null, from, to) })
+registerWeekBuilder({ report: 'alarmDist', build: (orgId, from, to) => alarmDistribution(orgId, null, from, to) })
+// The probe report reads every unit's fuel level over the period (~36 s for a big fleet): hourly
+registerWeekBuilder({ report: 'probes', build: (orgId, from, to) => getProbeReport(orgId, from, to, null), everyMs: 60 * 60_000 })
+
+/* ── TAT and Fuel: the day as GET /reports/tat-fuel?day answers it, read by that route itself ── */
+registerDayBuilder<TatFuelReport>({
+  report: 'tatFuel',
+  // Built without the held day, so a held day never feeds its own next build
+  build: (orgId, day) => buildTatFuelDay(orgId, day),
+  scope: (d) => d,
+  serverOnly: true,
 })

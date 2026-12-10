@@ -107,3 +107,43 @@ export async function dropOld(report: string, orgId: string, now = Date.now()): 
   const old = [1, 2, 3].map((i) => dayKey(report, orgId, fleetDayOf(first - i * DAY + 12 * 3_600_000)))
   try { return await redis.del(...old) } catch { return 0 }
 }
+
+/* ── Held weeks ────────────────────────────────────────────────────────────
+ * A report the server works out over a whole period in one go (Fuel
+ * Consumption Rate, Alarm Distribution, ...) is held as its last 7 fleet days,
+ * today included, in one entry, built again on the pass. The day the period
+ * starts on moves at midnight, so the oldest day drops out at the first pass
+ * of a new day. */
+
+/** One report's answer over its last 7 fleet days. */
+export interface HeldWeek<T = unknown> { from: string; to: string; builtAt: number; data: T }
+
+export const weekKey = (report: string, orgId: string) => `rweek:v1:${report}:${orgId}`
+
+/** The last 7 fleet days at `now`, today included: the reports' default period. */
+export function weekOf(now = Date.now()): { from: string; to: string } {
+  const days = windowDays(now)
+  return { from: days[days.length - 7]!, to: days[days.length - 1]! }
+}
+
+export async function readWeek<T>(report: string, orgId: string): Promise<HeldWeek<T> | null> {
+  const redis = getCacheRedis()
+  if (!redis) return null
+  try {
+    const raw = await redis.getBuffer(weekKey(report, orgId))
+    return raw ? JSON.parse((await gunzip(raw)).toString('utf8')) as HeldWeek<T> : null
+  } catch (err) {
+    logger.warn({ err, report, orgId }, 'report days: week read failed')
+    return null
+  }
+}
+
+export async function keepWeek<T>(report: string, orgId: string, held: HeldWeek<T>): Promise<void> {
+  const redis = getCacheRedis()
+  if (!redis) return
+  try {
+    await redis.set(weekKey(report, orgId), await gzip(JSON.stringify(held)), 'EX', 2 * 86_400)
+  } catch (err) {
+    logger.warn({ err, report, orgId }, 'report days: week write failed')
+  }
+}

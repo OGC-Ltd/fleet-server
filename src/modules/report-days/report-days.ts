@@ -13,7 +13,7 @@ import { logger } from '../../lib/logger.js'
 import { env } from '../../config/env.js'
 import { getCacheRedis } from '../../lib/redis.js'
 import { dayWindow } from '../dashcam/fleet-day.js'
-import { windowDays, heldMeta, keepDay, dropOld, settledAt } from './report-days.store.js'
+import { windowDays, heldMeta, keepDay, dropOld, settledAt, weekOf, readWeek, keepWeek } from './report-days.store.js'
 
 /** How one report's day is built, and what of it a user limited to some vehicles may see. */
 export interface DayBuilder<T = unknown> {
@@ -24,6 +24,8 @@ export interface DayBuilder<T = unknown> {
   scope(data: T, vehicleIds: ReadonlySet<string>): T
   /** How far past its end a day's data reaches (ms): a night runs into the next morning. */
   reachMs?: number
+  /** Read only by the server's own route for the report, never served by GET /report-days. */
+  serverOnly?: boolean
 }
 
 const builders = new Map<string, DayBuilder>()
@@ -33,6 +35,27 @@ export function registerDayBuilder<T>(b: DayBuilder<T>): void {
 }
 export const dayBuilder = (report: string): DayBuilder | undefined => builders.get(report)
 export const dayReports = (): string[] => [...builders.keys()]
+
+/** A report worked out over a whole period at once, held as its last 7 fleet days (report-days.store HeldWeek). */
+export interface WeekBuilder<T = unknown> {
+  report: string
+  /** The answer over the fleet days `from` to `to`, both included, for the whole organisation. */
+  build(orgId: string, from: string, to: string): Promise<T>
+  /** How long a held week serves before it is built again; at least the pass interval. */
+  everyMs?: number
+}
+const weekBuilders = new Map<string, WeekBuilder>()
+export function registerWeekBuilder<T>(b: WeekBuilder<T>): void {
+  weekBuilders.set(b.report, b as WeekBuilder)
+}
+export const weekBuilder = (report: string): WeekBuilder | undefined => weekBuilders.get(report)
+export const weekReports = (): string[] => [...weekBuilders.keys()]
+
+/** Whether a held week is to be built again: another period (a new day), or older than its interval. */
+export const weekDue = (held: { from: string; to: string; builtAt: number } | null, now: number, everyMs: number) => {
+  const want = weekOf(now)
+  return !held || held.from !== want.from || held.to !== want.to || now - held.builtAt >= everyMs
+}
 
 /**
  * What a pass should build for one report and organisation: today always; a
@@ -84,6 +107,25 @@ export async function runPass(now = Date.now(), only: string[] | null = null): P
       }
     }
   }
+  for (const report of only ?? weekReports()) {
+    const w = weekBuilders.get(report)
+    if (!w) continue
+    const every = Math.max(w.everyMs ?? 0, (env.REPORT_DAYS_EVERY_MIN - 1) * 60_000)
+    for (const org of orgs) {
+      if (!weekDue(await readWeek(report, org.id), Date.now(), every)) continue
+      const at = Date.now()
+      const { from, to } = weekOf(at)
+      try {
+        await keepWeek(report, org.id, { from, to, builtAt: at, data: await w.build(org.id, from, to) })
+        built++
+        const ms = Date.now() - at
+        if (ms >= 5_000) logger.info({ report, org: org.code, from, to, ms }, 'report days: slow week build')
+      } catch (err) {
+        failed++
+        logger.warn({ err, report, org: org.code }, 'report days: week build failed')
+      }
+    }
+  }
   return { built, failed, dropped, ms: Date.now() - started }
 }
 
@@ -107,7 +149,7 @@ export function startReportDays(): { stop(): void } {
       const got = await redis.set(LOCK, String(process.pid), 'PX', every, 'NX').catch(() => null)
       if (got !== 'OK') return
       const r = await runPass()
-      logger.info({ ...r, reports: dayReports() }, 'report days: pass done')
+      logger.info({ ...r, reports: dayReports(), weeks: weekReports() }, 'report days: pass done')
       await redis.del(LOCK).catch(() => {})
     } catch (err) {
       logger.warn({ err }, 'report days: pass failed')
