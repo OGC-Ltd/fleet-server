@@ -73,6 +73,34 @@ export interface DashcamHealthRow {
   daysDriven:       number
 }
 
+/**
+ * Where a fitted camera stands, for the report's full list (`cameras`):
+ *
+ *   ONLINE    VSS has it connected now.
+ *   WORKING   off now (the ignition), but it sent an alarm within SEEN_DAYS.
+ *   QUIET     alive, but nothing sent within QUIET_DAYS while the unit drove.
+ *   NOT_SEEN  not connected and no alarm within SEEN_DAYS: stopped working.
+ *
+ * The first three are working cameras; NOT_SEEN is the fault.
+ */
+export type DashcamState = 'ONLINE' | 'WORKING' | 'QUIET' | 'NOT_SEEN'
+
+export interface DashcamCameraRow {
+  vehicleId:      string
+  plate:          string
+  name:           string
+  deviceId:       string
+  channels:       number
+  accessMode:     number
+  onlineNow:      boolean
+  lastAlarmAt:    Date | null
+  daysSinceAlarm: number | null
+  daysDriven:     number
+  state:          DashcamState
+  /** ONLINE, WORKING or QUIET. */
+  working:        boolean
+}
+
 export interface DashcamHealthReport {
   generatedAt: Date
   faultDays:   number
@@ -88,6 +116,12 @@ export interface DashcamHealthReport {
   totalFaults: number
   /** Cameras alive but silent while the unit drove (QUIET) */
   totalQuiet:  number
+  /**
+   * Every fitted camera, working or not, faults first. `rows` stays the
+   * faults-and-notes list the PDF and older screens read.
+   */
+  cameras:      DashcamCameraRow[]
+  totalWorking: number
 }
 
 export async function getDashcamHealthReport(orgId: string, now = new Date()): Promise<DashcamHealthReport> {
@@ -152,6 +186,7 @@ export async function getDashcamHealthReport(orgId: string, now = new Date()): P
   const drivenMap = new Map(driven.map((r) => [r.vehicle_id, Number(r.days)]))
 
   const rows: DashcamHealthRow[] = []
+  const cameras: DashcamCameraRow[] = []
   for (const f of fitted) {
     const { v, device, lastAlarmAt } = f
     const daysDriven = drivenMap.get(v.id) ?? 0
@@ -162,6 +197,15 @@ export async function getDashcamHealthReport(orgId: string, now = new Date()): P
       !f.alive                              ? 'NOT_SEEN'
       : f.quiet && daysDriven > 0           ? 'QUIET'
       :                                       null
+    const daysSinceAlarm = lastAlarmAt ? Math.floor((now.getTime() - lastAlarmAt.getTime()) / 86_400_000) : null
+    const state: DashcamState =
+      reason ?? (device.accessMode >= 1 ? 'ONLINE' : 'WORKING')
+    cameras.push({
+      vehicleId: v.id, plate: v.registrationPlate, name: v.name,
+      deviceId: device.deviceId, channels: device.channels.length, accessMode: device.accessMode,
+      onlineNow: device.accessMode >= 1, lastAlarmAt, daysSinceAlarm, daysDriven,
+      state, working: state !== 'NOT_SEEN',
+    })
     if (!reason) continue
 
     rows.push({
@@ -186,6 +230,12 @@ export async function getDashcamHealthReport(orgId: string, now = new Date()): P
     (b.daysSinceAlarm ?? 1e6) - (a.daysSinceAlarm ?? 1e6) ||
     a.plate.localeCompare(b.plate))
 
+  const ORDER: Record<DashcamState, number> = { NOT_SEEN: 0, QUIET: 1, WORKING: 2, ONLINE: 3 }
+  cameras.sort((a, b) =>
+    ORDER[a.state] - ORDER[b.state] ||
+    (b.daysSinceAlarm ?? 1e6) - (a.daysSinceAlarm ?? 1e6) ||
+    a.plate.localeCompare(b.plate))
+
   return {
     generatedAt:      now,
     faultDays:        FAULT_DAYS,
@@ -196,5 +246,7 @@ export async function getDashcamHealthReport(orgId: string, now = new Date()): P
     totalFitted,
     totalFaults: rows.filter((r) => r.fault).length,
     totalQuiet:  rows.filter((r) => !r.fault).length,
+    cameras,
+    totalWorking: cameras.filter((c) => c.working).length,
   }
 }
