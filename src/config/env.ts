@@ -674,6 +674,12 @@ const schema = z.object({
   // process as before; so does a missing Redis, or a worker that has stopped
   // answering (lib/queues/usage-review).
   REPORT_WORKER_ENABLED: z.string().optional().default('true').transform(v => v === 'true'),
+  // Report days (modules/report-days): the report worker builds each report's
+  // last 7 fleet days and today ahead, so a report opens on what is held.
+  // 'apply' builds; 'off' builds nothing and the pages run every report live.
+  REPORT_DAYS: z.enum(['apply', 'off']).optional().default('apply'),
+  // How often today is built again, in minutes.
+  REPORT_DAYS_EVERY_MIN: z.coerce.number().int().min(5).max(120).optional().default(15),
   // Builds the worker runs side by side. Mostly waiting on Wialon, which allows
   // 100 sessions per user per IP and 15 M messages loaded across them; a
   // two-month build loads ~90 k in its own session.

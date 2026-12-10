@@ -25,6 +25,7 @@ import * as ranged from './range-reports.controller.js'
 import * as drafts from './report-drafts.controller.js'
 import { listDraftsQuerySchema, createDraftSchema, updateDraftSchema } from './report-drafts.schema.js'
 import * as filed from './report-files.controller.js'
+import { listReportDays } from '../report-days/report-days.controller.js'
 import { listReportFilesQuerySchema, createReportFileQuerySchema } from './report-files.schema.js'
 import { reportGate, getReportJob, getReportJobFile } from '../../lib/offload/report-jobs.js'
 import {
@@ -106,6 +107,9 @@ router.delete('/report-drafts/:draftId', draftUse, drafts.deleteDraft)
 router.get('/report-files', draftUse, validateQuery(listReportFilesQuerySchema), filed.listReportFiles)
 router.post('/report-files', draftUse, validateQuery(createReportFileQuerySchema), filed.createReportFile)
 router.get('/report-files/:fileId/download', draftUse, filed.downloadReportFile)
+// Report days: each report's last 7 fleet days and today, built ahead by the report worker
+// (modules/report-days), so a report opens on what is held. Whoever may run the reports.
+router.get('/report-days/:report', requireAnyPermission(['telemetry:read', 'analytics:read']), listReportDays)
 router.get('/driver-conduct/cases', conductRead, validateQuery(listCasesQuerySchema), conduct.listCases)
 router.get('/driver-conduct/cases/pending-count', conductRead, conduct.pendingCount)
 router.post('/driver-conduct/cases/found', conductRead, validateBody(foundCasesSchema), conduct.mergeFound)
