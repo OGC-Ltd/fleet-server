@@ -95,3 +95,19 @@ describe('report days: when an overspeed peaked', () => {
     expect(peakFix([{ t: 9000, speedKmh: 90, lat: 0, lng: 0 }], ep)).toBeNull()
   })
 })
+
+describe('report days: held weeks', () => {
+  it('is the last 7 fleet days, today included, moving on at midnight', async () => {
+    const { weekOf } = await import('../../src/modules/report-days/report-days.store.js')
+    expect(weekOf(NOW)).toEqual({ from: '2026-12-04', to: '2026-12-10' })
+    expect(weekOf(Date.parse('2026-12-10T21:00:00Z'))).toEqual({ from: '2026-12-05', to: '2026-12-11' })
+  })
+  it('is built again for a new day or once older than its interval', async () => {
+    const { weekDue } = await import('../../src/modules/report-days/report-days.js')
+    const held = { from: '2026-12-04', to: '2026-12-10', builtAt: NOW - 5 * 60_000 }
+    expect(weekDue(null, NOW, 15 * 60_000)).toBe(true)
+    expect(weekDue(held, NOW, 15 * 60_000)).toBe(false)
+    expect(weekDue(held, NOW + 11 * 60_000, 15 * 60_000)).toBe(true)
+    expect(weekDue(held, Date.parse('2026-12-10T21:01:00Z'), 24 * 3_600_000)).toBe(true)
+  })
+})

@@ -25,7 +25,7 @@ import * as ranged from './range-reports.controller.js'
 import * as drafts from './report-drafts.controller.js'
 import { listDraftsQuerySchema, createDraftSchema, updateDraftSchema } from './report-drafts.schema.js'
 import * as filed from './report-files.controller.js'
-import { listReportDays } from '../report-days/report-days.controller.js'
+import { listReportDays, getReportWeek } from '../report-days/report-days.controller.js'
 import { listReportFilesQuerySchema, createReportFileQuerySchema } from './report-files.schema.js'
 import { reportGate, getReportJob, getReportJobFile } from '../../lib/offload/report-jobs.js'
 import {
@@ -109,6 +109,12 @@ router.post('/report-files', draftUse, validateQuery(createReportFileQuerySchema
 router.get('/report-files/:fileId/download', draftUse, filed.downloadReportFile)
 // Report days: each report's last 7 fleet days and today, built ahead by the report worker
 // (modules/report-days), so a report opens on what is held. Whoever may run the reports.
+// A held week asks for what the report's own route asks for (above)
+const WEEK_PERMISSION: Record<string, string> = {
+  fuelConsumption: 'telemetry:read', alarmDist: 'vehicle:read', probes: 'telemetry:read',
+}
+router.get('/report-days/:report/week', (req, res, next) =>
+  requirePermission(WEEK_PERMISSION[String(req.params['report'])] ?? 'report:export')(req, res, next), getReportWeek)
 router.get('/report-days/:report', requireAnyPermission(['telemetry:read', 'analytics:read']), listReportDays)
 router.get('/driver-conduct/cases', conductRead, validateQuery(listCasesQuerySchema), conduct.listCases)
 router.get('/driver-conduct/cases/pending-count', conductRead, conduct.pendingCount)
