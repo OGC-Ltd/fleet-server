@@ -24,6 +24,8 @@ export interface DayBuilder<T = unknown> {
   scope(data: T, vehicleIds: ReadonlySet<string>): T
   /** How far past its end a day's data reaches (ms): a night runs into the next morning. */
   reachMs?: number
+  /** Read only by the server's own route for the report, never served by GET /report-days. */
+  serverOnly?: boolean
 }
 
 const builders = new Map<string, DayBuilder>()

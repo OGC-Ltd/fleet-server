@@ -19,7 +19,7 @@ export const listReportDays: RequestHandler = async (req, res, next) => {
   try {
     const report = String(req.params['report'] ?? '')
     const b = dayBuilder(report)
-    if (!b) throw new NotFoundError('No days are kept for that report')
+    if (!b || b.serverOnly) throw new NotFoundError('No days are kept for that report')
     const from = String(req.query['from'] ?? ''), to = String(req.query['to'] ?? '')
     if (!DAY_RE.test(from) || !DAY_RE.test(to) || to < from) throw new BadRequestError('from and to must be fleet days, YYYY-MM-DD, from first')
     const days = daysBetween(dayWindow(from).from, dayWindow(to).to)

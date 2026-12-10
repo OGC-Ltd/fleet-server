@@ -33,6 +33,7 @@ import { decodeColumns, summariseWindows, type Ping as UnitPing, type WindowSum 
 import { registerDayBuilder, registerWeekBuilder } from './report-days.js'
 import { fuelConsumptionRate, alarmDistribution } from '../reports/range-reports.service.js'
 import { getProbeReport } from '../reports/probe-disconnection.service.js'
+import { buildTatFuelDay, type TatFuelReport } from '../reports/tat-fuel-report.service.js'
 import { getMovementReport, countRows, type MovementReport } from '../reports/movement-report.service.js'
 
 const HARSH = ['HARSH_ACCELERATION', 'HARSH_BRAKING']
@@ -244,3 +245,12 @@ registerWeekBuilder({ report: 'fuelConsumption', build: (orgId, from, to) => fue
 registerWeekBuilder({ report: 'alarmDist', build: (orgId, from, to) => alarmDistribution(orgId, null, from, to) })
 // The probe report reads every unit's fuel level over the period (~36 s for a big fleet): hourly
 registerWeekBuilder({ report: 'probes', build: (orgId, from, to) => getProbeReport(orgId, from, to, null), everyMs: 60 * 60_000 })
+
+/* ── TAT and Fuel: the day as GET /reports/tat-fuel?day answers it, read by that route itself ── */
+registerDayBuilder<TatFuelReport>({
+  report: 'tatFuel',
+  // Built without the held day, so a held day never feeds its own next build
+  build: (orgId, day) => buildTatFuelDay(orgId, day),
+  scope: (d) => d,
+  serverOnly: true,
+})

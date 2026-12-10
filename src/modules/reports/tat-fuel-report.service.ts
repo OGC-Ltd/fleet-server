@@ -27,6 +27,7 @@ import { isInsideFence } from '../../lib/geofence.js'
 import { fenceOf, siteNameOf, typeHeading, type MorlFence } from './movement-report.service.js'
 import { trackKm, type Ping } from './tankers-report.service.js'
 import { asDaySeries, fuelBalance, type BalanceReading } from '../fuel/fuel-balance.js'
+import { readDays } from '../report-days/report-days.store.js'
 
 const HOUR_MS = 3_600_000
 const DAY_MS = 24 * HOUR_MS
@@ -534,8 +535,20 @@ async function buildReport(orgId: string, day: string, allowed: Set<string> | nu
 const made = new Map<string, { at: number; report: Promise<TatFuelReport> }>()
 
 /** The report for a fleet day. A closed day is kept a while for everyone who can see every unit. */
+/** The whole fleet's day, built afresh: what the report worker holds (report-days). */
+export const buildTatFuelDay = (orgId: string, day: string) => buildReport(orgId, day, null)
+
+/** How old today's held TAT day may be and still be served: one pass of the report worker. */
+const TAT_HELD_MS = 16 * 60_000
+
 export async function getTatFuelReport(orgId: string, day: string, allowed: Set<string> | null = null, now = Date.now()): Promise<TatFuelReport> {
   const closed = (fleetDayBounds(day)?.to.getTime() ?? now) <= now
+  // The day as the report worker built it ahead (report-days 'tatFuel'), for a caller who sees
+  // the whole fleet: today's as of the last pass (15 minutes at most)
+  if (!allowed) {
+    const [held] = await readDays<TatFuelReport>('tatFuel', orgId, [day])
+    if (held && (closed ? held.through >= (fleetDayBounds(day)?.to.getTime() ?? now) : now - held.builtAt < TAT_HELD_MS)) return held.data
+  }
   if (!closed || allowed) return buildReport(orgId, day, allowed)
   const key = `${orgId}|${day}`
   const held = made.get(key)
