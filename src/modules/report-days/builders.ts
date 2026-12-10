@@ -14,6 +14,7 @@
  *  · unitdays (Night driving, Vehicle utilization): each unit's distance, time
  *    and fuel over the day, its first hours, and the night that starts it
  *    (the page's summariseWindows, unit-day.ts).
+ *  · movements (Movements): the day's movement sheet, 00:00 to 24:00.
  */
 
 import { prisma } from '../../lib/prisma.js'
@@ -26,6 +27,7 @@ import { getVehicleDaySeries } from '../telemetry/telemetry.service.js'
 import { cachedDay, settled } from '../telemetry/day-series-cache.js'
 import { decodeColumns, summariseWindows, type Ping as UnitPing, type WindowSum } from './unit-day.js'
 import { registerDayBuilder } from './report-days.js'
+import { getMovementReport, countRows, type MovementReport } from '../reports/movement-report.service.js'
 
 const HARSH = ['HARSH_ACCELERATION', 'HARSH_BRAKING']
 /** An overspeed counts in the report when it lasts longer than this (new-ui lib/fleetReports). */
@@ -206,4 +208,26 @@ registerDayBuilder<UnitDays>({
   scope: (d, ids) => Object.fromEntries(Object.entries(d).filter(([id]) => ids.has(id))),
   // The night that starts on a day ends at 04:00 the next morning
   reachMs: NIGHT.end * HOUR,
+})
+
+/* ── Movements ──────────────────────────────────────────────────────────── */
+
+/**
+ * The day's movement sheet, as GET /reports/movements?from&to answers it for
+ * the whole fleet day (the Movements tab's default: each day, 00:00 to 24:00),
+ * today's up to the build. Each unit's distance and fuel on it come from the
+ * unitdays day.
+ */
+export async function buildMovementsDay(orgId: string, day: string, upTo: number): Promise<MovementReport> {
+  const { from, to } = dayWindow(day)
+  return getMovementReport(orgId, { from, to: Math.min(to, upTo) }, null, upTo)
+}
+
+registerDayBuilder<MovementReport>({
+  report: 'movements',
+  build: buildMovementsDay,
+  scope: (r, ids) => {
+    const groups = r.groups.map((g) => ({ ...g, rows: g.rows.filter((x) => ids.has(x.vehicleId)) })).filter((g) => g.rows.length)
+    return { ...r, groups, counts: countRows(groups) }
+  },
 })
