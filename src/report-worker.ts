@@ -16,15 +16,20 @@ const { disconnectRedis } = await import('./lib/redis.js')
 const { closeReportQueues } = await import('./lib/queues/usage-review.js')
 const { startReportWorker } = await import('./modules/usage-review/usage-review.worker.js')
 const { flushTelemetry } = await import('./lib/tracing.js')
+const { startReportDays } = await import('./modules/report-days/report-days.js')
+await import('./modules/report-days/builders.js')
 
 await connectDB()
 const worker = await startReportWorker()
+// Each report's last 7 days and today, built ahead (modules/report-days)
+const reportDays = startReportDays()
 
 let stopping = false
 async function shutdown(signal: string) {
   if (stopping) return
   stopping = true
   logger.info({ signal }, 'Report worker stopping')
+  reportDays.stop()
   await worker.stop().catch((err) => logger.warn({ err }, 'Report worker shutdown failed'))
   await closeReportQueues().catch(() => {})
   await disconnectRedis().catch(() => {})
