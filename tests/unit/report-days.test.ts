@@ -55,6 +55,17 @@ describe('report days: what a pass builds', () => {
     expect(daysToBuild(held, end('2026-12-09') + SETTLE_MS)).toEqual(['2026-12-09', '2026-12-10'])
   })
 
+  it('keeps building a day whose data reaches past midnight until it has all of it', () => {
+    const held = new Map(finalDays)
+    const reach = 4 * 3_600_000
+    held.set('2026-12-09', { final: false, through: end('2026-12-09') + 60 * 60_000 })
+    const at = end('2026-12-09') + 2 * 3_600_000
+    expect(daysToBuild(held, at, reach)).toEqual(['2026-12-09', '2026-12-10'])
+    held.set('2026-12-09', { final: false, through: end('2026-12-09') + reach })
+    expect(daysToBuild(held, at + 3_600_000, reach)).toEqual(['2026-12-10'])
+    expect(daysToBuild(held, end('2026-12-09') + reach + SETTLE_MS, reach)).toEqual(['2026-12-09', '2026-12-10'])
+  })
+
   it('calls a day final only once it has settled', () => {
     expect(settledAt('2026-12-09', end('2026-12-09'))).toBe(false)
     expect(settledAt('2026-12-09', end('2026-12-09') + SETTLE_MS)).toBe(true)

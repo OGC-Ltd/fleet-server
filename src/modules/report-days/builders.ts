@@ -11,13 +11,20 @@
  *  · overspeed (Overspeeding): the day's overspeed episodes, as GET
  *    /incidents/speeding answers, with when each peaked (the page's peakFix)
  *    and, for each unit's highest of the day, the name of the place.
+ *  · unitdays (Night driving, Vehicle utilization): each unit's distance, time
+ *    and fuel over the day, its first hours, and the night that starts it
+ *    (the page's summariseWindows, unit-day.ts).
  */
 
 import { prisma } from '../../lib/prisma.js'
 import { getNotifications } from '../../lib/notifications/notification.reader.js'
 import { reverseGeocode } from '../../lib/geocode.js'
 import { getAlarms, type DashcamIncident } from '../dashcam/dashcam.service.js'
-import { dayWindow } from '../dashcam/fleet-day.js'
+import { dayWindow, fleetDayOf } from '../dashcam/fleet-day.js'
+import { reportDb } from '../../lib/report-db.js'
+import { getVehicleDaySeries } from '../telemetry/telemetry.service.js'
+import { cachedDay, settled } from '../telemetry/day-series-cache.js'
+import { decodeColumns, summariseWindows, type Ping as UnitPing, type WindowSum } from './unit-day.js'
 import { registerDayBuilder } from './report-days.js'
 
 const HARSH = ['HARSH_ACCELERATION', 'HARSH_BRAKING']
@@ -138,4 +145,65 @@ registerDayBuilder<OverspeedDay>({
   report: 'overspeed',
   build: (orgId, day) => buildOverspeedDay(orgId, day),
   scope: (d, ids) => ({ ...d, incidents: inScope(d.incidents as Item[], ids) }),
+})
+
+type Ping_ = UnitPing
+/* ── Night driving and Vehicle utilization ──────────────────────────────── */
+
+/** The night the report reads unless one is picked (new-ui lib/fleetReports NIGHT): 22:00 to 04:00. */
+export const NIGHT = { start: 22, end: 4 }
+const HOUR = 3_600_000
+const NIGHT_SPAN_H = ((NIGHT.end - NIGHT.start + 24) % 24) || 24
+
+export interface UnitDay {
+  /** The whole fleet day. */
+  day: WindowSum
+  /** The day's start to the night's end (04:00): the period's first night, cut at its start. */
+  morning: WindowSum
+  /** The night that starts this day (22:00 to 04:00 the next morning). */
+  night: WindowSum
+}
+/** vehicleId → its sums; a unit with no reading in any of them is left out. */
+export type UnitDays = Record<string, UnitDay>
+
+/** A unit's readings on one fleet day: the day cache when it is kept, else the report pool. */
+async function dayReadings(vehicleId: string, orgId: string, day: string): Promise<Ping_[]> {
+  const kept = settled(dayWindow(day).to) ? await cachedDay(vehicleId, day) : null
+  if (kept) return decodeColumns(JSON.parse(kept))
+  const data = await getVehicleDaySeries(vehicleId, orgId, { day } as Parameters<typeof getVehicleDaySeries>[2], reportDb())
+  return decodeColumns(data as Parameters<typeof decodeColumns>[0])
+}
+
+export async function buildUnitDays(orgId: string, day: string): Promise<UnitDays> {
+  const vehicles = await prisma.vehicle.findMany({ where: { organisationId: orgId, isActive: true }, select: { id: true } })
+  const { from: d0, to: d1 } = dayWindow(day)
+  const next = fleetDayOf(d1 + 12 * HOUR)
+  const out: UnitDays = {}
+  let i = 0
+  const work = async () => {
+    while (i < vehicles.length) {
+      const id = vehicles[i++]!.id
+      const today = await dayReadings(id, orgId, day)
+      // The night runs into the next day's morning, once that has begun
+      const after = d1 <= Date.now() ? await dayReadings(id, orgId, next) : []
+      const both = [...today, ...after]
+      if (!both.length) continue
+      const nightFrom = d0 + NIGHT.start * HOUR
+      out[id] = {
+        day: summariseWindows(today, [[d0, d1]]),
+        morning: summariseWindows(today, [[d0, d0 + NIGHT.end * HOUR]]),
+        night: summariseWindows(both, [[nightFrom, nightFrom + NIGHT_SPAN_H * HOUR]]),
+      }
+    }
+  }
+  await Promise.all([work(), work(), work()])
+  return out
+}
+
+registerDayBuilder<UnitDays>({
+  report: 'unitdays',
+  build: (orgId, day) => buildUnitDays(orgId, day),
+  scope: (d, ids) => Object.fromEntries(Object.entries(d).filter(([id]) => ids.has(id))),
+  // The night that starts on a day ends at 04:00 the next morning
+  reachMs: NIGHT.end * HOUR,
 })

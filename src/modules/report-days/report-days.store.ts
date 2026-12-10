@@ -59,8 +59,8 @@ export function windowDays(now = Date.now()): string[] {
   return out
 }
 
-/** Whether a day built at `at` can be final. */
-export const settledAt = (day: string, at: number) => at >= dayWindow(day).to + SETTLE_MS
+/** Whether a day built at `at` can be final; `reachMs`: how far past its end the report's day reaches (a night). */
+export const settledAt = (day: string, at: number, reachMs = 0) => at >= dayWindow(day).to + reachMs + SETTLE_MS
 
 /** The days held for these fleet days; a day not held is left out. */
 export async function readDays<T>(report: string, orgId: string, days: string[]): Promise<HeldDay<T>[]> {

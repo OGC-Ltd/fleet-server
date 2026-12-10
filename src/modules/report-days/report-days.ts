@@ -22,6 +22,8 @@ export interface DayBuilder<T = unknown> {
   build(orgId: string, day: string, upTo: number): Promise<T>
   /** The part of the data about these vehicles. */
   scope(data: T, vehicleIds: ReadonlySet<string>): T
+  /** How far past its end a day's data reaches (ms): a night runs into the next morning. */
+  reachMs?: number
 }
 
 const builders = new Map<string, DayBuilder>()
@@ -34,10 +36,11 @@ export const dayReports = (): string[] => [...builders.keys()]
 
 /**
  * What a pass should build for one report and organisation: today always; a
- * past day not held, one last built while it was still today (it stops short
- * of its end), and one held but not final once it has settled.
+ * past day not held, one whose data still grows (it was built before the day,
+ * and whatever it reaches past its end, was over), and one held but not final
+ * once it has settled.
  */
-export function daysToBuild(held: Map<string, { final: boolean; through: number }>, now = Date.now()): string[] {
+export function daysToBuild(held: Map<string, { final: boolean; through: number }>, now = Date.now(), reachMs = 0): string[] {
   const days = windowDays(now)
   const today = days[days.length - 1]!
   return days.filter((d) => {
@@ -45,7 +48,7 @@ export function daysToBuild(held: Map<string, { final: boolean; through: number 
     const h = held.get(d)
     if (!h) return true
     if (h.final) return false
-    return h.through < dayWindow(d).to || settledAt(d, now)
+    return h.through < dayWindow(d).to + reachMs || settledAt(d, now, reachMs)
   })
 }
 
@@ -63,13 +66,14 @@ export async function runPass(now = Date.now(), only: string[] | null = null): P
     for (const org of orgs) {
       dropped += await dropOld(report, org.id, now)
       const held = await heldMeta(report, org.id, windowDays(now))
-      for (const day of daysToBuild(held, now)) {
+      const reach = b.reachMs ?? 0
+      for (const day of daysToBuild(held, now, reach)) {
         const at = Date.now()
         const { to } = dayWindow(day)
-        const upTo = Math.min(to, at)
+        const upTo = Math.min(to + reach, at)
         try {
           const data = await b.build(org.id, day, upTo)
-          await keepDay(report, org.id, { day, builtAt: at, through: upTo, final: settledAt(day, at), data })
+          await keepDay(report, org.id, { day, builtAt: at, through: upTo, final: settledAt(day, at, reach), data })
           built++
           const ms = Date.now() - at
           if (ms >= 5_000) logger.info({ report, org: org.code, day, ms }, 'report days: slow build')
