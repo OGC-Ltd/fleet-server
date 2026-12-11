@@ -22,6 +22,12 @@ type DeliveriesPayload = Awaited<ReturnType<typeof deliveriesAnalytics>>
 
 const cache = createWarmCache<DeliveriesPayload>({
   name: 'deliveries',
+  // 1.5 s a build, twice per organisation (the 7-day and 30-day windows), and
+  // a month's deliveries do not change between one minute and the next. Same
+  // reasoning as machine-summary: the sweep was spending 3 s an organisation a
+  // minute to republish an answer that had not moved. A read still refreshes
+  // its own key in the background, so what is on screen is never this stale.
+  refreshMs: 5 * 60_000,
   maxEntries: 200,
   compute: async (key) => {
     const { orgId, days, to, categories, vehicles } = parseWindowCacheKey(key)

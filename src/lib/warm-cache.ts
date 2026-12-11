@@ -63,6 +63,51 @@ const ACTIVE_ORG_MS = 15 * 60_000
 const lastRead = new Map<string, number>()
 
 /**
+ * The most organisations one sweep will warm, however many are being read.
+ *
+ * `ACTIVE_ORG_MS` bounds the sweep by WHO is reading, which is the right
+ * question but not a bound: the clients decide how many organisations turn up
+ * in fifteen minutes, and by 2026-12-11 they were turning up nearly all of
+ * them. Measured that evening, `fleet-server` sat at 107% CPU — one of the
+ * box's two vCPUs — for over two hours, with memory at 985 MiB of V8's
+ * 1,120 MiB ceiling. The logs show why: ~20 warmed keys per organisation at
+ * 1.0-1.5 s a build, and roughly ten organisations active because operators
+ * and cross-fleet screens had touched `dashboard-summary` and `fleet-snapshot`
+ * for each of them. That is ~100 s of work against a 60 s interval. Since
+ * overlapping sweeps are skipped rather than queued the effect is not a
+ * backlog: the sweep simply never stops, exactly as on 2026-08-31.
+ *
+ * A ceiling is the part the clients cannot lift. Three organisations x ~20 keys
+ * at ~1.2 s, two at a time, is ~36 s — inside the interval, with room left for
+ * the telemetry poll.
+ *
+ * What the organisations past the ceiling lose is the sweep, not the cache.
+ * Their entries are still held and still served instantly; a read finds a stale
+ * entry and starts its own background refresh (see `get`), so their cost moves
+ * from every key every minute to one build, on demand, for the keys somebody
+ * actually opens. The sweep's unique value is a key NOBODY has read yet, and
+ * after the boot prime there is no such key.
+ */
+const WARM_ORGS_MAX = 3
+
+/**
+ * The organisations one sweep warms: those read inside the window, most
+ * recently read first, capped at `max`. Pure, so the choice can be tested
+ * without running a sweep.
+ */
+export function orgsToWarm(
+  all: readonly string[],
+  readAt: ReadonlyMap<string, number>,
+  now = Date.now(),
+  max = WARM_ORGS_MAX,
+): string[] {
+  return all
+    .filter(id => (readAt.get(id) ?? 0) > now - ACTIVE_ORG_MS)
+    .sort((a, b) => (readAt.get(b) ?? 0) - (readAt.get(a) ?? 0))
+    .slice(0, max)
+}
+
+/**
  * The organisation a cache key belongs to.
  *
  * Every key in the registry starts with the org id; what follows is the
@@ -316,6 +361,7 @@ export function startCacheWarmer(): () => void {
   let stopped = false
   let sweeping = false
   let primed = false
+  let wasCapped = false
 
   const sweep = async () => {
     if (sweeping) return
@@ -332,13 +378,31 @@ export function startCacheWarmer(): () => void {
       // idle org's entry simply ages: a read still returns instantly from the
       // store and kicks off its own background refresh, so the cost of not
       // warming it is staleness on one screen, not latency.
-      const orgs = primed ? all.filter(o => isOrgActive(o.id)) : all
+      const orgs = (primed ? orgsToWarm(all.map(o => o.id), lastRead) : all.map(o => o.id))
+        .map(id => ({ id }))
 
       if (primed && orgs.length < all.length) {
         logger.debug(
           { warming: orgs.length, of: all.length },
           'warm-cache sweep skipping organisations nobody is reading',
         )
+      }
+
+      // The ceiling biting is edge-triggered, because it is the one thing here
+      // worth a line in production and a line a minute would bury it. It is not
+      // a fault — it is the bound doing its job — but it does say that more
+      // fleets are being watched than one sweep can hold hot, which is the thing
+      // to look at before anyone blames the database again.
+      const active = primed ? all.filter(o => isOrgActive(o.id)).length : orgs.length
+      const capped = active > orgs.length
+      if (capped !== wasCapped) {
+        logger.info(
+          { warming: orgs.length, active, of: all.length },
+          capped
+            ? 'warm-cache sweep at its organisation ceiling — the rest refresh when read'
+            : 'warm-cache sweep back under its organisation ceiling',
+        )
+        wasCapped = capped
       }
 
       for (const org of orgs) {
