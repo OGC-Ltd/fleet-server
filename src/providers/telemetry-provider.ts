@@ -142,7 +142,7 @@ export interface VehicleTelemetryFrame {
      * reading showed healthy. Only on units with those sensors (operator, 2026-11-27).
      */
     trackerFaults?: TrackerStatusFaultCarried[]
-    trackerOk?:     Array<'fuel_probe_status' | 'fuel_probe_battery' | 'gnss_fault'>
+    trackerOk?:     Array<'fuel_probe_status' | 'fuel_probe_battery' | 'gnss_fault' | 'power_cut'>
 
     /**
      * The unit's on-board recorder, when it has one.
@@ -185,7 +185,7 @@ export interface TelemetryProvider {
 
 /** A tracker status fault as carried in a frame's flags; see wialon.status-codes. */
 export interface TrackerStatusFaultCarried {
-  kind:   'fuel_probe_status' | 'fuel_probe_battery' | 'gnss_fault'
+  kind:   'fuel_probe_status' | 'fuel_probe_battery' | 'gnss_fault' | 'power_cut'
   reason: string
   raw:    number
   /** When it began, by the message's time (ISO). */
