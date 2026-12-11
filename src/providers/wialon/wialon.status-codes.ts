@@ -33,7 +33,7 @@
 import type { WialonSensor } from './wialon.sensors.js'
 
 /** Episode kinds these codes feed (sensor_fault_episodes.kind). */
-export type TrackerStatusKind = 'fuel_probe_status' | 'fuel_probe_battery' | 'gnss_fault'
+export type TrackerStatusKind = 'fuel_probe_status' | 'fuel_probe_battery' | 'gnss_fault' | 'power_cut'
 
 export interface TrackerStatusFault { kind: TrackerStatusKind; reason: string; raw: number }
 export interface TrackerStatusRead { faults: TrackerStatusFault[]; ok: TrackerStatusKind[] }
@@ -164,4 +164,59 @@ export function readTrackerStatus(
   // A kind with a fault on any of its sensors is not healthy, whatever another sensor says.
   for (const k of faults.keys()) ok.delete(k)
   return { faults: [...faults.values()], ok: [...ok] }
+}
+
+/**
+ * The vehicle battery feeding the tracker: still there, or cut?
+ *
+ * Read from the external supply VOLTAGE (`pwr_ext`), not from a status code,
+ * because no account labels a "power disconnected" channel. The signature is
+ * the useful one: when the supply is cut the tracker keeps reporting on its
+ * own internal cell, so frames continue to arrive WITH the external line at
+ * or near zero. A unit abandoned with a flat battery stops reporting
+ * altogether and is a different fault (signal lost), which the sweep already
+ * has.
+ *
+ * ## Why one threshold serves a fleet running at two voltages
+ *
+ * Measured over the live fleet on 11 Dec 2026, supply readings are bimodal:
+ * ~48,000 rows between 12 and 16 V (the 12 V units) and ~65,000 between 24
+ * and 29.2 V (the 24 V units). CUT is far below both, so 6 V separates
+ * "connected, whatever the system" from "not connected" without having to
+ * know which family a unit belongs to. A "battery getting weak" rule would
+ * need that distinction; this one does not.
+ *
+ * ## The threshold is not the hard part — persistence is
+ *
+ * On the same measurement, over six hours 73 units dipped under 6 V at least
+ * once and exactly ONE stayed there; plenty report a 0.00 V minimum against a
+ * healthy 28 V maximum, which is what engine cranking and momentary sensor
+ * glitches look like. An instant verdict would therefore have raised ~73
+ * alerts in six hours, almost all of them noise, and the feature would have
+ * been switched off within a week.
+ *
+ * Nothing here solves that: the caller's hold does. This answers only "is
+ * this frame's supply missing", and the adapter refuses to carry the fault
+ * until it has held for TRACKER_STATUS_MIN_S. That is the same machinery the
+ * other tracker faults use and the reason this one can be a pure function.
+ *
+ * A NULL reading is neither a fault nor health. Roughly 40 of the 1,043
+ * reporting units send no supply voltage at all (Menengai 212 of 249), and
+ * silence from a channel a unit does not have must never read as a cut wire.
+ */
+export const POWER_CUT_V = 6
+
+export function readExternalPower(extVoltageV: number | null | undefined): TrackerStatusRead {
+  if (typeof extVoltageV !== 'number' || !Number.isFinite(extVoltageV)) return { faults: [], ok: [] }
+  if (extVoltageV < POWER_CUT_V) {
+    return {
+      faults: [{
+        kind: 'power_cut',
+        reason: `Vehicle battery disconnected (supply ${extVoltageV.toFixed(2)} V)`,
+        raw: extVoltageV,
+      }],
+      ok: [],
+    }
+  }
+  return { faults: [], ok: ['power_cut'] }
 }

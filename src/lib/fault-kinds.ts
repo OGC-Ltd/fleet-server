@@ -8,7 +8,7 @@
  * code too, but stays where it is for now (operator: "wialon/system, we will change that later"):
  * it is NOT in this list, so the system views keep it, and the Wialon view asks for it by name.
  */
-export const WIALON_ONLY_FAULT_KINDS = ['fuel_probe_status', 'fuel_probe_battery', 'gnss_fault'] as const
+export const WIALON_ONLY_FAULT_KINDS = ['fuel_probe_status', 'fuel_probe_battery', 'gnss_fault', 'power_cut'] as const
 
 /** What the Wialon view lists: the Wialon-only kinds and the shared one. */
 export const WIALON_VIEW_FAULT_KINDS = [...WIALON_ONLY_FAULT_KINDS, 'fuel_probe_fault'] as const

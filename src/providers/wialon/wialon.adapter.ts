@@ -53,7 +53,7 @@ import {
   readFuel, readIgnition, readFuelProbeFault, readCamera, readAccelerometer, readVoltages, readOdometerM, type SupplyVolts, carriesFuelReading, hasFuelSensor,
   type FuelProbeFault, type CameraState, type WialonSensor, readHarshDriving,
 } from './wialon.sensors.js'
-import { readTrackerStatus, type TrackerStatusKind } from './wialon.status-codes.js'
+import { readTrackerStatus, readExternalPower, type TrackerStatusKind } from './wialon.status-codes.js'
 import { eventBus } from '../../lib/event-bus.js'
 import { noteConnection, noteMessageClock, connectionCounts } from '../../lib/connection-state.js'
 
@@ -451,9 +451,19 @@ export class WialonLiveAdapter implements TelemetryProvider {
       this.lastProbeFault.delete(unitId)
     }
 
-    // The tracker's own status codes (operator, 2026-11-27), judged by the account's labels.
-    if (sensors) {
-      const status = readTrackerStatus(sensors, params)
+    // The tracker's own status codes (operator, 2026-11-27), judged by the
+    // account's labels — plus the vehicle battery (operator, 11 Dec 2026),
+    // which is read from the supply VOLTAGE instead, since no account labels a
+    // "power disconnected" channel. Both feed the SAME held map, so the cut
+    // battery inherits the 10-minute hold that keeps cranking dips and
+    // momentary glitches out of the records.
+    const power = readExternalPower(readVoltages(params)?.ext ?? null)
+    if (sensors || power.faults.length || power.ok.length) {
+      const read = sensors ? readTrackerStatus(sensors, params) : { faults: [], ok: [] }
+      const status = {
+        faults: [...read.faults, ...power.faults],
+        ok:     [...read.ok, ...power.ok],
+      }
       if (status.faults.length || status.ok.length) {
         const held = this.trackerStatus.get(unitId) ?? new Map()
         const ok = this.trackerOk.get(unitId) ?? new Set<TrackerStatusKind>()
