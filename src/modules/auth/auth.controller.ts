@@ -28,7 +28,10 @@ const refreshTokenFrom = (req: Parameters<RequestHandler>[0]): string => {
 export const loginHandler: RequestHandler = async (req, res, next) => {
   try {
     const result = await authService.login(req.body as LoginDto, context(req))
-    setAuthCookies(res, result.accessToken, result.refreshToken)
+    // The fourth argument is what makes "keep me signed in" visible in the
+    // browser: true writes cookies with an expiry, false writes session
+    // cookies that go when the window does.
+    setAuthCookies(res, result.accessToken, result.refreshToken, result.remember)
     // The tokens stay in the body too: `fetch` callers send the access token as
     // a Bearer header, and a non-browser client has no cookie jar.
     sendSuccess(res, result, 200)
@@ -40,7 +43,9 @@ export const loginHandler: RequestHandler = async (req, res, next) => {
 export const refreshHandler: RequestHandler = async (req, res, next) => {
   try {
     const result = await authService.refresh(refreshTokenFrom(req), context(req))
-    setAuthCookies(res, result.accessToken, result.refreshToken)
+    // `result.remember` came off the row being rotated, so a session that was
+    // never meant to outlive the window does not acquire an expiry here.
+    setAuthCookies(res, result.accessToken, result.refreshToken, result.remember)
     sendSuccess(res, result, 200)
   } catch (err) {
     // A refused refresh means this browser's cookies are worthless — most often

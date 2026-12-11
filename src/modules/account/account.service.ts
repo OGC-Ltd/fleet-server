@@ -60,10 +60,22 @@ export async function changeOwnName(userId: string, fullName: string) {
   return user
 }
 
+/**
+ * `authSessionId` is the `sid` off the caller's access token, and it is how
+ * the replacement session keeps the lifetime the original sign-in chose.
+ *
+ * Without it this path re-minted the session with the default, so somebody who
+ * had unticked "keep me signed in" at a shared terminal and then changed their
+ * password walked away with a thirty-day cookie written to disk — the exact
+ * thing they had declined, handed back by a screen that says nothing about
+ * sessions at all. Omitted (a caller that cannot supply it), it still defaults
+ * to remembered, which is what this path always did.
+ */
 export async function changeOwnPassword(
   userId: string,
   dto: { currentPassword: string; newPassword: string },
   ctx: SessionContext,
+  authSessionId?: string | null,
 ) {
   const user = await prisma.user.findUnique({
     where: { id: userId },
@@ -99,6 +111,10 @@ export async function changeOwnPassword(
     },
   })
 
+  // Read BEFORE the revocation below, so the lookup is against a row that is
+  // plainly still this device's live session rather than one just marked dead.
+  const remember = await authService.rememberOfSession(authSessionId)
+
   // Everything else signed in as this person stops working. This is the
   // documented purpose of revokeAllSessions and, until now, its first caller.
   await authService.revokeAllSessions(userId, 'password change')
@@ -108,7 +124,9 @@ export async function changeOwnPassword(
 
   // ...including THIS device, which is why a fresh session is minted straight
   // away. Without it the user is signed out of the tab they are standing in.
-  const session = await authService.issueSession({ id: user.id, email: user.email }, ctx)
+  const session = await authService.issueSession(
+    { id: user.id, email: user.email }, ctx, undefined, false, { remember },
+  )
 
   /* Nobody reads this result and nobody should: the password IS changed, the
      sessions ARE revoked, and this mail is a courtesy telling the owner it
