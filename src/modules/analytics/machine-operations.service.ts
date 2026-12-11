@@ -781,6 +781,10 @@ async function computeFleetWeekSummary(
  */
 const startsCache = createWarmCache<Awaited<ReturnType<typeof computeEarlyStarts>>>({
   name: 'machine-starts',
+  // 1.0-1.2 s a build. It answers which machines started before their shift
+  // today, so it does move during the morning — but not within a minute, and
+  // it was one of the two caches the 2026-12-11 sweep spent its day rebuilding.
+  refreshMs: 2 * 60_000,
   warmKeysFor: (orgId) => [orgId],
   compute: (orgId) => computeEarlyStarts(orgId),
 })
