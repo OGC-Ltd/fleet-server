@@ -17,6 +17,10 @@ router.patch('/vehicle-groups/:groupId', requirePermission('vehicle:update'), va
 // Vehicles
 router.get('/vehicles', requirePermission('vehicle:read'), validateQuery(listQuerySchema), ctrl.list)
 router.post('/vehicles', requirePermission('vehicle:create'), validateBody(createVehicleSchema), ctrl.create)
+// Fleet size and tracker coverage, for the map's units card. BEFORE
+// `/vehicles/:vehicleId` — Express matches in order, so registered after it
+// "tracker-coverage" is read as a vehicle id and answers 404.
+router.get('/vehicles/tracker-coverage', requirePermission('vehicle:read'), ctrl.trackerCoverage)
 router.get('/vehicles/:vehicleId', requirePermission('vehicle:read'), requireVehicleInScope, ctrl.getOne)
 // Operator brief — 2-3 sentences on what this unit has done today. Generated
 // on demand (see vehicle-brief) rather than warmed, because a 597-vehicle

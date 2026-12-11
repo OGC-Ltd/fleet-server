@@ -3,6 +3,7 @@ import { sendSuccess } from '../../core/response/response.js'
 import * as service from './vehicle.service.js'
 import { getVehicleBrief } from './vehicle-brief.js'
 import { getVehicleInsight } from './vehicle-insight.js'
+import { getTrackerCoverage } from './tracker-coverage.service.js'
 import type { CreateGroupDto, UpdateGroupDto, CreateVehicleDto, UpdateVehicleDto, CreateAssignmentDto, ListQuery } from './vehicle.schema.js'
 
 const p = (req: Parameters<RequestHandler>[0], key: string) => req.params[key] as string
@@ -34,6 +35,14 @@ export const list: RequestHandler = async (req, res, next) => {
   try {
     const { data, total } = await service.listVehicles(p(req, 'orgId'), req.query as unknown as ListQuery, req.authz?.vehicleIds ?? null)
     sendSuccess(res, data, 200, { total, page: Number(req.query['page']), limit: Number(req.query['limit']) })
+  } catch (err) { next(err) }
+}
+
+/** Fleet size and how much of it has a tracker fitted (the map's units card). */
+export const trackerCoverage: RequestHandler = async (req, res, next) => {
+  try {
+    const scope = req.authz?.vehicleIds ?? null
+    sendSuccess(res, await getTrackerCoverage(p(req, 'orgId'), scope ? new Set(scope) : null))
   } catch (err) { next(err) }
 }
 
