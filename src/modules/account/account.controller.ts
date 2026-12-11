@@ -36,12 +36,18 @@ export const updateProfile: RequestHandler = async (req, res, next) => {
 export const changePassword: RequestHandler = async (req, res, next) => {
   try {
     const dto = req.body as ChangePasswordDto
-    const session = await service.changeOwnPassword(selfId(req), dto, contextOf(req))
+    // `req.authSessionId` is the `sid` the access token was minted with. It is
+    // what lets the replacement session keep this device's "keep me signed in"
+    // answer; the refresh cookie cannot be read here, since its path confines
+    // it to /api/v1/auth.
+    const session = await service.changeOwnPassword(
+      selfId(req), dto, contextOf(req), req.authSessionId,
+    )
 
     // Every previous session was revoked, including this one. The replacement
     // is handed back both ways — cookie for the browser and SSE, body for the
     // in-memory access token the dashboard holds.
-    setAuthCookies(res, session.accessToken, session.refreshToken)
+    setAuthCookies(res, session.accessToken, session.refreshToken, session.remember)
     sendSuccess(res, { accessToken: session.accessToken, expiresIn: session.expiresIn }, 200)
   } catch (err) {
     next(err)

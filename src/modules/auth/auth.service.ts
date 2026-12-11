@@ -88,6 +88,31 @@ export const refreshTtlS = (remember: boolean): number =>
   remember ? env.REFRESH_TTL_S : env.SESSION_TTL_S
 
 /**
+ * What a new session inherits from the one that came before it, if any.
+ *
+ * An options bag rather than two more positional arguments: both are about
+ * the SAME thing — how long this family is allowed to live — and reading
+ * `issueSession(u, ctx, fam, true, false, someDate)` at a call site tells you
+ * nothing about which `false` is which.
+ */
+export interface SessionTerms {
+  /** Did the sign-in that opened this family ask to be remembered? */
+  remember?: boolean
+  /**
+   * An expiry to use instead of `now + ttl`.
+   *
+   * This is what makes the short lifetime an ACTUAL CAP rather than an idle
+   * timeout. Every rotation mints a row, and a row that recomputes its own
+   * expiry resets the clock: a tab refreshing every fifteen minutes would
+   * carry a twelve-hour session forward for as long as it stayed open, which
+   * is precisely the shared-terminal case the short lifetime exists for.
+   * Passing the parent's expiry down pins the whole family to the deadline
+   * its sign-in set.
+   */
+  expiresAt?: Date
+}
+
+/**
  * Open a new session family, or extend an existing one by one rotation.
  *
  * `remember` is a property of the FAMILY, decided once at the password form.
@@ -101,8 +126,9 @@ export async function issueSession(
   ctx: SessionContext,
   familyId?: string,
   recordLogin = false,
-  remember = true,
+  terms: SessionTerms = {},
 ): Promise<{ accessToken: string; refreshToken: string; expiresIn: number; remember: boolean }> {
+  const remember = terms.remember ?? true
   const refreshToken = mintRefreshToken()
   const issuedAt = new Date()
   const data = {
@@ -110,7 +136,7 @@ export async function issueSession(
     familyId:  familyId ?? crypto.randomUUID(),
     tokenHash: sha256(refreshToken),
     issuedAt,
-    expiresAt: new Date(issuedAt.getTime() + refreshTtlS(remember) * 1000),
+    expiresAt: terms.expiresAt ?? new Date(issuedAt.getTime() + refreshTtlS(remember) * 1000),
     userAgent: ctx.userAgent?.slice(0, 512) ?? null,
     ip:        ctx.ip ?? null,
     remember,
@@ -160,7 +186,7 @@ export async function login(dto: LoginDto, ctx: SessionContext = {}) {
 
   const { passwordHash: _ph, ...safeUser } = user
   return {
-    ...(await issueSession(user, ctx, undefined, true, dto.remember)),
+    ...(await issueSession(user, ctx, undefined, true, { remember: dto.remember })),
     user: safeUser as SafeUser,
   }
 }
@@ -246,10 +272,41 @@ export async function refresh(rawToken: string, ctx: SessionContext = {}) {
   // `?? true` covers a row written before the column existed, read through a
   // client that has not been regenerated, or any other path that leaves it
   // undefined: the old behaviour was to remember, so that is what absence means.
+  const remember = session.remember ?? true
   return {
-    ...(await issueSession(user, ctx, session.familyId, returning, session.remember ?? true)),
+    ...(await issueSession(user, ctx, session.familyId, returning, {
+      remember,
+      // A session nobody asked to keep expires when the ORIGINAL sign-in said
+      // it would, so twelve hours means twelve hours and not "twelve hours
+      // after you last touched it". A remembered one keeps the rolling thirty
+      // days it has always had: that is what makes a daily user never see the
+      // password form, and shortening it is not this change's business.
+      ...(remember ? {} : { expiresAt: session.expiresAt }),
+    })),
     user: user as SafeUser,
   }
+}
+
+/**
+ * Was the session this access token came from opened with "keep me signed in"?
+ *
+ * For the paths that mint a REPLACEMENT session for a device already signed in
+ * — changing a password, which revokes every session including the caller's
+ * own. Those cannot read the refresh cookie: it is scoped to `/api/v1/auth` on
+ * purpose and is never sent to the account routes. The access token carries
+ * `sid`, the row it was minted from, and that row remembers the answer.
+ *
+ * True whenever it cannot tell — no session id, an unknown id, a row from
+ * before the column existed. Thirty days is what every one of those got before
+ * the choice existed, and guessing "forget me" would sign people out early on
+ * the strength of a lookup that simply failed.
+ */
+export async function rememberOfSession(sessionId: string | null | undefined): Promise<boolean> {
+  if (!sessionId) return true
+  const row = await prisma.authSession
+    .findUnique({ where: { id: sessionId }, select: { remember: true } })
+    .catch(() => null)
+  return row?.remember ?? true
 }
 
 /**

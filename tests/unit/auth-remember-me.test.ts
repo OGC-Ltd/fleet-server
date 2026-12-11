@@ -156,16 +156,21 @@ describe('rotation carries the choice', () => {
   })
 
   it('does NOT quietly promote a browser session to 30 days', async () => {
-    arrangeRefresh(session({ remember: false }))
+    const parent = session({ remember: false })
+    arrangeRefresh(parent)
     const out = await authService.refresh('abc123')
 
-    // The whole feature rests on this line. The successor is minted fifteen
+    // The whole feature rests on these lines. The successor is minted fifteen
     // minutes after a sign-in that asked not to be remembered; if it is
     // written with the default rather than with what the row said, the person
     // who unticked the box has a thirty-day session and no way to know.
     expect(written().remember).toBe(false)
-    expect(lifetimeDays()).toBeLessThan(1)
     expect(out.remember).toBe(false)
+    // And it keeps the parent's deadline rather than setting a fresh one —
+    // see the sliding-window test below for why that is the difference
+    // between a cap and an idle timeout.
+    expect(written().expiresAt.getTime()).toBe(parent.expiresAt.getTime())
+    expect(lifetimeDays()).toBeLessThanOrEqual(1)
   })
 
   it('holds across a chain of rotations, not just the first', async () => {
@@ -178,6 +183,49 @@ describe('rotation carries the choice', () => {
       expect(written().remember).toBe(false)
       expect(out.remember).toBe(false)
     }
+  })
+
+  it('does NOT push a short session\'s deadline forward — twelve hours means twelve hours', async () => {
+    // The bug this replaced: `expiresAt` was recomputed as now + ttl on every
+    // rotation, so the twelve hours was an idle timeout. A tab left open on a
+    // shared terminal refreshes every fifteen minutes, and the session it was
+    // holding would never reach its deadline at all.
+    const signedInAt = Date.now()
+    const deadline = new Date(signedInAt + 12 * 3_600_000)
+
+    vi.useFakeTimers()
+    try {
+      // Eleven hourly rotations, each on the row the last one wrote.
+      let parentExpiry = deadline
+      for (let hour = 1; hour <= 11; hour++) {
+        vi.clearAllMocks()
+        vi.setSystemTime(signedInAt + hour * 3_600_000)
+        arrangeRefresh(session({
+          remember:  false,
+          issuedAt:  new Date(signedInAt + (hour - 1) * 3_600_000),
+          expiresAt: parentExpiry,
+        }))
+        await authService.refresh(`tok_${hour}`)
+        parentExpiry = written().expiresAt
+        // Every single one still ends at the deadline the sign-in set.
+        expect(parentExpiry.getTime()).toBe(deadline.getTime())
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does keep the thirty days rolling for a remembered session', async () => {
+    // The other half, and deliberately NOT changed: a daily user never sees
+    // the password form because each refresh renews their thirty days. An
+    // absolute cap here would sign everybody out a month after they first
+    // signed in, which nobody asked for.
+    const parentExpiry = new Date(Date.now() + 29 * 86_400_000)
+    arrangeRefresh(session({ remember: true, expiresAt: parentExpiry }))
+    await authService.refresh('abc123')
+
+    expect(written().expiresAt.getTime()).toBeGreaterThan(parentExpiry.getTime())
+    expect(lifetimeDays()).toBeCloseTo(30, 5)
   })
 
   it('stays in the same family whichever way the box was set', async () => {
@@ -272,5 +320,51 @@ describe('what the browser is told', () => {
     const { res, opts } = spyRes()
     setAuthCookies(res, 'at', 'rt')
     expect(opts(REFRESH_COOKIE).maxAge).toBe(env.REFRESH_TTL_S * 1000)
+  })
+})
+
+describe('a password change keeps the answer given at sign-in', () => {
+  it('reads the choice off the session the access token names', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ;(prismaMock.authSession.findUnique as any).mockResolvedValue({ remember: false })
+    await expect(authService.rememberOfSession('ses_1')).resolves.toBe(false)
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const where = (prismaMock.authSession.findUnique as any).mock.calls[0][0].where
+    expect(where).toEqual({ id: 'ses_1' })
+  })
+
+  it('says remembered when it cannot tell', async () => {
+    // No session id at all — a caller that cannot supply one.
+    await expect(authService.rememberOfSession(undefined)).resolves.toBe(true)
+    await expect(authService.rememberOfSession(null)).resolves.toBe(true)
+    expect(prismaMock.authSession.findUnique).not.toHaveBeenCalled()
+
+    // An id that matches nothing, and a row from before the column existed.
+    // Guessing "forget me" here would sign somebody out early on the strength
+    // of a lookup that simply failed.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ;(prismaMock.authSession.findUnique as any).mockResolvedValue(null)
+    await expect(authService.rememberOfSession('gone')).resolves.toBe(true)
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ;(prismaMock.authSession.findUnique as any).mockResolvedValue({})
+    await expect(authService.rememberOfSession('old')).resolves.toBe(true)
+  })
+
+  it('survives the lookup failing outright', async () => {
+    // A password change must not 500 because this one read did. The password
+    // is already changed by the time it runs.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ;(prismaMock.authSession.findUnique as any).mockRejectedValue(new Error('db down'))
+    await expect(authService.rememberOfSession('ses_1')).resolves.toBe(true)
+  })
+
+  it('mints the replacement with that choice, not with the default', async () => {
+    arrangeLogin()
+    await authService.issueSession(
+      { id: USER.id, email: USER.email }, {}, undefined, false, { remember: false },
+    )
+    expect(written().remember).toBe(false)
+    expect(lifetimeDays()).toBeLessThan(1)
   })
 })

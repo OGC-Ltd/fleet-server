@@ -35,12 +35,14 @@ vi.mock('../../src/lib/mailer/mailer.js', () => ({
 }))
 
 const revokeAllSessions = vi.fn(async () => 3)
+const rememberOfSession = vi.fn(async () => true)
 const issueSession = vi.fn(async () => ({
   accessToken: 'new-access', refreshToken: 'new-refresh', expiresIn: 900,
 }))
 vi.mock('../../src/modules/auth/auth.service.js', () => ({
   revokeAllSessions: (...args: unknown[]) => revokeAllSessions(...(args as [])),
   issueSession: (...args: unknown[]) => issueSession(...(args as [])),
+  rememberOfSession: (...args: unknown[]) => rememberOfSession(...(args as [])),
 }))
 
 import { prismaMock } from '../helpers/prisma.mock.js'
@@ -125,6 +127,41 @@ describe('changeOwnPassword', () => {
     // its own session was revoked a line earlier.
     expect(issueSession).toHaveBeenCalled()
     expect(session.accessToken).toBe('new-access')
+  })
+
+  it('gives the replacement the lifetime the original sign-in chose', async () => {
+    // Somebody unticked "keep me signed in" at a shared terminal, then changed
+    // their password. Minting the replacement with the default handed them the
+    // thirty-day cookie they had declined, from a screen that says nothing
+    // about sessions at all.
+    prismaMock.user.findUnique.mockResolvedValue(USER as never)
+    prismaMock.user.update.mockResolvedValue(USER as never)
+    rememberOfSession.mockResolvedValueOnce(false)
+
+    await account.changeOwnPassword('u1', {
+      currentPassword: 'correct-horse-battery', newPassword: 'a-brand-new-passphrase',
+    }, CTX, 'ses_current')
+
+    // Asked about THIS device's session, by the sid off its access token.
+    expect(rememberOfSession).toHaveBeenCalledWith('ses_current')
+    expect(issueSession).toHaveBeenCalledWith(
+      expect.anything(), CTX, undefined, false, { remember: false },
+    )
+  })
+
+  it('still remembers when the caller cannot say which session it is', async () => {
+    prismaMock.user.findUnique.mockResolvedValue(USER as never)
+    prismaMock.user.update.mockResolvedValue(USER as never)
+
+    await account.changeOwnPassword('u1', {
+      currentPassword: 'correct-horse-battery', newPassword: 'a-brand-new-passphrase',
+    }, CTX)
+
+    // Thirty days is what this path always gave; absence of an answer must not
+    // shorten it.
+    expect(issueSession).toHaveBeenCalledWith(
+      expect.anything(), CTX, undefined, false, { remember: true },
+    )
   })
 
   it('kills any pending reset link, so it cannot undo the change', async () => {
