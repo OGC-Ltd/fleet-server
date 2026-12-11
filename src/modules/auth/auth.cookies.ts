@@ -9,6 +9,18 @@
  *   fleet_at  Path=/api/v1        the access token, ~15 minutes.
  *   fleet_rt  Path=/api/v1/auth   the refresh token, 30 days.
  *
+ * REMEMBER ME decides whether either carries an expiry at all. Ticked, both get
+ * a `maxAge` and the browser writes them to disk, so the session survives a
+ * close-and-reopen for as long as the refresh token lives. Left unticked, both
+ * are written with NO maxAge and NO Expires — session cookies, which a browser
+ * keeps in memory and drops when it quits. That is the whole of the browser
+ * half of the feature: a cookie with no expiry is the only way to say "until
+ * this window closes" that does not depend on us guessing how long that is.
+ *
+ * The ACCESS cookie follows the same choice even though fifteen minutes is
+ * short either way. Leaving it persistent would be a credential outliving the
+ * refresh token that is supposed to govern it.
+ *
  * The narrow path on the refresh cookie means it is attached only to the two
  * endpoints that consume it, and never rides along on the hundreds of ordinary
  * API calls that have no business seeing it.
@@ -55,14 +67,25 @@ const base = (path: string): CookieOpts => ({
   path,
 })
 
-export function setAuthCookies(res: Response, accessToken: string, refreshToken: string): void {
+/**
+ * `remember` false writes both cookies with no lifetime, which is what makes
+ * them session cookies. The refresh ROW still expires on the server side
+ * (SESSION_TTL_S) — the cookie dying is the browser's half of it, and a browser
+ * is not something to take a security guarantee from.
+ */
+export function setAuthCookies(
+  res: Response,
+  accessToken: string,
+  refreshToken: string,
+  remember = true,
+): void {
   res.cookie(ACCESS_COOKIE, accessToken, {
     ...base(ACCESS_PATH),
-    maxAge: env.ACCESS_TTL_S * 1000,
+    ...(remember ? { maxAge: env.ACCESS_TTL_S * 1000 } : {}),
   })
   res.cookie(REFRESH_COOKIE, refreshToken, {
     ...base(REFRESH_PATH),
-    maxAge: env.REFRESH_TTL_S * 1000,
+    ...(remember ? { maxAge: env.REFRESH_TTL_S * 1000 } : {}),
   })
 }
 

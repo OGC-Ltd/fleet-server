@@ -664,6 +664,16 @@ model AuthSession {
   revokedReason String?   @map("revoked_reason")
   userAgent     String?   @map("user_agent")
   ip            String?
+  /// Did the person tick "keep me signed in" at the password form?
+  ///
+  /// It has to live on the ROW, not be re-decided per request: every refresh
+  /// mints a successor, and a successor that forgot the choice would quietly
+  /// promote a browser-session login to a thirty-day one fifteen minutes in.
+  /// Carried along the family from the login that opened it.
+  ///
+  /// Defaults to true because that is what every session did before the
+  /// choice existed, and a migration must not shorten sessions already open.
+  remember      Boolean   @default(true)
 
   user User @relation(fields: [userId], references: [id])
 

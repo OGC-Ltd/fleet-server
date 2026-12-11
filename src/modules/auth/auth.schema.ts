@@ -1,8 +1,18 @@
 import { z } from 'zod'
 
+/**
+ * `remember` is "keep me signed in", and it DEFAULTS TO TRUE when absent.
+ *
+ * That is not a preference, it is compatibility: before the checkbox existed
+ * every sign-in got a thirty-day session, and any caller still posting the old
+ * body — a script, a mobile client, a dashboard build that has not shipped yet
+ * — must keep getting what it got yesterday. The UI sends the field either
+ * way, so the default is only ever read by callers that do not know about it.
+ */
 export const loginSchema = z.object({
   email: z.string().email(),
   password: z.string().min(8),
+  remember: z.boolean().optional().default(true),
 })
 
 /**

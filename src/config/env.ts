@@ -40,7 +40,16 @@ const schema = z.object({
   // Access-token lifetime. Short, because a revoked account keeps working until
   // its current access token expires.
   ACCESS_TTL_S: z.coerce.number().int().positive().optional().default(900),
+  // How long a REMEMBERED session lasts: the person ticked "keep me signed in"
+  // at the password form, and the refresh cookie is written to disk with this
+  // expiry so closing the browser does not end it.
   REFRESH_TTL_S: z.coerce.number().int().positive().optional().default(60 * 60 * 24 * 30),
+  // And how long one that was NOT remembered lasts. Its cookie has no expiry
+  // at all, so it dies when the browser does; this is the ceiling for the
+  // other case — a browser left open for days, and a copy of the token taken
+  // off a shared machine. Twelve hours covers the longest shift without
+  // covering the night after it.
+  SESSION_TTL_S: z.coerce.number().int().positive().optional().default(60 * 60 * 12),
 
   // Set to 'false' to run this instance API-only (no telemetry poller / sim).
   // Use for a local dev server reading a DB that another deployment is already
