@@ -91,6 +91,26 @@ const lastRead = new Map<string, number>()
 const WARM_ORGS_MAX = 3
 
 /**
+ * How long after an organisation's last read its cached payloads are dropped.
+ *
+ * `maxEntries` bounds the number of entries, which is the wrong quantity. Every
+ * warmed key is org-scoped and there are 200-500 slots against a dozen or two
+ * live keys, so nothing is ever evicted: a fleet somebody opened once in the
+ * morning keeps a full `deliveries` payload for a 30-day window, a
+ * `fleet-snapshot`, a `fleet-state` and the rest for as long as the process
+ * lives. That is the shape of the growth measured on 2026-11-30, where RSS went
+ * 905 -> 1,021 MiB over an hour while heapUsed stayed flat at ~234 MiB: not the
+ * JS heap filling up, but payloads and the native buffers behind them being
+ * held and never released.
+ *
+ * An hour is four times the activity window, so an organisation being switched
+ * between keeps everything; one nobody has opened since this morning keeps
+ * nothing. What it costs is one build, on demand, the next time somebody opens
+ * it — the same price a cold key has always paid.
+ */
+const IDLE_EVICT_MS = 60 * 60_000
+
+/**
  * The organisations one sweep warms: those read inside the window, most
  * recently read first, capped at `max`. Pure, so the choice can be tested
  * without running a sweep.
@@ -139,6 +159,16 @@ interface Registered {
   refreshIfStale: (key: string) => Promise<unknown>
 }
 const registry: Registered[] = []
+
+/**
+ * Every cache, warmed or not, for the sweep's eviction pass.
+ *
+ * Separate from `registry` on purpose: a cache with no `warmKeysFor` is not
+ * swept, but it still holds whatever a request put in it, so it is exactly as
+ * able to hold an idle organisation's payload for a week.
+ */
+interface Evictable { name: string; evictIdle: (now: number) => number }
+const evictables: Evictable[] = []
 
 export interface WarmCache<T> {
   /** SWR read: cached (possibly stale) data immediately; computes on first use. */
@@ -347,6 +377,26 @@ export function createWarmCache<T>(opts: {
     return next
   }
 
+  /**
+   * Drop what belongs to organisations nobody has read for IDLE_EVICT_MS.
+   *
+   * A build in flight is left alone: it is about to write its entry back, and
+   * somebody is waiting on it. Dropping an entry is always safe — the next
+   * `get` finds nothing and computes, which is the cold-key path that has
+   * always existed.
+   */
+  const evictIdle = (now: number): number => {
+    let dropped = 0
+    for (const key of [...store.keys()]) {
+      if (inflight.has(key)) continue
+      if (now - (lastRead.get(orgOfKey(key)) ?? 0) < IDLE_EVICT_MS) continue
+      store.delete(key)
+      dropped++
+    }
+    return dropped
+  }
+
+  evictables.push({ name: opts.name, evictIdle })
   if (opts.warmKeysFor) registry.push({ name: opts.name, keysFor: opts.warmKeysFor, refreshIfStale })
   return { get, peek, rebuild }
 }
@@ -368,6 +418,17 @@ export function startCacheWarmer(): () => void {
     sweeping = true
     try {
       const all = await prisma.organisation.findMany({ select: { id: true } })
+
+      // Before warming anything, let go of the fleets nobody is looking at.
+      // The sweep is the only timer that already runs every minute, and an
+      // entry it is about to rebuild is one `evictIdle` will not touch, since
+      // that organisation is active by definition.
+      if (primed) {
+        const now = Date.now()
+        let dropped = 0
+        for (const c of evictables) dropped += c.evictIdle(now)
+        if (dropped) logger.info({ dropped, caches: evictables.length }, 'warm-cache dropped idle organisations')
+      }
 
       // The FIRST sweep primes every organisation; the ones after it refresh
       // only what is being read.
