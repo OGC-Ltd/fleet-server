@@ -197,3 +197,25 @@ describe('organisation scoping', () => {
     expect(r.organisationCode).toBeNull()
   })
 })
+
+describe('every fitted camera, working or not', () => {
+  it('lists each camera with its state, faults first, and counts the working ones', async () => {
+    fleet([
+      { plate: 'KAA 001A', id: 'on',    mode: ONLINE,  lastAlarm: daysAgo(30) },
+      { plate: 'KAA 002A', id: 'parked', mode: OFFLINE, lastAlarm: daysAgo(1) },
+      { plate: 'KAA 003A', id: 'quiet', mode: ONLINE,  lastAlarm: daysAgo(QUIET_DAYS + 2), drove: 3 },
+      { plate: 'KAA 004A', id: 'dead',  mode: OFFLINE, lastAlarm: daysAgo(SEEN_DAYS + 5) },
+    ])
+    const r = await getDashcamHealthReport(ORG, NOW)
+    expect(r.cameras.map(c => [c.vehicleId, c.state, c.working])).toEqual([
+      ['dead', 'NOT_SEEN', false],
+      ['quiet', 'QUIET', true],
+      ['parked', 'WORKING', true],
+      ['on', 'ONLINE', true],
+    ])
+    expect(r.totalWorking).toBe(3)
+    expect(r.cameras.find(c => c.vehicleId === 'on')!.onlineNow).toBe(true)
+    // The faults-and-notes list is unchanged
+    expect(r.rows.map(x => x.vehicleId)).toEqual(['dead', 'quiet'])
+  })
+})

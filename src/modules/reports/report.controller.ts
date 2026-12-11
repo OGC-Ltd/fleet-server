@@ -19,6 +19,7 @@ import type { PostedReport } from '../../lib/offload/cpu-tasks.js'
 import { recoveryReportFileName, renderRecoveryReportPdf } from './recovery-report.pdf.js'
 import { getDashcamHealthReport as fetchDashcamHealth } from '../dashcam/dashcam-health.service.js'
 import { renderDashcamHealthPdf, dashcamHealthFileName } from '../dashcam/dashcam-health.pdf.js'
+import { getFleetRegister } from './fleet-register.service.js'
 
 const p = (req: Parameters<RequestHandler>[0], key: string) => req.params[key] as string
 
@@ -329,6 +330,13 @@ export const downloadDashcamHealthPdf: RequestHandler = async (req, res, next) =
   try {
     const report = await fetchDashcamHealth(p(req, 'orgId'))
     sendPdf(res, await renderDashcamHealthPdf(report), dashcamHealthFileName(report.generatedAt))
+  } catch (err) { next(err) }
+}
+
+/** GET /organisations/:orgId/reports/fleet-register — every active unit: GPS and dashcam fitted, and their state. */
+export const getFleetRegisterReport: RequestHandler = async (req, res, next) => {
+  try {
+    sendSuccess(res, await getFleetRegister(p(req, 'orgId'), req.authz?.vehicleIds ?? null))
   } catch (err) { next(err) }
 }
 
