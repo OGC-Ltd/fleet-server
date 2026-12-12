@@ -474,6 +474,8 @@ too, and go2rtc's RTSP source must not be left on blanket "insecure".
 
 ### Two things the supplied credentials are not
 
+- **They are CAMERA credentials** (operator, 12 Dec 2026), not console ones.
+  That matters for the relay and not for the API: see §15.
 - **A username and password are not an API key.** The Integration API
   (`/proxy/protect/integration/v1/...`, and all of `providers/unifi`) takes
   `X-API-Key` and nothing else; Protect's user login is a different, unofficial
@@ -767,3 +769,50 @@ Unchanged by any of the above, and all of it is on the console side:
 3. The **`low` URL**, to settle whether ~0.4 Mbps is reachable.
 4. A **relay at each factory** — now known to be outbound-only, which makes it
    a smaller job than §4 implied.
+
+## 15. The username and password are the camera's (12 Dec 2026)
+
+Recorded because it changes which first cut is cheapest, and it was worth
+asking about rather than assuming.
+
+What it does **not** change, and these are the three that block the feature:
+
+1. **The Integration API still cannot use them.** It takes `X-API-Key` and
+   nothing else. A camera credential is not a console API key, so the register,
+   the online state and the snapshot tiles of §6 remain unreachable. An admin
+   key from the console's integrations settings is still the only way in.
+2. **The addresses are still private.** §14 stands whatever the credentials
+   are: the relay goes at the factory and dials out.
+3. **The RTSPS URL does not need them.** Protect's stream URL carries its own
+   token in the path — which is why §8 insists that URL never reaches a
+   browser. Credentials are not what opens that stream.
+
+What it **does** change: the relay has a second way to reach the picture.
+
+| | through the console (RTSPS) | straight at the camera (RTSP) |
+|---|---|---|
+| Address | console, port 7441, TLS | camera, port 554 |
+| Authenticated by | the token in the URL's path | these credentials |
+| Token rotation | re-minted per open, or re-pasted | none to rotate |
+| Needs the camera in | nothing special | standalone / RTSP mode |
+| Survives a Protect upgrade | the URL may not | likely yes |
+
+The second column is worth testing at the factory, because a credential that
+does not rotate removes the one genuinely annoying part of the pasted-URL route
+in §13 — re-pasting a token after every firmware update. It is a question for
+whoever is next on that LAN, in one command, and the answer is not something
+that can be read from here:
+
+```
+ffprobe -v error -rtsp_transport tcp -show_streams \
+  "rtsp://<user>:<pass>@<camera-ip>:554/<stream>"
+```
+
+If it answers, the relay can be pointed at the camera and nothing has to be
+re-pasted again. If it does not, the camera is managed by Protect and the
+console route is the only one — which is the assumption everything above
+already rests on, so nothing is lost by finding out.
+
+Either way this is a **relay-side** question. Neither column reaches the
+snapshot tiles, the register or the online state: those need the admin key, and
+that is still item 1 on §14's blocked list.
