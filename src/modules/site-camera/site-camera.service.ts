@@ -81,41 +81,90 @@ const empty = (
 /**
  * Where the browser's player connects for this camera.
  *
- * go2rtc's WebSocket endpoint, with the stream named `<site>_<cameraId>` — the
- * relay holds the Protect credential and the rtsps:// URL, which is the point
- * of it: that URL carries a token Protect rotates and it must never reach a
- * browser. Null when no relay is configured, which is the state today.
+ * go2rtc's fragmented-MP4 endpoint, which a plain `<video>` element plays with
+ * no SDK and no negotiation. Lower latency is available over WebRTC through
+ * `/api/ws`, but that needs a player and a signalling path out of the factory;
+ * this is the form that works first.
+ *
+ * `name` is the relay's own name for the stream (go2rtc `src`), not anything
+ * Protect knows. The relay holds the RTSP(S) URL, its static token and the
+ * camera credentials -- the point of it being the relay -- so none of those
+ * ever reach a browser.
+ *
+ * Null when no relay is configured, which is the state today.
  */
-export function relayStreamUrl(site: string, cameraId: string): string | null {
+export function relayStreamUrl(name: string): string | null {
   const base = (env.UNIFI_RELAY_URL ?? '').replace(/\/+$/, '')
-  if (!base) return null
-  return `${base}/api/ws?src=${encodeURIComponent(`${site}_${cameraId}`)}`
+  if (!base || !name) return null
+  return `${base}/api/stream.mp4?src=${encodeURIComponent(name)}`
+}
+
+/**
+ * The relay's name for a pairing's stream.
+ *
+ * An explicit `streamName` wins. Where a pairing was made through the API and
+ * none was given, `<site>_<cameraId>` is the convention, so a relay configured
+ * by that rule needs no second column filled in by hand.
+ */
+function streamFor(site: string, row: { streamName: string; cameraId: string }): string {
+  if (row.streamName) return row.streamName
+  return row.cameraId ? `${site}_${row.cameraId}` : ''
 }
 
 /** The pairing row for one feature, or null. Names are matched trimmed. */
 async function pairing(orgId: string, site: string, featureName: string) {
   return prisma.siteCamera.findFirst({
     where:  { organisationId: orgId, site, featureName: featureName.trim(), disabledAt: null },
-    select: { cameraId: true, cameraName: true },
+    select: { cameraId: true, cameraName: true, streamName: true },
   })
 }
 
-/** What one gate's camera is doing right now. */
+/**
+ * What one gate's camera is doing right now.
+ *
+ * VIDEO IS ASKED FOR FIRST, and it is the part that needs no API key. Protect
+ * serves each camera on a static RTSP(S) token, so a relay holding that token
+ * can carry the picture whether or not this server can speak to the console.
+ * The Integration API adds the register, the online state and the stills; it
+ * is not a prerequisite for seeing the gate.
+ *
+ * So a pairing with a stream and a configured relay reads `live` on its own.
+ * Only once a console answers does this also say which camera it is, whether
+ * Protect thinks it is connected, and whether a still can be fetched.
+ */
 export async function getSiteCamera(
   orgId: string, site: string, featureName: string,
 ): Promise<SiteCameraView> {
   const name = featureName.trim()
   const row = await pairing(orgId, site, name)
-  // Asked before the console is set up: say so only if something IS paired.
-  // An unpaired gate on an unconfigured site is simply a gate without a
-  // camera, and telling the operator the server is misconfigured would be
-  // noise on twenty-seven of the twenty-eight points.
-  if (!row) {
-    return empty(site, name, 'no_camera', null)
-  }
+  // An unpaired gate is simply a gate without a camera -- twenty-seven of the
+  // twenty-eight survey points are -- so this never reports a misconfigured
+  // server, whatever state the console is in.
+  if (!row) return empty(site, name, 'no_camera', null)
+
+  const stream = relayStreamUrl(streamFor(site, row))
+  const known = { cameraId: row.cameraId || null, cameraName: row.cameraName || null }
+
   if (!unifiAvailable(site)) {
-    return { ...empty(site, name, 'not_configured', NOT_SET_UP),
-             cameraId: row.cameraId, cameraName: row.cameraName || null }
+    // No console, but a relay and a stream: there is a picture to show, and
+    // refusing to show it because an API key is missing would be wrong. What
+    // is genuinely unavailable is the online state and the still, and the
+    // absence of both is what `hasSnapshot: false` says.
+    if (stream) {
+      return { site, featureName: name, ...known, model: null,
+               state: 'live', hasSnapshot: false, streamUrl: stream, message: null }
+    }
+    return { ...empty(site, name, 'not_configured', NOT_SET_UP), ...known }
+  }
+
+  // A stream-only pairing has nothing to look up: asking the register for
+  // camera "" is a wasted call that answers 404 and reads as a stale pairing.
+  if (!row.cameraId) {
+    if (stream) {
+      return { site, featureName: name, ...known, model: null,
+               state: 'live', hasSnapshot: false, streamUrl: stream, message: null }
+    }
+    return { ...empty(site, name, 'no_camera', null), ...known }
   }
 
   let cam: UnifiCamera | null
@@ -123,16 +172,21 @@ export async function getSiteCamera(
     cam = await cameraById(site, row.cameraId)
   } catch (err) {
     logger.warn({ err, site, featureName: name }, 'unifi: camera lookup failed')
-    return { ...empty(site, name, 'unavailable', failure(err)),
-             cameraId: row.cameraId, cameraName: row.cameraName || null }
+    // The console is the thing that failed, not the relay. A stream that can
+    // still be played is still worth playing: the picture is the point, and
+    // "the console is not answering" is a sentence about the register.
+    if (stream) {
+      return { site, featureName: name, ...known, model: null,
+               state: 'live', hasSnapshot: false, streamUrl: stream, message: failure(err) }
+    }
+    return { ...empty(site, name, 'unavailable', failure(err)), ...known }
   }
 
-  // Paired with a camera the console no longer has: the pairing is stale, which
-  // is a different thing from the console being unreachable, and the operator
-  // needs to be told rather than shown an empty tile.
+  // Paired with a camera the console no longer has: a stale pairing, which is
+  // a different thing from an unreachable console, and the operator needs to
+  // be told rather than shown an empty tile.
   if (!cam) {
-    return { ...empty(site, name, 'no_camera', 'The paired camera is no longer on this console.'),
-             cameraId: row.cameraId, cameraName: row.cameraName || null }
+    return { ...empty(site, name, 'no_camera', 'The paired camera is no longer on this console.'), ...known }
   }
 
   const base = {
@@ -141,6 +195,8 @@ export async function getSiteCamera(
     cameraName: cam.name || row.cameraName || null,
     model:      cam.model,
   }
+  // Protect says disconnected: no still to fetch, and no stream either -- the
+  // relay would be pulling from a camera that is not sending.
   if (!cam.online) {
     return { ...base, state: 'offline', hasSnapshot: false, streamUrl: null, message: DISCONNECT }
   }
@@ -148,7 +204,7 @@ export async function getSiteCamera(
     ...base,
     state:       'live',
     hasSnapshot: true,
-    streamUrl:   relayStreamUrl(site, cam.id),
+    streamUrl:   stream,
     message:     null,
   }
 }
@@ -174,17 +230,30 @@ export async function getSitePlanCameras(orgId: string, site: string): Promise<S
   const rows = await prisma.siteCamera.findMany({
     where:   { organisationId: orgId, site, disabledAt: null },
     orderBy: { featureName: 'asc' },
-    select:  { featureName: true, cameraId: true, cameraName: true },
+    select:  { featureName: true, cameraId: true, cameraName: true, streamName: true },
   })
   if (rows.length === 0) {
     return { site, configured: unifiAvailable(site), cameras: [], message: null }
   }
+
+  // Same rule as one gate: a stream plus a relay is a picture, with or without
+  // a console. See getSiteCamera for why that is the right way round.
+  const playable = (r: typeof rows[number]): SiteCameraView | null => {
+    const stream = relayStreamUrl(streamFor(site, r))
+    if (!stream) return null
+    return {
+      site, featureName: r.featureName,
+      cameraId: r.cameraId || null, cameraName: r.cameraName || null, model: null,
+      state: 'live', hasSnapshot: false, streamUrl: stream, message: null,
+    }
+  }
+
   if (!unifiAvailable(site)) {
     return {
       site, configured: false, message: NOT_SET_UP,
-      cameras: rows.map((r) => ({
+      cameras: rows.map((r) => playable(r) ?? ({
         ...empty(site, r.featureName, 'not_configured', NOT_SET_UP),
-        cameraId: r.cameraId, cameraName: r.cameraName || null,
+        cameraId: r.cameraId || null, cameraName: r.cameraName || null,
       })),
     }
   }
@@ -197,10 +266,16 @@ export async function getSitePlanCameras(orgId: string, site: string): Promise<S
     const message = failure(err)
     return {
       site, configured: true, message,
-      cameras: rows.map((r) => ({
-        ...empty(site, r.featureName, 'unavailable', message),
-        cameraId: r.cameraId, cameraName: r.cameraName || null,
-      })),
+      cameras: rows.map((r) => {
+        const live = playable(r)
+        // The console failed, not the relay: keep the picture, and carry the
+        // sentence about the register alongside it.
+        if (live) return { ...live, message }
+        return {
+          ...empty(site, r.featureName, 'unavailable', message),
+          cameraId: r.cameraId || null, cameraName: r.cameraName || null,
+        }
+      }),
     }
   }
 
@@ -208,17 +283,22 @@ export async function getSitePlanCameras(orgId: string, site: string): Promise<S
   return {
     site, configured: true, message: null,
     cameras: rows.map((r) => {
-      const cam = byId.get(r.cameraId)
+      const cam = r.cameraId ? byId.get(r.cameraId) : undefined
       if (!cam) {
+        // No register entry. A stream-only pairing is the ordinary case here
+        // and is not stale; one that names a camera the console has lost is.
+        const live = playable(r)
+        if (live) return live
         return { ...empty(site, r.featureName, 'no_camera', 'The paired camera is no longer on this console.'),
-                 cameraId: r.cameraId, cameraName: r.cameraName || null }
+                 cameraId: r.cameraId || null, cameraName: r.cameraName || null }
       }
       const base = {
         site, featureName: r.featureName,
         cameraId: cam.id, cameraName: cam.name || r.cameraName || null, model: cam.model,
       }
       return cam.online
-        ? { ...base, state: 'live' as const, hasSnapshot: true, streamUrl: relayStreamUrl(site, cam.id), message: null }
+        ? { ...base, state: 'live' as const, hasSnapshot: true,
+            streamUrl: relayStreamUrl(streamFor(site, r)), message: null }
         : { ...base, state: 'offline' as const, hasSnapshot: false, streamUrl: null, message: DISCONNECT }
     }),
   }
@@ -245,39 +325,47 @@ export async function getSiteCameraSnapshot(
 }
 
 export interface PairInput {
-  cameraId:   string
+  /** Protect's id. May be empty when `streamName` is given. */
+  cameraId?:   string | undefined
+  /** The relay's name for the stream. May be empty when `cameraId` is given. */
+  streamName?: string | undefined
   cameraName?: string | undefined
-  actorId?:   string | undefined
-  actorName?: string | undefined
+  actorId?:    string | undefined
+  actorName?:  string | undefined
 }
 
 /**
  * Pair a camera with a named feature, or move the pairing to another camera.
  *
- * Where a console is configured the camera id is checked against its register
- * first: a typo would otherwise be stored happily and turn up as a broken tile
- * days later, and the same read gets us the name Protect uses, so the operator
- * sees one label in both places.
+ * EITHER identifier will do, and they answer different questions. A Protect
+ * camera id buys the register, the online state and the stills, and needs an
+ * API key. A relay stream name buys the picture, and needs nothing but a relay
+ * -- which is how a gate can be watched today. Both together is the full
+ * article. Neither is a BadRequest, raised by the route.
+ *
+ * Where a console is configured AND a camera id was given, the id is checked
+ * against the register first: a typo would otherwise be stored happily and turn
+ * up as a broken tile days later, and the same read gets us the name Protect
+ * uses, so the operator sees one label in both places.
  *
  * Where a console is NOT configured the id is stored unchecked, deliberately.
- * All twenty-eight pairings can then be prepared before an API key exists —
- * which is the state every site is in today — and nothing is lost by it, since
- * without a console no pairing can produce a picture to be wrong about. The
- * first read after a key lands reports a bad id as `no_camera` with "no longer
- * on this console", which is where a typo surfaces.
+ * All twenty-eight pairings can then be prepared before an API key exists --
+ * which is the state every site is in today. The first read after a key lands
+ * reports a bad id as `no_camera` with "no longer on this console", which is
+ * where a typo surfaces.
  */
 export async function pairSiteCamera(
   orgId: string, site: string, featureName: string, input: PairInput,
 ): Promise<SiteCameraView> {
   const name = featureName.trim()
+  const cameraId = (input.cameraId ?? '').trim()
+  const streamName = (input.streamName ?? '').trim()
   let cameraName = (input.cameraName ?? '').trim()
 
-  if (unifiAvailable(site)) {
-    const cam = await cameraById(site, input.cameraId)
+  if (cameraId && unifiAvailable(site)) {
+    const cam = await cameraById(site, cameraId)
     if (!cam) {
-      throw new UnifiError(
-        `UniFi ${site}: no camera ${input.cameraId} on this console`, 404, site,
-      )
+      throw new UnifiError(`UniFi ${site}: no camera ${cameraId} on this console`, 404, site)
     }
     cameraName = cam.name || cameraName
   }
@@ -286,10 +374,10 @@ export async function pairSiteCamera(
     where:  { organisationId_site_featureName: { organisationId: orgId, site, featureName: name } },
     create: {
       organisationId: orgId, site, featureName: name,
-      cameraId: input.cameraId, cameraName,
+      cameraId, streamName, cameraName,
       createdById: input.actorId ?? null, createdBy: input.actorName ?? '',
     },
-    update: { cameraId: input.cameraId, cameraName, disabledAt: null },
+    update: { cameraId, streamName, cameraName, disabledAt: null },
   })
   return getSiteCamera(orgId, site, name)
 }

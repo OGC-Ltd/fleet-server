@@ -797,11 +797,9 @@ What it **does** change: the relay has a second way to reach the picture.
 | Needs the camera in | nothing special | standalone / RTSP mode |
 | Survives a Protect upgrade | the URL may not | likely yes |
 
-The second column is worth testing at the factory, because a credential that
-does not rotate removes the one genuinely annoying part of the pasted-URL route
-in §13 — re-pasting a token after every firmware update. It is a question for
-whoever is next on that LAN, in one command, and the answer is not something
-that can be read from here:
+**The second column is no longer a question: §16 shows it already working.**
+What follows was the test proposed before that came to light, and is kept only
+because it is still how you would check a camera that has not been tried:
 
 ```
 ffprobe -v error -rtsp_transport tcp -show_streams \
@@ -816,3 +814,103 @@ already rests on, so nothing is lost by finding out.
 Either way this is a **relay-side** question. Neither column reaches the
 snapshot tiles, the register or the online state: those need the admin key, and
 that is still item 1 on §14's blocked list.
+
+## 16. How streaming is actually done (from working code, 12 Dec 2026)
+
+`production/yolo-aquamist/app.py` has been running against these cameras —
+including two at Sukari, `RAI-SKR-SUGAR-GO-DOWN-RS` and `-LS` — and it settles
+by demonstration several things this document had been treating as open.
+
+### The URL
+
+```python
+def get_unifi_url(ip, port=7447, token="", camera_id="",
+                  username="", password="", use_srtp=False):
+    protocol = "rtsps" if use_srtp else "rtsp"
+    if use_srtp and port == 7447:
+        port = 7441
+    auth_part = f"{username}:{password}@" if username and password else ""
+    path = token if token else camera_id
+    url = f"{protocol}://{auth_part}{ip}:{port}/{path}"
+    if use_srtp:
+        url += "?enableSrtp"
+    return url
+```
+
+So: `rtsp://<user>:<pass>@<ip>:<port>/<token>`, with `rtsps` on 7441 and
+`?enableSrtp` for the encrypted form. The credentials are URL userinfo, not a
+header. The camera actually in service there is configured on **port 554** with
+the token in the path, so Protect is answering plain RTSP on the standard port
+as well as on 7447.
+
+### The three things this settles
+
+1. **The token is STATIC.** It sits in that file as a string literal and that
+   file has been running. It is not minted per session. This is the single most
+   useful fact here: §8's warning that the stream URL "carries a token Protect
+   rotates" is wrong as stated — the RTSP token is a per-camera-channel secret
+   you enable in Protect, and it changes when you disable and re-enable RTSP for
+   that channel, not on a timer and not per open.
+2. **Video needs no Integration API key.** A token plus the camera credentials
+   is the whole requirement. The API key buys the register, the online state and
+   the snapshot tiles — the things in §6 — and nothing else. §13's table should
+   be read with that correction: the "pasted URLs" column does not need
+   re-pasting after firmware, only after someone toggles RTSP.
+3. **TLS is not verified by anything in service.** GStreamer gets
+   `tls-validation-flags=0`, FFmpeg gets `-tls_verify 0`. Our `providers/unifi`
+   pins instead, which is the right call for an API client holding an admin key
+   — but it does mean the relay and the API client trust the console on
+   different terms, and that is deliberate rather than an oversight.
+
+### How it opens the stream, in order
+
+Worth copying, because the fallbacks are the interesting part:
+
+| | Transport | Notes |
+|---|---|---|
+| 1 | OpenCV `VideoCapture(url)` | `CAP_PROP_BUFFERSIZE=1`, open 3 s, read 1 s |
+| 2 | GStreamer, `rtsps://` only | `rtspsrc tls-validation-flags=0 latency=0 ! application/x-srtp ! srtpdec ! rtph264depay ! h264parse ! avdec_h264` |
+| 3 | FFmpeg pipe | `-fflags nobuffer -flags low_delay -rtsp_transport tcp [-tls_verify 0]` |
+
+Always **TCP**, never UDP. Always low/no buffering — the default buffers add
+seconds of latency on a gate you are watching to decide something.
+
+### What it does NOT settle, and this is the whole remaining gap
+
+That app runs **on the factory LAN**. Every address it uses is private. It
+proves the stream opens from a machine standing next to the console; it says
+nothing about reaching it from a browser on the internet, which is the actual
+problem §14 opened.
+
+So the relay still has to bridge that, and the bridge is the unbuilt part:
+
+```
+  factory LAN                          │  AWS af-south-1        │  operator
+                                       │                        │
+  camera ──rtsp://<user>:<pw>@<ip>:554/<tok>─► relay ──?────────► browser
+         (proven, this document)       │  (go2rtc)   ^          │
+                                       │             │          │
+                                  outbound only; the "?" is the piece
+                                  nobody has built or chosen yet
+```
+
+Candidates for the `?`, none tested: a reverse tunnel from the relay to the
+AWS box; go2rtc's WebRTC with a public TURN server; or the relay publishing to
+something public and fleet-server proxying. The cost table in §7 already
+assumes the bytes cross AWS, so proxying is priced in — it is the latency and
+the moving parts that are unknown, not the bill.
+
+### What changed in the code because of this
+
+`site_cameras` gained `stream_name` (migration
+`20261212160000_site_camera_stream_name`), and `camera_id` may now be empty. A
+pairing can therefore be made from a relay stream alone, and
+`modules/site-camera` asks for **video first**: a stream plus a configured relay
+reads `live` with no Protect call at all, and a console that fails no longer
+takes the picture down with it — it only removes the register, the state and
+the still. The window plays `(<relay>)/api/stream.mp4?src=<name>` in a plain
+`<video>` and falls back to the still when there is no relay.
+
+The token itself is **not** stored in `site_cameras`. It is a credential, that
+row is readable by anyone who may see the map, and the relay is the only thing
+that needs it.

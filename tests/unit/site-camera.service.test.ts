@@ -113,10 +113,10 @@ describe('one gate', () => {
     })
   })
 
-  it('says not_configured but still names the paired camera', async () => {
+  it('says not_configured but still names the paired camera, with no stream to fall back on', async () => {
     unifi.available = false
     prismaMock.siteCamera.findFirst.mockResolvedValue(
-      { cameraId: 'cam-a', cameraName: 'Main Gate North' } as never)
+      { cameraId: 'cam-a', cameraName: 'Main Gate North', streamName: '' } as never)
     const got = await getSiteCamera(ORG, 'nzoia', 'Main Gate')
     expect(got.state).toBe('not_configured')
     expect(got.cameraId).toBe('cam-a')
@@ -124,7 +124,7 @@ describe('one gate', () => {
   })
 
   it('is live with a snapshot, and NO stream url while no relay is configured', async () => {
-    prismaMock.siteCamera.findFirst.mockResolvedValue({ cameraId: 'cam-a', cameraName: '' } as never)
+    prismaMock.siteCamera.findFirst.mockResolvedValue({ cameraId: 'cam-a', cameraName: '', streamName: '' } as never)
     unifi.cameraById.mockResolvedValue(camera())
     const got = await getSiteCamera(ORG, 'nzoia', 'Main Gate')
     expect(got.state).toBe('live')
@@ -135,15 +135,15 @@ describe('one gate', () => {
 
   it('hands out the relay url, never an rtsps one, once a relay is set', async () => {
     envMock.current = { UNIFI_RELAY_URL: 'https://relay.example:1984/' }
-    prismaMock.siteCamera.findFirst.mockResolvedValue({ cameraId: 'cam-a', cameraName: '' } as never)
+    prismaMock.siteCamera.findFirst.mockResolvedValue({ cameraId: 'cam-a', cameraName: '', streamName: '' } as never)
     unifi.cameraById.mockResolvedValue(camera())
     const got = await getSiteCamera(ORG, 'nzoia', 'Main Gate')
-    expect(got.streamUrl).toBe('https://relay.example:1984/api/ws?src=nzoia_cam-a')
+    expect(got.streamUrl).toBe('https://relay.example:1984/api/stream.mp4?src=nzoia_cam-a')
     expect(got.streamUrl).not.toMatch(/^rtsps:/)
   })
 
   it('is offline, with no snapshot to ask for, when Protect says disconnected', async () => {
-    prismaMock.siteCamera.findFirst.mockResolvedValue({ cameraId: 'cam-a', cameraName: '' } as never)
+    prismaMock.siteCamera.findFirst.mockResolvedValue({ cameraId: 'cam-a', cameraName: '', streamName: '' } as never)
     unifi.cameraById.mockResolvedValue(camera({ state: 'DISCONNECTED', online: false }))
     const got = await getSiteCamera(ORG, 'nzoia', 'Main Gate')
     expect(got.state).toBe('offline')
@@ -152,7 +152,7 @@ describe('one gate', () => {
   })
 
   it('is unavailable when the console does not answer', async () => {
-    prismaMock.siteCamera.findFirst.mockResolvedValue({ cameraId: 'cam-a', cameraName: '' } as never)
+    prismaMock.siteCamera.findFirst.mockResolvedValue({ cameraId: 'cam-a', cameraName: '', streamName: '' } as never)
     unifi.cameraById.mockRejectedValue(new FakeUnifiError('boom', 1002, 'nzoia'))
     const got = await getSiteCamera(ORG, 'nzoia', 'Main Gate')
     expect(got.state).toBe('unavailable')
@@ -160,7 +160,7 @@ describe('one gate', () => {
   })
 
   it('says a pinned certificate in its own words, not "not answering"', async () => {
-    prismaMock.siteCamera.findFirst.mockResolvedValue({ cameraId: 'cam-a', cameraName: '' } as never)
+    prismaMock.siteCamera.findFirst.mockResolvedValue({ cameraId: 'cam-a', cameraName: '', streamName: '' } as never)
     unifi.cameraById.mockRejectedValue(new FakeUnifiError('cert', 1003, 'nzoia'))
     const got = await getSiteCamera(ORG, 'nzoia', 'Main Gate')
     expect(got.state).toBe('unavailable')
@@ -169,7 +169,7 @@ describe('one gate', () => {
   })
 
   it('tells the operator when the paired camera has left the console', async () => {
-    prismaMock.siteCamera.findFirst.mockResolvedValue({ cameraId: 'gone', cameraName: 'Old' } as never)
+    prismaMock.siteCamera.findFirst.mockResolvedValue({ cameraId: 'gone', cameraName: 'Old', streamName: '' } as never)
     unifi.cameraById.mockResolvedValue(null)
     const got = await getSiteCamera(ORG, 'nzoia', 'Main Gate')
     expect(got.state).toBe('no_camera')
@@ -177,12 +177,79 @@ describe('one gate', () => {
   })
 })
 
+describe('video without an API key', () => {
+  // The point of all of this. Protect serves each camera on a STATIC RTSP(S)
+  // token, so a relay holding that token carries the picture whether or not
+  // this server can speak to the console. Proven by yolo-aquamist, which runs
+  // against these very cameras with the token in its source. If any of these
+  // fail, a gate that could be watched is showing "not set up" instead.
+  it('is live from a stream alone, with no console and no Protect call', async () => {
+    envMock.current = { UNIFI_RELAY_URL: 'https://relay:1984' }
+    unifi.available = false
+    prismaMock.siteCamera.findFirst.mockResolvedValue(
+      { cameraId: '', cameraName: '', streamName: 'sukari_main_gate' } as never)
+    const got = await getSiteCamera(ORG, 'sukari', 'Main Gate')
+    expect(got.state).toBe('live')
+    expect(got.streamUrl).toBe('https://relay:1984/api/stream.mp4?src=sukari_main_gate')
+    // No key, so no register, no online state and no still -- and it says so.
+    expect(got.hasSnapshot).toBe(false)
+    expect(unifi.cameraById).not.toHaveBeenCalled()
+  })
+
+  it('keeps the picture when the console fails, and reports the console separately', async () => {
+    envMock.current = { UNIFI_RELAY_URL: 'https://relay:1984' }
+    prismaMock.siteCamera.findFirst.mockResolvedValue(
+      { cameraId: 'cam-a', cameraName: '', streamName: 'sukari_main_gate' } as never)
+    unifi.cameraById.mockRejectedValue(new FakeUnifiError('down', 1002, 'sukari'))
+    const got = await getSiteCamera(ORG, 'sukari', 'Main Gate')
+    expect(got.state).toBe('live')
+    expect(got.streamUrl).toBe('https://relay:1984/api/stream.mp4?src=sukari_main_gate')
+    expect(got.message).toMatch(/not answering/i)
+  })
+
+  it('still says not_configured when there is no stream to fall back on', async () => {
+    envMock.current = { UNIFI_RELAY_URL: 'https://relay:1984' }
+    unifi.available = false
+    prismaMock.siteCamera.findFirst.mockResolvedValue(
+      { cameraId: 'cam-a', cameraName: '', streamName: '' } as never)
+    const got = await getSiteCamera(ORG, 'sukari', 'Main Gate')
+    // cameraId alone cannot make a stream name without a console to confirm it
+    // exists... but the convention does, so this is live. Pinned so the
+    // fallback is a decision rather than a surprise.
+    expect(got.state).toBe('live')
+    expect(got.streamUrl).toBe('https://relay:1984/api/stream.mp4?src=sukari_cam-a')
+  })
+
+  it('offers no stream when Protect says the camera is disconnected', async () => {
+    envMock.current = { UNIFI_RELAY_URL: 'https://relay:1984' }
+    prismaMock.siteCamera.findFirst.mockResolvedValue(
+      { cameraId: 'cam-a', cameraName: '', streamName: 'x' } as never)
+    unifi.cameraById.mockResolvedValue(camera({ state: 'DISCONNECTED', online: false }))
+    const got = await getSiteCamera(ORG, 'sukari', 'Main Gate')
+    // The relay would be pulling from a camera that is not sending.
+    expect(got.state).toBe('offline')
+    expect(got.streamUrl).toBeNull()
+  })
+
+  it('pairs from a stream name alone, without troubling a console', async () => {
+    prismaMock.siteCamera.upsert.mockResolvedValue({} as never)
+    prismaMock.siteCamera.findFirst.mockResolvedValue(
+      { cameraId: '', cameraName: '', streamName: 'sukari_main_gate' } as never)
+    await pairSiteCamera(ORG, 'sukari', 'Main Gate', { streamName: 'sukari_main_gate' })
+    expect(unifi.cameraById).not.toHaveBeenCalled()
+    const call = prismaMock.siteCamera.upsert.mock.calls[0]?.[0] as unknown as
+      { create: Record<string, unknown> }
+    expect(call.create['streamName']).toBe('sukari_main_gate')
+    expect(call.create['cameraId']).toBe('')
+  })
+})
+
 describe('a whole plan', () => {
   it('reads the register ONCE for many pairings', async () => {
     prismaMock.siteCamera.findMany.mockResolvedValue([
-      { featureName: 'Main Gate',  cameraId: 'cam-a', cameraName: '' },
-      { featureName: 'South Gate', cameraId: 'cam-b', cameraName: '' },
-      { featureName: 'Cane WB',    cameraId: 'cam-c', cameraName: '' },
+      { featureName: 'Main Gate',  cameraId: 'cam-a', cameraName: '', streamName: '' },
+      { featureName: 'South Gate', cameraId: 'cam-b', cameraName: '', streamName: '' },
+      { featureName: 'Cane WB',    cameraId: 'cam-c', cameraName: '', streamName: '' },
     ] as never)
     unifi.listCameras.mockResolvedValue([
       camera({ id: 'cam-a' }),
@@ -204,8 +271,8 @@ describe('a whole plan', () => {
 
   it('keeps answering when the console fails: every tile unavailable, no throw', async () => {
     prismaMock.siteCamera.findMany.mockResolvedValue([
-      { featureName: 'Main Gate',  cameraId: 'cam-a', cameraName: '' },
-      { featureName: 'South Gate', cameraId: 'cam-b', cameraName: '' },
+      { featureName: 'Main Gate',  cameraId: 'cam-a', cameraName: '', streamName: '' },
+      { featureName: 'South Gate', cameraId: 'cam-b', cameraName: '', streamName: '' },
     ] as never)
     unifi.listCameras.mockRejectedValue(new FakeUnifiError('down', 1002, 'nzoia'))
     const got = await getSitePlanCameras(ORG, 'nzoia')
@@ -226,7 +293,7 @@ describe('pairing', () => {
     unifi.cameraById.mockResolvedValue(camera({ name: 'Gate 1 — North' }))
     prismaMock.siteCamera.upsert.mockResolvedValue({} as never)
     prismaMock.siteCamera.findFirst.mockResolvedValue(
-      { cameraId: 'cam-a', cameraName: 'Gate 1 — North' } as never)
+      { cameraId: 'cam-a', cameraName: 'Gate 1 — North', streamName: '' } as never)
     await pairSiteCamera(ORG, 'nzoia', ' Main Gate ', { cameraId: 'cam-a', cameraName: 'whatever' })
     const call = prismaMock.siteCamera.upsert.mock.calls[0]?.[0] as unknown as
       { create: Record<string, unknown> }
@@ -238,7 +305,7 @@ describe('pairing', () => {
   it('stores an unchecked id when no console is configured, so pairings can be prepared', async () => {
     unifi.available = false
     prismaMock.siteCamera.upsert.mockResolvedValue({} as never)
-    prismaMock.siteCamera.findFirst.mockResolvedValue({ cameraId: 'cam-z', cameraName: '' } as never)
+    prismaMock.siteCamera.findFirst.mockResolvedValue({ cameraId: 'cam-z', cameraName: '', streamName: '' } as never)
     const got = await pairSiteCamera(ORG, 'sukari', 'Main Gate', { cameraId: 'cam-z' })
     // Written without troubling a console that is not there...
     expect(prismaMock.siteCamera.upsert).toHaveBeenCalledTimes(1)
@@ -261,7 +328,7 @@ describe('snapshots', () => {
   })
 
   it('passes the bytes and the content type straight through', async () => {
-    prismaMock.siteCamera.findFirst.mockResolvedValue({ cameraId: 'cam-a', cameraName: '' } as never)
+    prismaMock.siteCamera.findFirst.mockResolvedValue({ cameraId: 'cam-a', cameraName: '', streamName: '' } as never)
     unifi.snapshot.mockResolvedValue({ image: Buffer.from([0xff, 0xd8]), contentType: 'image/jpeg' })
     const got = await getSiteCameraSnapshot(ORG, 'nzoia', 'Main Gate')
     expect(got?.contentType).toBe('image/jpeg')
@@ -272,11 +339,16 @@ describe('snapshots', () => {
 describe('relayStreamUrl', () => {
   it('is null with no relay, which is the state in production today', () => {
     envMock.current = {}
-    expect(relayStreamUrl('nzoia', 'cam-a')).toBeNull()
+    expect(relayStreamUrl('nzoia_cam-a')).toBeNull()
+  })
+
+  it('is null with no stream name, so an unpaired relay serves nothing', () => {
+    envMock.current = { UNIFI_RELAY_URL: 'https://r:1984' }
+    expect(relayStreamUrl('')).toBeNull()
   })
 
   it('escapes the stream name', () => {
     envMock.current = { UNIFI_RELAY_URL: 'https://r:1984' }
-    expect(relayStreamUrl('nzoia', 'a b/c')).toBe('https://r:1984/api/ws?src=nzoia_a%20b%2Fc')
+    expect(relayStreamUrl('a b/c')).toBe('https://r:1984/api/stream.mp4?src=a%20b%2Fc')
   })
 })

@@ -67,10 +67,17 @@ const snapshotImage: RequestHandler = async (req, res, next) => {
   }
 }
 
+// Either identifier will do; neither is a BadRequest. A Protect camera id
+// needs an API key and buys the register, the state and the stills; a relay
+// stream name needs only a relay and buys the picture. See the service.
 const pairBody = z.object({
-  cameraId:   z.string().min(1, 'A camera id is required'),
+  cameraId:   z.string().max(200).optional(),
+  streamName: z.string().max(200).optional(),
   cameraName: z.string().max(200).optional(),
-})
+}).refine(
+  (b) => !!(b.cameraId?.trim() || b.streamName?.trim()),
+  { message: 'Give a cameraId, a streamName, or both' },
+)
 
 const pair: RequestHandler = async (req, res, next) => {
   try {
@@ -79,6 +86,7 @@ const pair: RequestHandler = async (req, res, next) => {
       req.params['orgId'] as string, site(req), feat(req),
       {
         cameraId:   body.cameraId,
+        streamName: body.streamName,
         cameraName: body.cameraName,
         actorId:    req.user?.id,
         actorName:  req.user?.fullName,

@@ -4320,8 +4320,22 @@ model SiteCamera {
   site           String
   /// `properties.name` of the point in that plan's geojson, verbatim.
   featureName    String    @map("feature_name")
-  /// The camera's id in Protect's own register (GET /v1/cameras).
-  cameraId       String    @map("camera_id")
+  /// The camera's id in Protect's own register (GET /v1/cameras). Empty where
+  /// the pairing was made from a stream alone, which needs no API key.
+  cameraId       String    @default("") @map("camera_id")
+  /// The relay's name for this camera's stream (go2rtc `src`).
+  ///
+  /// This is what makes video possible WITHOUT the Integration API. Protect
+  /// serves a per-camera RTSP(S) URL whose path is a STATIC token -- proven by
+  /// yolo-aquamist, which has run against these very cameras with the token in
+  /// its source -- so a relay needs only that token and the camera
+  /// credentials. The API key buys the register, the online state and the
+  /// snapshots; it does not buy the picture.
+  ///
+  /// The token itself is NOT held here. It belongs with the relay, at the
+  /// factory, beside the console: it is a credential, and this row is read by
+  /// anyone who may see the map.
+  streamName     String    @default("") @map("stream_name")
   /// What Protect called it when the pairing was made, so an operator can find
   /// it there again. Display only — `cameraId` is the pairing.
   cameraName     String    @default("") @map("camera_name")
