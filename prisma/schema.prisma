@@ -342,6 +342,7 @@ model Organisation {
   dashcamAlarmFeedback DashcamAlarmFeedback[]
   dashcamAlarms        DashcamAlarm[]
   dashcamCaptureDays   DashcamCaptureDay[]
+  siteCameras          SiteCamera[]
   alertDecisions       AlertDecision[]
   vehicleInsights      VehicleInsight[]
   plannerCustomers     PlannerCustomer[]
@@ -4294,4 +4295,48 @@ model ReportFile {
 
   @@index([organisationId, kind, period])
   @@map("report_files")
+}
+
+/// Which UniFi Protect camera watches one named feature of a site plan — a
+/// gate, a weighbridge, a fuel pump.
+///
+/// THE KEY IS (site plan, feature name), NOT a geofence id. A site plan is a
+/// static survey asset (new-ui/public/<site>-site.geojson, copied to
+/// assets/site-plans) and its gates, bridges and pumps are named POINTs in
+/// that file, not rows in `geofences`. They are deliberately not fences: the
+/// Wialon sync owns that table by `external_id`, and a row there is ENFORCED,
+/// so a gate drawn only so it could be watched would start deciding whether
+/// trucks are inside a fence.
+///
+/// Because the key is the surveyor's own spelling, RENAMING a point in the
+/// geojson breaks its pairing — the camera goes quiet, it does not move to
+/// another gate. That is the safer of the two failures: the alternative is to
+/// pair by position, and two gates 30 m apart would silently swap cameras.
+model SiteCamera {
+  id             String    @id @default(cuid())
+  organisationId String    @map("organisation_id")
+  /// The plan's id in new-ui/src/lib/sitePlans.js, which is ALSO the console
+  /// key in UNIFI_CONSOLES: "nzoia", "kabras", "sukari".
+  site           String
+  /// `properties.name` of the point in that plan's geojson, verbatim.
+  featureName    String    @map("feature_name")
+  /// The camera's id in Protect's own register (GET /v1/cameras).
+  cameraId       String    @map("camera_id")
+  /// What Protect called it when the pairing was made, so an operator can find
+  /// it there again. Display only — `cameraId` is the pairing.
+  cameraName     String    @default("") @map("camera_name")
+  /// Off without being forgotten, so a camera away for repair keeps its gate.
+  disabledAt     DateTime? @map("disabled_at")
+  createdById    String?   @map("created_by_id")
+  createdBy      String    @default("") @map("created_by")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+
+  /// One camera per named feature. A second camera on the same gate becomes a
+  /// second row only once the card can show two, which it cannot yet.
+  @@unique([organisationId, site, featureName])
+  @@index([organisationId, site])
+  @@map("site_cameras")
 }

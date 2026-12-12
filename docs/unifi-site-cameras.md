@@ -345,10 +345,16 @@ because the relay pulls each camera once: ≤30 Mbps, and 9-12 Mbps in practice.
 
 ## 10. Before Phase 0 — unconfirmed
 
-1. **A static public IP at each factory.** AWS's Customer Gateway needs one. A
-   dynamic IP is a genuine blocker, not an inconvenience.
+1. ~~**A static public IP at each factory.** AWS's Customer Gateway needs one. A
+   dynamic IP is a genuine blocker, not an inconvenience.~~ **Withdrawn — see
+   §14.** This assumed AWS dialling in to the factory. The addresses actually
+   supplied are private, so the relay goes at the factory and dials OUT, which
+   needs no static address and no forwarded port. A dynamic IP at a factory
+   stops being a blocker at all; this was the only hard stop on this list.
 2. **The gateway model.** A UDM Pro/SE terminates IPsec site-to-site; a bare
-   UNVR behind someone else's router may not.
+   UNVR behind someone else's router may not. Also softened by §14: an
+   outbound relay does not need the gateway to terminate anything, so this
+   matters only if a site-to-site tunnel is wanted for its own reasons.
 3. **The Integration API, and an admin API key per site** — there is no
    read-only key, and three consoles means three admin keys. The contracts in
    this document are read from Ubiquiti's docs for **Protect v7.3.70**
@@ -669,3 +675,95 @@ Three samples agreed closely (2.14–2.17 Mbps), so the camera is steady, but a
 gate with trucks turning through it will sit higher than one standing empty,
 and 29 other cameras have not been looked at. The bill scales with what is
 being watched, so these figures are a planning basis, not a forecast.
+
+## 14. The relay belongs at the factory, not in AWS (12 Dec 2026)
+
+§4 drew the relay as a container beside the app on the AWS box, and §10 listed
+"a static public IP at each factory" as a prerequisite for reaching the console
+from there. Reading the credentials actually supplied for Sukari settles the
+direction of that link, and it is the other way round.
+
+Both addresses given are **RFC1918 private** — the console and the RTSPS host
+are LAN addresses inside the factory. Production runs on a t3.large in
+af-south-1. Nothing in AWS can route to a private factory address, with or
+without a static public IP: a public IP at the gateway would still need a port
+forwarded to the console, which puts a Protect console's admin surface on the
+open internet. That is not a trade worth making for a camera tile.
+
+So the relay goes **at the factory, beside the console**, and dials out:
+
+```
+  factory LAN                        │   AWS af-south-1
+                                     │
+  Protect console ──rtsps──► relay ──┼──► fleet-server ──► browser
+  (private IP)               (go2rtc)│      (public)
+                                     │
+                            outbound only; no inbound port,
+                            no public console, no static IP needed
+```
+
+What this changes, concretely:
+
+- **§10's static-IP prerequisite is not a blocker.** An outbound connection
+  needs no static address and no port forward. A dynamic IP at a factory stops
+  mattering, which removes the one item on that list that was a hard stop.
+- **The relay holds the API key and the RTSPS token, not fleet-server.** It is
+  the only thing that can reach the console, so the credential belongs with it
+  and never travels to AWS at all. `UNIFI_CONSOLES` then describes a console
+  only where a tunnel genuinely exists.
+- **Snapshots get further away.** §4's note that stills cross the app box still
+  holds, but they now cross the relay as well: browser → fleet-server → relay →
+  Protect. That is one more hop on the one path carrying picture bytes, which
+  strengthens the rule that the card asks for a still on open and on a press,
+  never on a timer.
+- **One relay per factory, like one console per factory.** Nzoia, Kabras and
+  Sukari each get their own; it is not a service that can be centralised.
+
+### What was built this round (12 Dec 2026)
+
+Server-side, against a console that is configured-but-absent, so the path is
+complete the moment a key and a relay exist:
+
+| Piece | Where | State |
+|---|---|---|
+| Pairing table | `prisma/schema.prisma` `SiteCamera`, migration `20261212120000_site_cameras` | additive, re-runnable, **not yet applied to RDS** |
+| Service | `src/modules/site-camera/site-camera.service.ts` | built, 19 tests |
+| Routes | `src/modules/site-camera/site-camera.routes.ts` | built, mounted on `orgBase` |
+| Relay address | `UNIFI_RELAY_URL` in `config/env.ts` | optional; unset everywhere |
+| API module | `new-ui/src/api/siteCameras.js` | built |
+| The window | `new-ui/src/components/body/SiteCameraWindow.jsx` | built, stills only |
+| The gate click | `FleetMap.jsx`, the site layer's `click` listener | wired |
+
+Three decisions in there worth keeping:
+
+1. **`streamUrl` is never an `rtsps://` URL.** It is null unless
+   `UNIFI_RELAY_URL` is set, so a player is never handed a transport no browser
+   speaks. Pinned by a test, and the test was checked by mutation: removing the
+   guard fails it.
+2. **One register read per plan, not one per pin.** `getSitePlanCameras` reads
+   `/v1/cameras` once and joins; 28 survey points must not become 28 calls over
+   a tunnel. Also pinned, also mutation-checked.
+3. **No new permission.** Reading is on `map:layers` — if you may switch the
+   plan on and see a gate, you may see what watches it — and pairing is on
+   `organisation:update`. A dedicated `site:cameras` right is the better
+   long-term answer, but the house pattern (FULL_ACCESS_RIGHTS, migration
+   `20261114090000_iam_hidden_rules`) would grant it to every role row in the
+   database, and that is a production write for a feature that is off. It
+   should come with the relay, when the feature is actually visible.
+
+The live-video branch of the window is **deliberately absent** rather than
+written and untested: there is no relay to run it against, and an unexercised
+player is how a feature looks finished and is not. `cam.streamUrl` is already
+carried through the API for whoever adds it.
+
+### Still blocked on
+
+Unchanged by any of the above, and all of it is on the console side:
+
+1. An **admin API key per site**. Without it the register, the online state and
+   the stills are unreachable; a username and password cannot stand in.
+2. Whether **fps is per rung or camera-wide** (§13b). If capping `medium` also
+   caps `high`, the lever must not be used.
+3. The **`low` URL**, to settle whether ~0.4 Mbps is reachable.
+4. A **relay at each factory** — now known to be outbound-only, which makes it
+   a smaller job than §4 implied.

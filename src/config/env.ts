@@ -774,6 +774,17 @@ const schema = z.object({
       fingerprint256: z.string().optional(),
     })).optional().default([]),
   ),
+
+  /**
+   * The stream relay, e.g. https://relay.nzoia.internal:1984 (go2rtc).
+   *
+   * Protect speaks RTSPS on port 7441 and no browser plays it, so without a
+   * relay there is no live video and the card shows stills only. Left unset,
+   * which is why `streamUrl` is null everywhere today — see
+   * modules/site-camera. Not a secret: the relay holds the Protect credential,
+   * this is only where to reach it.
+   */
+  UNIFI_RELAY_URL: z.string().url().optional(),
 })
 
 /**

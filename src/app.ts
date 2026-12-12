@@ -21,6 +21,7 @@ import iamRoutes from './modules/iam/iam.routes.js'
 import vehicleRoutes from './modules/vehicles/vehicle.routes.js'
 import routeAheadRoutes from './modules/route-ahead/route-ahead.routes.js'
 import cameraRoutes from './modules/camera/camera.routes.js'
+import siteCameraRoutes from './modules/site-camera/site-camera.routes.js'
 import dashcamRoutes from './modules/dashcam/dashcam.routes.js'
 import { lookup as vehicleLookup } from './modules/vehicles/vehicle-lookup.js'
 import tripRoutes from './modules/trips/trip.routes.js'
@@ -318,6 +319,10 @@ export function createApp() {
   app.use(orgBase, usageReviewRoutes)
   app.use(orgBase, routeAheadRoutes)
   app.use(orgBase, cameraRoutes)
+  // The cameras on a site plan's gates, weighbridges and pumps. Mounted beside
+  // the unit dashcam because they answer the same question about a different
+  // subject; the paths do not overlap (/site-plans/... vs /vehicles/...).
+  app.use(orgBase, siteCameraRoutes)
   // Dashcam alarms (Control Tech VSS) for the dashboard's Alarms tab. The
   // organisation travels as ?org= (the dashboard's contract); the routes put it
   // where the access checks look — see modules/dashcam/dashcam.routes.
