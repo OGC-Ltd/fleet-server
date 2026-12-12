@@ -728,7 +728,7 @@ const schema = z.object({
   // Control Tech's VSS server, its account, and the plain password (the client
   // sends the MD5 the API asks for). All three unset = no camera feeds, and the
   // camera window says the service is not configured. Never in .env.example:
-  // see loadVssFromDotEnv below for how dev reads them from .env.
+  // see loadProviderSecretsFromDotEnv below for how dev reads them from .env.
   VSS_BASE_URL: z.string().optional().default(''),
   VSS_USERNAME: z.string().optional().default(''),
   VSS_PASSWORD: z.string().optional().default(''),
@@ -740,24 +740,60 @@ const schema = z.object({
   VSS_TIMEZONE: z.string().optional().default('Africa/Nairobi'),
   // Where the VSS login token is kept between restarts. Empty = the OS temp dir.
   VSS_SESSION_FILE: z.string().optional().default(''),
+
+  // ── UniFi Protect, the site cameras (providers/unifi) ────────────────────
+  // ONE CONSOLE PER FACTORY, not one server: Protect runs on site, so Nzoia,
+  // Kabras and Sukari each have their own console, key and certificate. Hence
+  // a list rather than the three flat keys VSS has — and a list in one value
+  // rather than UNIFI_NZOIA_URL, UNIFI_NZOIA_KEY, … four keys per site in SSM
+  // (docs/fleet-server-settings-in-ssm).
+  //
+  //   [{"site":"nzoia","url":"https://10.x.x.1","apiKey":"…",
+  //     "fingerprint256":"AA:BB:…"}]
+  //
+  // `site` is the site-plan id (new-ui lib/sitePlans), which is what pairs a
+  // camera to a gate. Each console needs `caCert` (PEM) or `fingerprint256`:
+  // a Protect console is self-signed, and providers/unifi pins rather than
+  // waving verification through, so a console with neither is ignored.
+  //
+  // Unset = no site cameras anywhere, and the card says so. Never in
+  // .env.example: it holds admin API keys. Read from .env in dev, below.
+  UNIFI_CONSOLES: z.preprocess(
+    (raw) => {
+      if (raw === undefined || raw === '') return []
+      if (typeof raw !== 'string') return raw
+      // A malformed value must stop the boot, not quietly disable cameras, so
+      // this hands the schema something that cannot validate.
+      try { return JSON.parse(raw) } catch { return 'UNIFI_CONSOLES is not valid JSON' }
+    },
+    z.array(z.object({
+      site:           z.string().min(1),
+      url:            z.string().url(),
+      apiKey:         z.string().min(1),
+      caCert:         z.string().optional(),
+      fingerprint256: z.string().optional(),
+    })).optional().default([]),
+  ),
 })
 
 /**
- * The VSS password lives only in .env, which git ignores. When some OTHER file
- * was loaded (DOTENV_CONFIG_PATH pointing elsewhere, e.g. the tests' template),
- * take the VSS_* keys (and only those) from .env. Nothing already set is
- * overwritten, and no other key is read.
+ * The VSS password and the UniFi console keys live only in .env, which git
+ * ignores. When some OTHER file was loaded (DOTENV_CONFIG_PATH pointing
+ * elsewhere, e.g. the tests' template), take the VSS_* and UNIFI_* keys (and
+ * only those) from .env. Nothing already set is overwritten, and no other key
+ * is read.
  */
-function loadVssFromDotEnv(): void {
+function loadProviderSecretsFromDotEnv(): void {
   const loaded = process.env['DOTENV_CONFIG_PATH']
   if (!loaded || path.basename(loaded) === '.env') return
   let text: string
   try { text = fs.readFileSync(path.resolve('.env'), 'utf8') } catch { return }
   for (const [key, value] of Object.entries(dotenv.parse(text))) {
-    if (key.startsWith('VSS_') && process.env[key] === undefined) process.env[key] = value
+    const wanted = key.startsWith('VSS_') || key.startsWith('UNIFI_')
+    if (wanted && process.env[key] === undefined) process.env[key] = value
   }
 }
-loadVssFromDotEnv()
+loadProviderSecretsFromDotEnv()
 
 // Production must talk to the real (remote) database endpoint. localhost URLs
 // are the SSH-tunnel entrance used from dev machines outside the VPC — booting
