@@ -121,12 +121,21 @@ describe('the limit', () => {
     expect(overspeedLimitFor('UNSPECIFIED', undefined, 'OTHER')).toBe(env.OVERSPEED_LIMIT_KMH)
   })
 
-  it('uses the 120 km/h per-unit override for Aquamist KCE 704B, KBT 313D and KCV 508R (operator, 8 Dec 2026)', () => {
+  it('uses the 140 km/h per-unit override for the Aquamist units set to 140 on 12 Dec 2026', () => {
+    expect(overspeedLimitFor('UNSPECIFIED', undefined, 'KBN 666F')).toBe(140)
+    expect(overspeedLimitFor('UNSPECIFIED', undefined, 'KAU 374Y')).toBe(140)
+    expect(overspeedLimitFor('UNSPECIFIED', undefined, 'KCV 508R')).toBe(140)
+    expect(overspeedLimitFor('UNSPECIFIED', undefined, 'KBT 313M')).toBe(140)
+    expect(overspeedLimitFor('UNSPECIFIED', undefined, 'KDA 448D')).toBe(140)
+    expect(overspeedLimitFor('UNSPECIFIED', undefined, 'KDB 703N')).toBe(140)
+    expect(overspeedLimitFor('UNSPECIFIED', undefined, 'KCY 573D')).toBe(140)
+    expect(overspeedLimitFor('UNSPECIFIED', undefined, 'kdb729n')).toBe(140)
+    expect(overspeedLimitFor('UNSPECIFIED', undefined, 'KCY 573B')).toBe(140)
+    expect(overspeedLimitFor('UNSPECIFIED', undefined, 'kbt313d')).toBe(140)
+  })
+
+  it('keeps the 120 km/h per-unit override for Aquamist KCE 704B (operator, 8 Dec 2026)', () => {
     expect(overspeedLimitFor('UNSPECIFIED', undefined, 'KCE 704B')).toBe(120)
-    expect(overspeedLimitFor('UNSPECIFIED', undefined, 'kbt313d')).toBe(120)
-    expect(overspeedLimitFor('UNSPECIFIED', undefined, 'KCV 508R')).toBe(120)
-    // One digit apart from a 140 unit: the two must not be confused
-    expect(overspeedLimitFor('UNSPECIFIED', undefined, 'KCV 507R')).toBe(140)
   })
 
   it('flags a target unit only after it exceeds 140 km/h for the configured debounce', () => {

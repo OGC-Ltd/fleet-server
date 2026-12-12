@@ -58,15 +58,25 @@ export interface SpeedPolicy {
  *
  * Aquamist (operator, 8 Dec 2026): KCE 704B, KBT 313D and KCV 508R raised from
  * the fleet's 80 to 120 km/h.
+ * Aquamist (operator, 12 Dec 2026): KAU 374Y, KDA 448D, KDB 729N and KCY 573B
+ * set to 140 km/h, and KBT 313D and KCV 508R raised from 120 to 140.
+ * Aquamist (operator, 12 Dec 2026): KBN 666F, KBT 313M and KCY 573D set to 140.
  */
 const VEHICLE_SPEED_LIMITS: ReadonlyMap<string, number> = new Map([
   ['KBR316T', 140],
   ['KBU666C', 140],
   ['KCV507R', 140],
   ['KDB703N', 140],
+  ['KBN666F', 140],
+  ['KAU374Y', 140],
+  ['KDA448D', 140],
+  ['KDB729N', 140],
+  ['KCY573B', 140],
+  ['KCY573D', 140],
+  ['KBT313D', 140],
+  ['KBT313M', 140],
+  ['KCV508R', 140],
   ['KCE704B', 120],
-  ['KBT313D', 120],
-  ['KCV508R', 120],
 ])
 
 export function vehicleSpeedLimitFor(registrationPlate: string | null | undefined): number | null {
