@@ -352,3 +352,76 @@ describe('relayStreamUrl', () => {
     expect(relayStreamUrl('a b/c')).toBe('https://r:1984/api/stream.mp4?src=a%20b%2Fc')
   })
 })
+
+describe('several cameras on one gate', () => {
+  // The Sukari main gate has four: the gate, its left and right sides and the
+  // road heading in. The window shows them all; a client from before that reads
+  // the top level and must still get the gate's own camera, unchanged.
+  const rows = [
+    { cameraId: '', cameraName: '', streamName: 'sukari_main_gate',         label: '',           position: 0 },
+    { cameraId: '', cameraName: '', streamName: 'sukari_main_gate_left',    label: 'Left side',  position: 1 },
+    { cameraId: '', cameraName: '', streamName: 'sukari_main_gate_right',   label: 'Right side', position: 2 },
+  ]
+
+  it('lists every camera in tile order, the top level still being the first', async () => {
+    envMock.current = { UNIFI_RELAY_URL: 'https://relay' }
+    unifi.available = false
+    prismaMock.siteCamera.findFirst.mockResolvedValue(rows[0] as never)
+    prismaMock.siteCamera.findMany.mockResolvedValue(rows as never)
+    const got = await getSiteCamera(ORG, 'sukari', 'Main Gate')
+    expect(got.cameras.map((c) => [c.label, c.streamUrl])).toEqual([
+      ['',           'https://relay/api/stream.mp4?src=sukari_main_gate'],
+      ['Left side',  'https://relay/api/stream.mp4?src=sukari_main_gate_left'],
+      ['Right side', 'https://relay/api/stream.mp4?src=sukari_main_gate_right'],
+    ])
+    expect(got.streamUrl).toBe('https://relay/api/stream.mp4?src=sukari_main_gate')
+    expect(got.label).toBe('')
+    const order = prismaMock.siteCamera.findMany.mock.calls[0]?.[0]?.orderBy
+    expect(order).toEqual([{ position: 'asc' }, { label: 'asc' }])
+  })
+
+  it('an unpaired gate has no cameras, not a list with a blank in it', async () => {
+    prismaMock.siteCamera.findFirst.mockResolvedValue(null as never)
+    const got = await getSiteCamera(ORG, 'sukari', 'Nowhere')
+    expect(got.state).toBe('no_camera')
+    expect(got.cameras).toEqual([])
+    expect(prismaMock.siteCamera.findMany).not.toHaveBeenCalled()
+  })
+
+  it('labels each camera on the whole-plan read', async () => {
+    envMock.current = { UNIFI_RELAY_URL: 'https://relay' }
+    unifi.available = false
+    prismaMock.siteCamera.findMany.mockResolvedValue(
+      rows.map((r) => ({ ...r, featureName: 'Main Gate' })) as never)
+    const got = await getSitePlanCameras(ORG, 'sukari')
+    expect(got.cameras.map((c) => c.label)).toEqual(['', 'Left side', 'Right side'])
+    expect(got.cameras.every((c) => c.state === 'live')).toBe(true)
+  })
+
+  it('pairs a second camera under its own label, leaving the first alone', async () => {
+    unifi.available = false
+    prismaMock.siteCamera.upsert.mockResolvedValue({} as never)
+    prismaMock.siteCamera.findFirst.mockResolvedValue(rows[0] as never)
+    await pairSiteCamera(ORG, 'sukari', 'Main Gate',
+      { streamName: 'sukari_main_gate_left', label: ' Left side ', position: 1 })
+    const call = prismaMock.siteCamera.upsert.mock.calls[0]?.[0] as unknown as {
+      where: { organisationId_site_featureName_label: Record<string, unknown> }
+      create: Record<string, unknown>
+    }
+    expect(call.where.organisationId_site_featureName_label).toEqual(
+      { organisationId: ORG, site: 'sukari', featureName: 'Main Gate', label: 'Left side' })
+    expect(call.create).toMatchObject({ label: 'Left side', position: 1 })
+  })
+
+  it('a still and an unpair can name one camera', async () => {
+    prismaMock.siteCamera.findFirst.mockResolvedValue({ cameraId: 'cam-l', cameraName: '', streamName: '' } as never)
+    unifi.snapshot.mockResolvedValue({ image: Buffer.from([1]), contentType: 'image/jpeg' })
+    await getSiteCameraSnapshot(ORG, 'sukari', 'Main Gate', 'Left side')
+    expect(prismaMock.siteCamera.findFirst.mock.calls[0]?.[0]?.where).toMatchObject({ label: 'Left side' })
+    expect(unifi.snapshot).toHaveBeenCalledWith('sukari', 'cam-l')
+
+    prismaMock.siteCamera.deleteMany.mockResolvedValue({ count: 1 } as never)
+    await unpairSiteCamera(ORG, 'sukari', 'Main Gate', 'Left side')
+    expect(prismaMock.siteCamera.deleteMany.mock.calls[0]?.[0]?.where).toMatchObject({ label: 'Left side' })
+  })
+})

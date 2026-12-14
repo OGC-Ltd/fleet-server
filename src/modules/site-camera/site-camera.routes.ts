@@ -31,6 +31,9 @@ import {
 type Params = { params: Record<string, unknown> }
 const site = (req: Params) => String(req.params['site'] ?? '')
 const feat = (req: Params) => String(req.params['featureName'] ?? '')
+/** `?label=` picks one of a feature's cameras; absent means its first (or, to unpair, all). */
+const label = (req: { query: Record<string, unknown> }) =>
+  typeof req.query['label'] === 'string' ? req.query['label'] : undefined
 
 const planCameras: RequestHandler = async (req, res, next) => {
   try {
@@ -53,7 +56,7 @@ const oneCamera: RequestHandler = async (req, res, next) => {
  */
 const snapshotImage: RequestHandler = async (req, res, next) => {
   try {
-    const shot = await getSiteCameraSnapshot(req.params['orgId'] as string, site(req), feat(req))
+    const shot = await getSiteCameraSnapshot(req.params['orgId'] as string, site(req), feat(req), label(req))
     if (!shot) throw new NotFoundError('No camera is paired with this place')
     res.set('Content-Type', shot.contentType)
     res.set('Content-Length', String(shot.image.length))
@@ -74,6 +77,10 @@ const pairBody = z.object({
   cameraId:   z.string().max(200).optional(),
   streamName: z.string().max(200).optional(),
   cameraName: z.string().max(200).optional(),
+  /** Which of the feature's cameras, for a feature with more than one. */
+  label:      z.string().max(60).optional(),
+  /** Tile order in the window, lowest first. */
+  position:   z.number().int().min(0).max(31).optional(),
 }).refine(
   (b) => !!(b.cameraId?.trim() || b.streamName?.trim()),
   { message: 'Give a cameraId, a streamName, or both' },
@@ -88,6 +95,8 @@ const pair: RequestHandler = async (req, res, next) => {
         cameraId:   body.cameraId,
         streamName: body.streamName,
         cameraName: body.cameraName,
+        label:      body.label,
+        position:   body.position,
         actorId:    req.user?.id,
         actorName:  req.user?.fullName,
       },
@@ -105,7 +114,7 @@ const pair: RequestHandler = async (req, res, next) => {
 
 const unpair: RequestHandler = async (req, res, next) => {
   try {
-    await unpairSiteCamera(req.params['orgId'] as string, site(req), feat(req))
+    await unpairSiteCamera(req.params['orgId'] as string, site(req), feat(req), label(req))
     sendSuccess(res, { site: site(req), featureName: feat(req), paired: false })
   } catch (err) { next(err) }
 }

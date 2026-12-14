@@ -50,6 +50,8 @@ export type SiteCameraState =
 export interface SiteCameraView {
   site:        string
   featureName: string
+  /** Which of the feature's cameras ("Left side"); '' for a feature's only one. */
+  label:       string
   state:       SiteCameraState
   cameraId:    string | null
   /** What Protect calls it now, falling back to what it was called when paired. */
@@ -62,6 +64,19 @@ export interface SiteCameraView {
   message:     string | null
 }
 
+/** One feature: its first camera's view, as before, plus every camera it has. */
+export interface SiteFeatureCameras extends SiteCameraView {
+  /**
+   * Every camera on this feature, in tile order; the first is the one the
+   * top-level fields describe. A client that predates several cameras per
+   * gate reads the top level and shows that one; nothing it relied on moved.
+   */
+  cameras: SiteCameraView[]
+}
+
+/** A view before it is told which of the feature's cameras it is. */
+type Unlabelled = Omit<SiteCameraView, 'label'>
+
 const NOT_SET_UP  = 'Site cameras are not set up for this site.'
 const NOT_ANSWER  = 'The camera console is not answering. Try again in a minute.'
 const PINNED      = 'The camera console presented an unexpected certificate; it has not been trusted.'
@@ -72,7 +87,7 @@ const failure = (err: unknown) =>
 
 const empty = (
   site: string, featureName: string, state: SiteCameraState, message: string | null,
-): SiteCameraView => ({
+): Unlabelled => ({
   site, featureName, state,
   cameraId: null, cameraName: null, model: null,
   hasSnapshot: false, streamUrl: null, message,
@@ -111,11 +126,26 @@ function streamFor(site: string, row: { streamName: string; cameraId: string }):
   return row.cameraId ? `${site}_${row.cameraId}` : ''
 }
 
-/** The pairing row for one feature, or null. Names are matched trimmed. */
-async function pairing(orgId: string, site: string, featureName: string) {
+const ROW = { cameraId: true, cameraName: true, streamName: true, label: true, position: true } as const
+/** Tile order: position, then label so two rows at one position still sort the same way every time. */
+const ORDER = [{ position: 'asc' as const }, { label: 'asc' as const }]
+
+type Row = { cameraId: string; cameraName: string; streamName: string; label?: string; position?: number }
+
+/**
+ * One pairing row for a feature, or null. Names are matched trimmed.
+ *
+ * With a label, that camera; without one, the feature's first -- which is the
+ * only one for every feature that has never had a second.
+ */
+async function pairing(orgId: string, site: string, featureName: string, label?: string) {
   return prisma.siteCamera.findFirst({
-    where:  { organisationId: orgId, site, featureName: featureName.trim(), disabledAt: null },
-    select: { cameraId: true, cameraName: true, streamName: true },
+    where:  {
+      organisationId: orgId, site, featureName: featureName.trim(), disabledAt: null,
+      ...(label === undefined ? {} : { label: label.trim() }),
+    },
+    orderBy: ORDER,
+    select:  ROW,
   })
 }
 
@@ -134,14 +164,33 @@ async function pairing(orgId: string, site: string, featureName: string) {
  */
 export async function getSiteCamera(
   orgId: string, site: string, featureName: string,
-): Promise<SiteCameraView> {
+): Promise<SiteFeatureCameras> {
   const name = featureName.trim()
-  const row = await pairing(orgId, site, name)
+  const first = await pairing(orgId, site, name)
   // An unpaired gate is simply a gate without a camera -- twenty-seven of the
   // twenty-eight survey points are -- so this never reports a misconfigured
   // server, whatever state the console is in.
-  if (!row) return empty(site, name, 'no_camera', null)
+  if (!first) return { ...empty(site, name, 'no_camera', null), label: '', cameras: [] }
 
+  // Every camera on the feature, in tile order. Read separately from `first`
+  // so a feature's own camera keeps answering from the same query it always
+  // has; a second gate camera adds a read, it does not change the first.
+  const all = await prisma.siteCamera.findMany({
+    where:   { organisationId: orgId, site, featureName: name, disabledAt: null },
+    orderBy: ORDER,
+    select:  ROW,
+  })
+  const rows = all?.length ? all : [first]
+  // One per camera, side by side. Where a console is configured each asks the
+  // register for its own camera, which is four calls for a four-camera gate:
+  // still one window's worth, and only on open and on ↻.
+  const cameras = await Promise.all(rows.map(async (r) =>
+    ({ ...(await viewOf(site, name, r)), label: r.label ?? '' })))
+  return { ...cameras[0]!, cameras }
+}
+
+/** What one paired camera on a feature is doing right now. See getSiteCamera. */
+async function viewOf(site: string, name: string, row: Row): Promise<Unlabelled> {
   const stream = relayStreamUrl(streamFor(site, row))
   const known = { cameraId: row.cameraId || null, cameraName: row.cameraName || null }
 
@@ -229,16 +278,18 @@ export interface SitePlanCameras {
 export async function getSitePlanCameras(orgId: string, site: string): Promise<SitePlanCameras> {
   const rows = await prisma.siteCamera.findMany({
     where:   { organisationId: orgId, site, disabledAt: null },
-    orderBy: { featureName: 'asc' },
-    select:  { featureName: true, cameraId: true, cameraName: true, streamName: true },
+    orderBy: [{ featureName: 'asc' }, ...ORDER],
+    select:  { featureName: true, ...ROW },
   })
   if (rows.length === 0) {
     return { site, configured: unifiAvailable(site), cameras: [], message: null }
   }
+  const labelled = (plan: Omit<SitePlanCameras, 'cameras'> & { cameras: Unlabelled[] }): SitePlanCameras =>
+    ({ ...plan, cameras: plan.cameras.map((c, i) => ({ ...c, label: rows[i]?.label ?? '' })) })
 
   // Same rule as one gate: a stream plus a relay is a picture, with or without
   // a console. See getSiteCamera for why that is the right way round.
-  const playable = (r: typeof rows[number]): SiteCameraView | null => {
+  const playable = (r: typeof rows[number]): Unlabelled | null => {
     const stream = relayStreamUrl(streamFor(site, r))
     if (!stream) return null
     return {
@@ -249,13 +300,13 @@ export async function getSitePlanCameras(orgId: string, site: string): Promise<S
   }
 
   if (!unifiAvailable(site)) {
-    return {
+    return labelled({
       site, configured: false, message: NOT_SET_UP,
       cameras: rows.map((r) => playable(r) ?? ({
         ...empty(site, r.featureName, 'not_configured', NOT_SET_UP),
         cameraId: r.cameraId || null, cameraName: r.cameraName || null,
       })),
-    }
+    })
   }
 
   let register: UnifiCamera[]
@@ -264,7 +315,7 @@ export async function getSitePlanCameras(orgId: string, site: string): Promise<S
   } catch (err) {
     logger.warn({ err, site }, 'unifi: register read failed')
     const message = failure(err)
-    return {
+    return labelled({
       site, configured: true, message,
       cameras: rows.map((r) => {
         const live = playable(r)
@@ -276,11 +327,11 @@ export async function getSitePlanCameras(orgId: string, site: string): Promise<S
           cameraId: r.cameraId || null, cameraName: r.cameraName || null,
         }
       }),
-    }
+    })
   }
 
   const byId = new Map(register.map((c) => [c.id, c]))
-  return {
+  return labelled({
     site, configured: true, message: null,
     cameras: rows.map((r) => {
       const cam = r.cameraId ? byId.get(r.cameraId) : undefined
@@ -301,7 +352,7 @@ export async function getSitePlanCameras(orgId: string, site: string): Promise<S
             streamUrl: relayStreamUrl(streamFor(site, r)), message: null }
         : { ...base, state: 'offline' as const, hasSnapshot: false, streamUrl: null, message: DISCONNECT }
     }),
-  }
+  })
 }
 
 /**
@@ -317,9 +368,9 @@ export async function getSitePlanCameras(orgId: string, site: string): Promise<S
  * this function deciding HTTP status.
  */
 export async function getSiteCameraSnapshot(
-  orgId: string, site: string, featureName: string,
+  orgId: string, site: string, featureName: string, label?: string,
 ): Promise<UnifiSnapshot | null> {
-  const row = await pairing(orgId, site, featureName)
+  const row = await pairing(orgId, site, featureName, label)
   if (!row || !unifiAvailable(site)) return null
   return snapshot(site, row.cameraId)
 }
@@ -330,6 +381,10 @@ export interface PairInput {
   /** The relay's name for the stream. May be empty when `cameraId` is given. */
   streamName?: string | undefined
   cameraName?: string | undefined
+  /** Which of the feature's cameras; '' (the default) for its only one. */
+  label?:      string | undefined
+  /** Tile order, lowest first. Kept as it was when not given. */
+  position?:   number | undefined
   actorId?:    string | undefined
   actorName?:  string | undefined
 }
@@ -361,6 +416,7 @@ export async function pairSiteCamera(
   const cameraId = (input.cameraId ?? '').trim()
   const streamName = (input.streamName ?? '').trim()
   let cameraName = (input.cameraName ?? '').trim()
+  const label = (input.label ?? '').trim()
 
   if (cameraId && unifiAvailable(site)) {
     const cam = await cameraById(site, cameraId)
@@ -371,22 +427,34 @@ export async function pairSiteCamera(
   }
 
   await prisma.siteCamera.upsert({
-    where:  { organisationId_site_featureName: { organisationId: orgId, site, featureName: name } },
+    where:  { organisationId_site_featureName_label: { organisationId: orgId, site, featureName: name, label } },
     create: {
-      organisationId: orgId, site, featureName: name,
+      organisationId: orgId, site, featureName: name, label,
+      position: input.position ?? 0,
       cameraId, streamName, cameraName,
       createdById: input.actorId ?? null, createdBy: input.actorName ?? '',
     },
-    update: { cameraId, streamName, cameraName, disabledAt: null },
+    update: {
+      cameraId, streamName, cameraName, disabledAt: null,
+      ...(input.position === undefined ? {} : { position: input.position }),
+    },
   })
   return getSiteCamera(orgId, site, name)
 }
 
-/** Forget a pairing. Idempotent: unpairing nothing is not an error. */
+/**
+ * Forget a pairing. Idempotent: unpairing nothing is not an error.
+ *
+ * With a label, that one camera; without one, every camera on the feature --
+ * which is what it always did, when a feature could have only one.
+ */
 export async function unpairSiteCamera(
-  orgId: string, site: string, featureName: string,
+  orgId: string, site: string, featureName: string, label?: string,
 ): Promise<void> {
   await prisma.siteCamera.deleteMany({
-    where: { organisationId: orgId, site, featureName: featureName.trim() },
+    where: {
+      organisationId: orgId, site, featureName: featureName.trim(),
+      ...(label === undefined ? {} : { label: label.trim() }),
+    },
   })
 }
