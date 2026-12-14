@@ -4339,6 +4339,13 @@ model SiteCamera {
   /// What Protect called it when the pairing was made, so an operator can find
   /// it there again. Display only — `cameraId` is the pairing.
   cameraName     String    @default("") @map("camera_name")
+  /// Which of a feature's cameras this is, in the operator's words ("Left
+  /// side"). Empty for a feature's only camera -- every pairing made before a
+  /// gate had two. Part of the key: one feature, one row per label.
+  label          String    @default("")
+  /// Where its tile sits in the window, lowest first. The first is the one a
+  /// single-camera client (and the snapshot route without a label) shows.
+  position       Int       @default(0)
   /// Off without being forgotten, so a camera away for repair keeps its gate.
   disabledAt     DateTime? @map("disabled_at")
   createdById    String?   @map("created_by_id")
@@ -4348,9 +4355,9 @@ model SiteCamera {
 
   organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
 
-  /// One camera per named feature. A second camera on the same gate becomes a
-  /// second row only once the card can show two, which it cannot yet.
-  @@unique([organisationId, site, featureName])
+  /// Several cameras per named feature, told apart by label: the Sukari main
+  /// gate has four (the gate, its left and right sides, and the road in).
+  @@unique([organisationId, site, featureName, label])
   @@index([organisationId, site])
   @@map("site_cameras")
 }
