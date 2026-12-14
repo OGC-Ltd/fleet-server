@@ -21,6 +21,8 @@ import {
 } from './report.schema.js'
 import * as ctrl from './report.controller.js'
 import * as conduct from './driver-conduct.controller.js'
+import * as conductDashboard from './conduct-dashboard.controller.js'
+import { conductDashboardQuerySchema } from './conduct-dashboard.schema.js'
 import * as ranged from './range-reports.controller.js'
 import * as drafts from './report-drafts.controller.js'
 import { listDraftsQuerySchema, createDraftSchema, updateDraftSchema } from './report-drafts.schema.js'
@@ -94,6 +96,12 @@ router.post('/summaries/refresh/:periodId', requirePermission('report:create'), 
 // analytics:read, as the Reports page itself: whoever runs the report records
 // the follow-up.
 const conductRead = requirePermission('analytics:read')
+
+// The Driver Conduct dashboard: coverage, breaches, follow-up and the effect
+// of the action taken, worked out on the server so the page cannot drift from
+// the definitions (conduct-dashboard.service). Same grant as the follow-up.
+router.get('/reports/driver-conduct-dashboard', conductRead,
+  validateQuery(conductDashboardQuerySchema), conductDashboard.getDashboard)
 
 // Saved report drafts (Monthly report 2): whoever may make the report may keep its drafts
 const draftUse = requirePermission('telemetry:read')
