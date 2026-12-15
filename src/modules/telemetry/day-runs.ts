@@ -9,7 +9,7 @@
  *
  * The days come the same way as the single-day route: a settled day from the shared day cache
  * (day-series-cache) when it is kept there, else from the database, and kept for the next reader
- * on the same terms. The days are read one after another, so a run costs the server about what
+ * on the same terms (a day read without its limits as a `bare` day). The days are read one after another, so a run costs the server about what
  * its days cost one at a time, and the body is the kept JSON joined, never parsed again.
  * At most 31 days, so a busy unit's run stays a few MB.
  */
@@ -53,15 +53,18 @@ async function dayJson(vehicleId: string, orgId: string, day: string, now: numbe
   const end = fleetDayBounds(day)!.to.getTime()
   const finished = settled(end, now)
   if (finished) {
-    const kept = await cachedDay(vehicleId, day, now)
+    // the day as the day route keeps it (limits and all), else as a run kept it without them
+    const kept = (await cachedDay(vehicleId, day, now)) ?? (await cachedDay(vehicleId, day, now, 'bare'))
     if (kept) return { json: kept, complete: true }
   }
   // Without the speed limit at each reading: the reports that read runs only sum the day, and on
   // Kasulu the limits are a zone lookup per position (9 Dec 2026: the Operations performance report’s
-  // "Each unit’s days" slow). Such a day is not kept: the unit card reads the cache for its limits.
+  // "Each unit’s days" slow). Such a day is kept as a `bare` day, apart from the full ones the unit
+  // card reads for its limits. Until 15 Dec 2026 it was not kept at all, so every run of the reports
+  // read every busy unit-day of a limit org from the database again (~5 s each, cold).
   const { data, limitsLeftOut } = await readVehicleDaySeries(vehicleId, orgId, { day }, undefined, { limits: false })
   const json = JSON.stringify(data)
-  if (finished && data.complete && !data.truncated && hasVoltages(data) && !limitsLeftOut) void keepDay(vehicleId, day, json)
+  if (finished && data.complete && !data.truncated && hasVoltages(data)) void keepDay(vehicleId, day, json, now, limitsLeftOut ? 'bare' : 'full')
   return { json, complete: data.complete }
 }
 
