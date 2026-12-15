@@ -10,6 +10,7 @@ import {
   getSiteCamera, getSitePlanCameras, getSiteCameraSnapshot,
   pairSiteCamera, unpairSiteCamera,
 } from './site-camera.service.js'
+import { requireCctvViewer } from './cctv-access.js'
 
 /**
  * The cameras on a site plan's gates, weighbridges and fuel pumps.
@@ -25,6 +26,13 @@ import {
  * should come with the relay, when the feature is actually visible.
  *
  * Pairing is `organisation:update`: it is tenant configuration, not map use.
+ *
+ * ## And over both, directors and the Offgrid group only
+ *
+ * Since 15 Dec 2026 every route here also asks `requireCctvViewer`
+ * (cctv-access): the right alone no longer opens the cameras. Anyone else is
+ * refused with a 403, and the map, which reads a refused list as "no camera",
+ * opens each pin's ordinary card.
  */
 
 // Read the same way the rest of the modules read their path parameters.
@@ -129,22 +137,22 @@ const fresh: RequestHandler = (_req, res, next) => { res.set('Cache-Control', 'n
 // Every pairing on one plan — what the card asks for when the plan is drawn,
 // so it knows which pins have a camera before any of them is pressed.
 router.get('/site-plans/:site/cameras',
-  authenticate, requireOrgAccess, requirePermission('map:layers'), fresh, planCameras)
+  authenticate, requireOrgAccess, requirePermission('map:layers'), requireCctvViewer, fresh, planCameras)
 
 router.get('/site-plans/:site/cameras/:featureName',
-  authenticate, requireOrgAccess, requirePermission('map:layers'), fresh, oneCamera)
+  authenticate, requireOrgAccess, requirePermission('map:layers'), requireCctvViewer, fresh, oneCamera)
 
 // The one route that carries picture bytes through this server. The card asks
 // on open and on a press, never on a timer — see the service's header for what
 // that costs.
 router.get('/site-plans/:site/cameras/:featureName/snapshot',
-  authenticate, requireOrgAccess, requirePermission('map:layers'), fresh, snapshotImage)
+  authenticate, requireOrgAccess, requirePermission('map:layers'), requireCctvViewer, fresh, snapshotImage)
 
 router.put('/site-plans/:site/cameras/:featureName',
-  authenticate, requireOrgAccess, requirePermission('organisation:update'),
+  authenticate, requireOrgAccess, requirePermission('organisation:update'), requireCctvViewer,
   validateBody(pairBody), pair)
 
 router.delete('/site-plans/:site/cameras/:featureName',
-  authenticate, requireOrgAccess, requirePermission('organisation:update'), unpair)
+  authenticate, requireOrgAccess, requirePermission('organisation:update'), requireCctvViewer, unpair)
 
 export default router

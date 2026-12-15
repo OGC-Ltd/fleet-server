@@ -25,6 +25,9 @@ vi.mock('../../src/middleware/validate.js', () => ({
   validateBody: () => function validateBody() {},
   validateQuery: () => function validateQuery() {},
 }))
+vi.mock('../../src/modules/site-camera/cctv-access.js', () => ({
+  requireCctvViewer: Object.assign(function requireCctvViewer() {}, { slug: 'cctv' }),
+}))
 vi.mock('../../src/lib/prisma.js')
 vi.mock('../../src/lib/logger.js', () => ({
   logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() },
@@ -69,15 +72,15 @@ describe('site-camera routes', () => {
       '/site-plans/:site/cameras/:featureName',
       '/site-plans/:site/cameras/:featureName/snapshot',
     ]) {
-      expect(find('get', path)?.perms, path).toEqual(['map:layers'])
+      expect(find('get', path)?.perms, path).toEqual(['map:layers', 'cctv'])
     }
   })
 
   it('gates pairing and unpairing on organisation:update, not on a map right', () => {
     expect(find('put', '/site-plans/:site/cameras/:featureName')?.perms)
-      .toEqual(['organisation:update'])
+      .toEqual(['organisation:update', 'cctv'])
     expect(find('delete', '/site-plans/:site/cameras/:featureName')?.perms)
-      .toEqual(['organisation:update'])
+      .toEqual(['organisation:update', 'cctv'])
   })
 
   it('authenticates and scopes to the organisation before any handler', () => {
