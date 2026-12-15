@@ -58,6 +58,7 @@
  * re-queried per panel.
  */
 import { prisma } from '../../lib/prisma.js'
+import { Prisma } from '../../../generated/prisma/client.js'
 import { NotFoundError } from '../../core/errors/errors.js'
 import { typeHeading, ROAD_PLATE, primeMoverTest, PRIME_MOVERS } from './vehicle-kind.js'
 
@@ -120,10 +121,60 @@ function groupOf (
   return typeHeading(type)
 }
 
+// ── the period asked for ────────────────────────────────────────────────────
+
+/**
+ * How the page names a period (operator, 15 Dec 2026: "custom pick the dates
+ * across and multiple dates"): the last `days` days up to now, a range of
+ * fleet days `from`–`to`, or a set of separate fleet days `dates`.
+ */
+export type PeriodInput = number | { days?: number; from?: string; to?: string; dates?: string[] }
+
+/** One stretch of time inside the period: whole fleet days, or up to now. */
+interface Window { from: Date; to: Date }
+
+/** Midnight in Nairobi at the start of a fleet day 'YYYY-MM-DD'. */
+const dayStart = (key: string) => new Date(Date.parse(`${key}T00:00:00.000Z`) - EAT_MS)
+
+/**
+ * The period as windows. Separate days that touch are joined, so a run of
+ * picked days is one window. A day that is today ends now, not at midnight.
+ */
+export function periodWindows (period: PeriodInput, now = new Date()): {
+  windows: Window[]; days: number; dates: string[] | null
+} {
+  const p = typeof period === 'number' ? { days: period } : period
+  if (p.dates?.length || (p.from && p.to)) {
+    const keys = p.dates?.length
+      ? [...new Set(p.dates)].sort()
+      : (() => {
+          const out: string[] = []
+          for (let t = Date.parse(`${p.from}T00:00:00Z`); t <= Date.parse(`${p.to}T00:00:00Z`); t += DAY_MS) {
+            out.push(new Date(t).toISOString().slice(0, 10))
+          }
+          return out
+        })()
+    const windows: Window[] = []
+    for (const k of keys) {
+      const from = dayStart(k)
+      const to = new Date(Math.min(from.getTime() + DAY_MS, now.getTime()))
+      if (to <= from) continue // a day that has not begun
+      const last = windows[windows.length - 1]
+      if (last && last.to.getTime() === from.getTime()) last.to = to
+      else windows.push({ from, to })
+    }
+    if (!windows.length) windows.push({ from: now, to: now })
+    return { windows, days: keys.length, dates: p.dates?.length ? keys : null }
+  }
+  const days = p.days ?? 7
+  return { windows: [{ from: new Date(now.getTime() - days * DAY_MS), to: now }], days, dates: null }
+}
+
 // ── what the endpoint answers with ──────────────────────────────────────────
 
 export interface ConductDashboard {
-  meta: { from: string; to: string; days: number; builtAt: string; organisation: { id: string; name: string } }
+  /** `dates` is the set of separate days picked, or null for one stretch. */
+  meta: { from: string; to: string; days: number; dates: string[] | null; builtAt: string; organisation: { id: string; name: string } }
   coverage: {
     activeUnits: number
     reportingUnits: number
@@ -191,19 +242,33 @@ interface Breach { at: Date; plate: string; group: string | null; type: Reportab
 
 /**
  * Every figure on the Driver Conduct dashboard, for one organisation and one
- * period. `days` is the reporting window; history beyond it is read only
- * where a panel needs it (90 days for the cohort, 28 for the trend line).
+ * period: the last `days` days, a range of days or a set of separate days
+ * (periodWindows). History beyond it is read only where a panel needs it (90
+ * days for the cohort, 28 for the trend line), counted back from its end.
  */
-export async function getConductDashboard (orgId: string, days: number): Promise<ConductDashboard> {
+export async function getConductDashboard (orgId: string, period: PeriodInput): Promise<ConductDashboard> {
   const org = await prisma.organisation.findUnique({
     where: { id: orgId },
     select: { id: true, code: true, name: true },
   })
   if (!org) throw new NotFoundError('Organisation not found')
 
-  const to = new Date()
-  const from = new Date(to.getTime() - days * DAY_MS)
-  const prevFrom = new Date(from.getTime() - days * DAY_MS)
+  const now = new Date()
+  const { windows, days, dates } = periodWindows(period, now)
+  const from = windows[0].from
+  const to = windows[windows.length - 1].to
+  // The period before: every window moved back by the whole span, so a range
+  // is compared with the same length before it, and separate days with the
+  // same days one span earlier. For "last N days" this is the N days before.
+  const spanMs = Math.max(DAY_MS, to.getTime() - from.getTime())
+  const prevWindows = windows.map((w) => ({ from: new Date(w.from.getTime() - spanMs), to: new Date(w.to.getTime() - spanMs) }))
+  const inPeriod = (at: Date) => windows.some((w) => at >= w.from && at < w.to)
+  /** A Prisma filter on one column: inside any of the windows. */
+  const within = <K extends string>(col: K, ws: Window[]) =>
+    ({ OR: ws.map((w) => ({ [col]: { gte: w.from, lt: w.to } })) }) as { OR: Array<Record<K, { gte: Date; lt: Date }>> }
+  /** The same, as SQL on a timestamp column. */
+  const sqlWithin = (col: string, ws: Window[]) => Prisma.sql`(${Prisma.join(
+    ws.map((w) => Prisma.sql`(${Prisma.raw(col)} >= ${w.from} AND ${Prisma.raw(col)} < ${w.to})`), ' OR ')})`
   const ninetyFrom = new Date(to.getTime() - 90 * DAY_MS)
   const thirtyFrom = new Date(to.getTime() - OBSERVE_DAYS * DAY_MS)
 
@@ -234,7 +299,8 @@ export async function getConductDashboard (orgId: string, days: number): Promise
       JOIN vehicles v ON v.id = t.vehicle_id
      WHERE v.organisation_id = ${orgId}
        AND t.captured_at >= ${from}
-       AND t.captured_at <  ${to}`
+       AND t.captured_at <  ${to}
+       AND ${sqlWithin('t.captured_at', windows)}`
   const reportingByGroup = new Map<string, number>()
   for (const r of reporting) {
     const g = groupById.get(r.vehicle_id)
@@ -246,21 +312,22 @@ export async function getConductDashboard (orgId: string, days: number): Promise
       FROM vehicle_telemetries t
       JOIN vehicles v ON v.id = t.vehicle_id
      WHERE v.organisation_id = ${orgId}
-       AND t.captured_at >= ${prevFrom}
-       AND t.captured_at <  ${from}`
+       AND t.captured_at >= ${prevWindows[0].from}
+       AND t.captured_at <  ${prevWindows[prevWindows.length - 1].to}
+       AND ${sqlWithin('t.captured_at', prevWindows)}`
   const prevUnits = Number(prevRows[0]?.units ?? 0)
 
   // ── breaches, each from its one source of record (definitions 1 and 2) ───
   const speeding = await prisma.speedingIncident.findMany({
-    where: { organisationId: orgId, startedAt: { gte: from, lt: to } },
+    where: { organisationId: orgId, ...within('startedAt', windows) },
     select: { vehicleId: true, startedAt: true },
   })
   const harsh = await prisma.notification.findMany({
-    where: { organisationId: orgId, occurredAt: { gte: from, lt: to }, alertType: 'HARSH_ACCELERATION' },
+    where: { organisationId: orgId, ...within('occurredAt', windows), alertType: 'HARSH_ACCELERATION' },
     select: { vehicleId: true, plate: true, occurredAt: true },
   })
   const alarms = await prisma.dashcamAlarm.findMany({
-    where: { organisationId: orgId, occurredAt: { gte: from, lt: to } },
+    where: { organisationId: orgId, ...within('occurredAt', windows) },
     select: { vehicleId: true, plate: true, occurredAt: true, label: true },
   })
 
@@ -292,13 +359,13 @@ export async function getConductDashboard (orgId: string, days: number): Promise
   // prototype approximated it and had to say so on the page; three counts
   // make the comparison exact.
   const prevSpeeding = await prisma.speedingIncident.count({
-    where: { organisationId: orgId, startedAt: { gte: prevFrom, lt: from } },
+    where: { organisationId: orgId, ...within('startedAt', prevWindows) },
   })
   const prevHarsh = await prisma.notification.count({
-    where: { organisationId: orgId, occurredAt: { gte: prevFrom, lt: from }, alertType: 'HARSH_ACCELERATION' },
+    where: { organisationId: orgId, ...within('occurredAt', prevWindows), alertType: 'HARSH_ACCELERATION' },
   })
   const prevAlarms = await prisma.dashcamAlarm.count({
-    where: { organisationId: orgId, occurredAt: { gte: prevFrom, lt: from }, label: { in: Object.keys(DASHCAM_TYPES).map(titleCase) } },
+    where: { organisationId: orgId, ...within('occurredAt', prevWindows), label: { in: Object.keys(DASHCAM_TYPES).map(titleCase) } },
   })
 
   // ── cases: ninety days, scoped and regrouped (definitions 4 and 5) ───────
@@ -319,19 +386,21 @@ export async function getConductDashboard (orgId: string, days: number): Promise
       actedAt: c.actedAt,
     }))
   const cases30 = cases90.filter((c) => c.openedAt >= thirtyFrom)
-  const cases = cases90.filter((c) => c.openedAt >= from)
+  const cases = cases90.filter((c) => inPeriod(c.openedAt))
 
   const closed = cases.filter((c) => c.status === 'done')
   const dismissed = closed.filter((c) => NO_ACTION.test(c.action ?? ''))
   const acted = closed.filter((c) => !NO_ACTION.test(c.action ?? ''))
   const stillOpen = cases.filter((c) => c.status !== 'done')
-  const ageHours = (c: ScopedCase) => (to.getTime() - c.openedAt.getTime()) / 3_600_000
+  // Overdue is about today: a case still open is late by now, whenever the
+  // period it was raised in ended.
+  const ageHours = (c: ScopedCase) => (now.getTime() - c.openedAt.getTime()) / 3_600_000
   const overdue = stillOpen.filter((c) => ageHours(c) > OVERDUE_HOURS)
 
   // ── km driven, for the rate per 1,000 km ─────────────────────────────────
   const kmRows = await prisma.trip.groupBy({
     by: ['vehicleId'],
-    where: { vehicle: { organisationId: orgId }, beganAt: { gte: from, lt: to } },
+    where: { vehicle: { organisationId: orgId }, ...within('beganAt', windows) },
     _sum: { mileageKm: true },
   }).catch(() => [] as Array<{ vehicleId: string; _sum: { mileageKm: number | null } }>)
   const kmByGroup = new Map<string, number>()
@@ -349,7 +418,8 @@ export async function getConductDashboard (orgId: string, days: number): Promise
   // Whole fleet days only. The prototype first drew the trailing 7 days and
   // the line always fell at the right-hand end, because the first and last
   // days of the window were partial.
-  const trendTo = new Date(`${fleetDay(to)}T00:00:00.000Z`)
+  // A period in the past ends its line on its own last day.
+  const trendTo = new Date(`${fleetDay(new Date(Math.min(now.getTime() - 1, to.getTime() + DAY_MS - 1)))}T00:00:00.000Z`)
   const trendFrom = new Date(trendTo.getTime() - TREND_DAYS * DAY_MS)
   const dailyRows = await prisma.$queryRaw<Array<{ day: Date; breaches: bigint }>>`
     SELECT day, sum(c) AS breaches FROM (
@@ -379,8 +449,8 @@ export async function getConductDashboard (orgId: string, days: number): Promise
   // Counted from the scoped cases already in memory, not re-queried.
   const trend = []
   for (let w = 3; w >= 0; w--) {
-    const wTo = new Date(to.getTime() - w * days * DAY_MS)
-    const wFrom = new Date(wTo.getTime() - days * DAY_MS)
+    const wTo = new Date(to.getTime() - w * spanMs)
+    const wFrom = new Date(wTo.getTime() - spanMs)
     const inWeek = cases90.filter((c) => c.openedAt >= wFrom && c.openedAt < wTo)
     trend.push({
       from: wFrom.toISOString(),
@@ -392,8 +462,8 @@ export async function getConductDashboard (orgId: string, days: number): Promise
 
   return {
     meta: {
-      from: from.toISOString(), to: to.toISOString(), days,
-      builtAt: new Date().toISOString(),
+      from: from.toISOString(), to: to.toISOString(), days, dates,
+      builtAt: now.toISOString(),
       organisation: { id: org.id, name: org.name },
     },
     coverage: {
@@ -418,7 +488,7 @@ export async function getConductDashboard (orgId: string, days: number): Promise
       actionRate: pct(acted.length, cases.length),
     },
     breachesByType: tally(breaches, (b) => b.type).map(([type, count]) => ({ type, count })),
-    groups: groupCards({ activeByGroup, reportingByGroup, breaches, cases, kmByGroup, now: to }),
+    groups: groupCards({ activeByGroup, reportingByGroup, breaches, cases, kmByGroup, now }),
     daily,
     trend,
     actionsByType: tally(acted.filter((c) => c.action), (c) => c.action as string)
