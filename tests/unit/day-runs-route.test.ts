@@ -100,14 +100,22 @@ describe('a run of days', () => {
     for (const c of readDay.mock.calls) expect(c[4]).toEqual({ limits: false })
   })
 
-  it('does not keep a day it read without limits, so the unit card still gets them from the cache', async () => {
+  it('keeps a day it read without limits apart, so the next run reads it once and the unit card still gets its limits', async () => {
     limited = true
     const r = await run('2026-08-10', '2026-08-11')
     expect((r.body!.data['days'] as Array<Record<string, unknown>>).every((d) => !('lim' in d))).toBe(true)
-    await run('2026-08-10', '2026-08-11')
-    expect(daySeries).toHaveBeenCalledTimes(4)
-    // the day route reads it afresh, limits and all, and keeps it; the run then reads it from there
+    await new Promise((res) => setTimeout(res, 50))
+    // the second run reads both days from the cache (15 Dec 2026: every run used to read them again)
+    const r2 = await run('2026-08-10', '2026-08-11')
+    expect(daySeries).toHaveBeenCalledTimes(2)
+    expect(r2.body!.data['days']).toEqual(r.body!.data['days'])
+    // kept as a bare day, beside the full one's name
+    expect(fs.existsSync(path.join(dir, 'veh1', '2026-08-10.v3.bare.json.gz'))).toBe(true)
+    expect(fs.existsSync(path.join(dir, 'veh1', '2026-08-10.v3.json.gz'))).toBe(false)
+    // the day route never takes a bare day: it reads it afresh, limits and all, and keeps it; the run then reads it from there
+    daySeries.mockClear()
     const one = await call(getVehicleDaySeriesHandler, { day: '2026-08-10' })
+    expect(daySeries).toHaveBeenCalledTimes(1)
     expect(one.body!.data['lim']).toEqual([60, 60])
     daySeries.mockClear()
     const again = await run('2026-08-10', '2026-08-10')

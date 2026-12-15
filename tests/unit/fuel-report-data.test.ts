@@ -57,15 +57,45 @@ describe('the day cache', () => {
     const now = eat('2026-09-10T12:00:00')
     expect(cache.settled(eat('2026-09-10T11:00:00'), now)).toBe(false)
     expect(cache.settled(eat('2026-09-10T00:00:00'), now)).toBe(true)
-    await cache.keepDay('veh9', '2026-09-01', '{"a":1}', now)
-    expect(await cache.cachedDay('veh9', '2026-09-01', now)).toBe('{"a":1}')
+    await cache.keepDay('veh9', '2026-09-09', '{"a":1}', now)
+    expect(await cache.cachedDay('veh9', '2026-09-09', now)).toBe('{"a":1}')
     cache._clearDayMemory()
-    const f = path.join(dir, 'veh9', '2026-09-01.v3.json.gz')
+    const f = path.join(dir, 'veh9', '2026-09-09.v3.json.gz')
     fs.utimesSync(f, new Date(now), new Date(now))
-    expect(await cache.cachedDay('veh9', '2026-09-01', now)).toBe('{"a":1}')        // from disk
-    expect(await cache.cachedDay('veh9', '2026-09-01', now + cache.TTL_MS)).toBeNull()
+    expect(await cache.cachedDay('veh9', '2026-09-09', now)).toBe('{"a":1}')        // from disk
+    expect(await cache.cachedDay('veh9', '2026-09-09', now + cache.TTL_MS)).toBeNull()
     expect((await cache.sweepDays(now + cache.TTL_MS)).removed).toBeGreaterThanOrEqual(1)
     expect(fs.existsSync(f)).toBe(false)
+  })
+
+  it('keeps a day first kept long after it ended for 30 days (15 Dec 2026), in memory and on disk', async () => {
+    const now = eat('2026-09-10T12:00:00')
+    expect(cache.ttlOf('2026-09-09', now)).toBe(cache.TTL_MS)
+    expect(cache.ttlOf('2026-09-01', now)).toBe(cache.OLD_TTL_MS)
+    await cache.keepDay('veh8', '2026-09-01', '{"b":1}', now)
+    expect(await cache.cachedDay('veh8', '2026-09-01', now + cache.TTL_MS)).toBe('{"b":1}')
+    cache._clearDayMemory()
+    const old = path.join(dir, 'veh8', '2026-09-01.v3.json.gz')
+    fs.utimesSync(old, new Date(now), new Date(now))
+    expect(await cache.cachedDay('veh8', '2026-09-01', now + 29 * 86_400_000)).toBe('{"b":1}')  // from disk
+    expect(await cache.cachedDay('veh8', '2026-09-01', now + cache.OLD_TTL_MS)).toBeNull()
+    // the sweep drops a newer day that has expired and leaves the older one still fresh
+    const later = now + 3_600_000
+    await cache.keepDay('veh8', '2026-09-09', '{"c":1}', later)
+    const recent = path.join(dir, 'veh8', '2026-09-09.v3.json.gz')
+    fs.utimesSync(recent, new Date(later), new Date(later))
+    await cache.sweepDays(later + cache.TTL_MS)
+    expect(fs.existsSync(recent)).toBe(false)
+    expect(fs.existsSync(old)).toBe(true)
+  })
+
+  it('keeps a bare day apart from the full one', async () => {
+    const now = eat('2026-09-10T12:00:00')
+    await cache.keepDay('veh7', '2026-09-02', '{"bare":1}', now, 'bare')
+    expect(await cache.cachedDay('veh7', '2026-09-02', now)).toBeNull()
+    expect(await cache.cachedDay('veh7', '2026-09-02', now, 'bare')).toBe('{"bare":1}')
+    cache._clearDayMemory()
+    expect(await cache.cachedDay('veh7', '2026-09-02', now, 'bare')).toBe('{"bare":1}')         // from disk
   })
 })
 
