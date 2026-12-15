@@ -173,6 +173,12 @@ export interface ReviewUnit {
   shiftHours: number
   /** The litres behind `ratio` and `excessL`: burned over the judged shifts, or put in over the usable refills. */
   judgedL: number
+  /**
+   * Over the same refills or shifts as `judgedL`: the hours or km behind them, and the litres their standard allows.
+   * `work` covers every refill; these cover only the judged ones, so km ÷ litres and the standard read one set.
+   */
+  judgedWork: number
+  judgedStandardL: number
   /** Present only when asked for (single-unit drill-down). */
   refillRows?: ReviewRefill[]
   shiftRows?: ReviewShiftRow[]
@@ -474,6 +480,8 @@ export function reviewUnit(
     noProbeShifts: shiftRows.filter(r => r.skip === 'no-probe' || r.skip === 'negative').length,
     consumedL, shiftStandardL, shiftHours: judged.reduce((s, r) => s + r.hours!, 0),
     judgedL: byShifts ? consumedL : refillRatio != null ? usable.reduce((s, r) => s + r.litres, 0) : 0,
+    judgedWork: byShifts ? judged.reduce((s, r) => s + r.hours!, 0) : refillRatio != null ? usable.reduce((s, r) => s + r.work, 0) : 0,
+    judgedStandardL: byShifts ? shiftStandardL : refillRatio != null ? usable.reduce((s, r) => s + r.standardL!, 0) : 0,
     ...(opts.withRefills ? { refillRows: rows, shiftRows } : {}),
   }
 }

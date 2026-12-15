@@ -173,6 +173,16 @@ describe('pump issues', () => {
     expect(u.issuedWithTankL).toBe(8 * 96)
     expect(u.work).toBe(64)
   })
+  it('gives the km and standard of the judged refills only', () => {
+    // 8 refills, one a reading error (10 km for 96 L): every km counts in work, only the judged in judgedWork
+    const lv: ReviewVehicle = { id: 'l', name: 'T136ERL', category: 'LMV', rate: 8, basis: 'DISTANCE' }
+    const u = reviewUnit(lv, k.map((_, i) => pump(i, { meterWork: i === 3 ? 10 : 800 })), d)
+    expect(u.usableRefills).toBe(7)
+    expect(u.work).toBe(7 * 800 + 10)
+    expect(u.judgedWork).toBe(7 * 800)
+    expect(u.judgedL).toBe(7 * 96)
+    expect(u.judgedStandardL).toBeCloseTo(7 * 100, 5)
+  })
   it('falls back to telemetry hours where the meter step is missing or impossible', () => {
     expect(meterStep(pump(1, { meterWork: null }), pump(0), 'HOURS')).toBeNull()
     expect(meterStep(pump(1, { meterWork: -3 }), pump(0), 'HOURS')).toBeNull()
@@ -215,6 +225,7 @@ describe('planned shifts', () => {
     expect(u.status).toBe('over')
     expect(u.excessL).toBeCloseTo(16)
     expect(u.judgedL).toBe(96)
+    expect(u.judgedWork).toBe(8)
     expect(u.work).toBe(8)
   })
 
