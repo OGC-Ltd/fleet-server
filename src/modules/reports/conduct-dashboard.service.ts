@@ -309,6 +309,12 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
   if (!org) throw new NotFoundError('Organisation not found')
 
   const now = new Date()
+  const nowMs = now.getTime()
+  const reach = nowMs - DASHCAM_REACH_DAYS * DAY_MS
+  // Read before the windows are laid out: whether this organisation has
+  // cameras paired decides whether the period before it can be compared at
+  // all, and so whether it is worth reading. One indexed count.
+  const cameras = await pairedCameraCount(orgId, null).catch(() => 0)
   const { windows, days, dates } = periodWindows(period, now)
   const from = windows[0].from
   const to = windows[windows.length - 1].to
@@ -316,7 +322,23 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
   // is compared with the same length before it, and separate days with the
   // same days one span earlier. For "last N days" this is the N days before.
   const spanMs = Math.max(DAY_MS, to.getTime() - from.getTime())
-  const prevWindows = windows.map((w) => ({ from: new Date(w.from.getTime() - spanMs), to: new Date(w.to.getTime() - spanMs) }))
+  const shifted = windows.map((w) => ({ from: new Date(w.from.getTime() - spanMs), to: new Date(w.to.getTime() - spanMs) }))
+  // ...but only where the page can show it. A period whose comparison begins
+  // before the dashcam's reach has lost its seatbelt, phone and cover counts,
+  // so `comparable` below threw that comparison away while the report had
+  // still paid to read it: on a month for an organisation with cameras, two
+  // reads of history (a second pass over vehicle_telemetries, and the harsh
+  // events back to the comparison's start) for a figure nobody ever saw. It
+  // is measured, not supposed: the second telemetry pass alone took 54.5 s of
+  // the 55 s statement_timeout on 15 Dec 2026, which is what began answering
+  // 500 for a month (operator: "why now if i try to run the report for a
+  // month i get this error"). Where there is nothing to show, the report now
+  // reads the period it was asked for and nothing else.
+  // The rule is the one `comparable` already applied below, moved ahead of
+  // the reads so that a comparison which will be thrown away is never paid
+  // for in the first place.
+  const comparing = cameras === 0 || shifted[0]!.from.getTime() >= reach
+  const prevWindows = comparing ? shifted : []
   /** A Prisma filter on one column: inside any of the windows. */
   const within = <K extends string>(col: K, ws: Window[]) =>
     ({ OR: ws.map((w) => ({ [col]: { gte: w.from, lt: w.to } })) }) as { OR: Array<Record<K, { gte: Date; lt: Date }>> }
@@ -349,37 +371,52 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
   // ── coverage (definition 7) ──────────────────────────────────────────────
   // vehicle_telemetries carries no organisation_id of its own, so this joins
   // through vehicles. One grouped aggregate over an indexed captured_at.
-  const reporting = await prisma.$queryRaw<Array<{ vehicle_id: string }>>`
-    SELECT DISTINCT t.vehicle_id
-      FROM vehicle_telemetries t
-      JOIN vehicles v ON v.id = t.vehicle_id
-     WHERE v.organisation_id = ${orgId}
-       AND t.captured_at >= ${from}
-       AND t.captured_at <  ${to}
-       AND ${sqlWithin('t.captured_at', windows)}`
+  // The question is "which units reported at all", and it was answered by
+  // reading every ping they sent and then DISTINCT-ing them: on a month for
+  // Sukari (644 units, vehicle_telemetries at 117 M rows) that is tens of
+  // millions of index entries read to produce 234 ids, and it timed out at
+  // the 55 s statement_timeout. Measured against live data, 15 Dec 2026:
+  //
+  //   JOIN vehicles, DISTINCT over the month   54,529 ms   234 units
+  //   vehicle_id IN (644 ids), DISTINCT        47,756 ms   234 units
+  //   EXISTS per unit (below)                      115 ms  234 units
+  //
+  // EXISTS stops at the first row each unit sent, so it is one short index
+  // probe per unit rather than a month-long scan. Same table, same index,
+  // same answer - the DISTINCT was doing all the work for nothing.
+  const vehicleIds = vehicles.map((v) => v.id)
+  const reporting = vehicleIds.length === 0 ? [] : await prisma.$queryRaw<Array<{ vehicle_id: string }>>`
+    SELECT v.id AS vehicle_id
+      FROM unnest(${vehicleIds}::text[]) AS v(id)
+     WHERE EXISTS (
+       SELECT 1 FROM vehicle_telemetries t
+        WHERE t.vehicle_id = v.id
+          AND t.captured_at >= ${from}
+          AND t.captured_at <  ${to}
+          AND ${sqlWithin('t.captured_at', windows)})`
   const reportingByGroup = new Map<string, number>()
   for (const r of reporting) {
     const g = groupById.get(r.vehicle_id)
     if (g) reportingByGroup.set(g, (reportingByGroup.get(g) ?? 0) + 1)
   }
 
-  const prevRows = await prisma.$queryRaw<Array<{ units: bigint }>>`
-    SELECT count(DISTINCT t.vehicle_id) AS units
-      FROM vehicle_telemetries t
-      JOIN vehicles v ON v.id = t.vehicle_id
-     WHERE v.organisation_id = ${orgId}
-       AND t.captured_at >= ${prevWindows[0].from}
-       AND t.captured_at <  ${prevWindows[prevWindows.length - 1].to}
-       AND ${sqlWithin('t.captured_at', prevWindows)}`
+  const prevRows = !comparing || vehicleIds.length === 0 ? [] : await prisma.$queryRaw<Array<{ units: bigint }>>`
+    SELECT count(*) AS units
+      FROM unnest(${vehicleIds}::text[]) AS v(id)
+     WHERE EXISTS (
+       SELECT 1 FROM vehicle_telemetries t
+        WHERE t.vehicle_id = v.id
+          AND t.captured_at >= ${prevWindows[0]!.from}
+          AND t.captured_at <  ${prevWindows[prevWindows.length - 1]!.to}
+          AND ${sqlWithin('t.captured_at', prevWindows)})`
   const prevUnits = Number(prevRows[0]?.units ?? 0)
 
   // ── incidents, as the Driver conduct report counts them (definition 1) ───
   // Read once, from the earliest day a panel needs (the period before, the
   // trend line) to the period's end, and counted in memory for each.
-  const nowMs = now.getTime()
-  const reach = nowMs - DASHCAM_REACH_DAYS * DAY_MS
   const trendSpan = trendWindow(to, now)
-  const readFrom = new Date(Math.min(prevWindows[0].from.getTime(), trendSpan.from, from.getTime()))
+  const readFrom = new Date(Math.min(
+    ...(comparing ? [prevWindows[0]!.from.getTime()] : []), trendSpan.from, from.getTime()))
   const harshRows = await prisma.notification.findMany({
     where: { organisationId: orgId, alertType: { in: HARSH_TYPES }, occurredAt: { gte: readFrom, lt: to } },
     select: { feedId: true, vehicleId: true, plate: true, occurredAt: true, alertType: true },
@@ -390,7 +427,6 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
   // The dashcam alarms as the report reads them (getAlarms: the day cache,
   // then the stored alarms), and only where it reads them: an organisation
   // with cameras paired, from the reach on.
-  const cameras = await pairedCameraCount(orgId, null).catch(() => 0)
   let alarms: CameraAlarm[] = []
   let dashcamFailed = false
   const alarmsFrom = Math.max(readFrom.getTime(), reach)
@@ -410,8 +446,8 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
   // Harsh cornering only over a day or less, as the report reads it
   const oneDay = to.getTime() - from.getTime() <= CORNER_MAX_MS
   const corners = oneDay ? await cornersIn(orgId, from.getTime(), to.getTime(), nowMs) : null
-  const prevCorners = oneDay
-    ? await cornersIn(orgId, prevWindows[0].from.getTime(), prevWindows[prevWindows.length - 1].to.getTime(), nowMs)
+  const prevCorners = oneDay && comparing
+    ? await cornersIn(orgId, prevWindows[0]!.from.getTime(), prevWindows[prevWindows.length - 1]!.to.getTime(), nowMs)
     : null
 
   const asMs = (ws: Window[]) => ws.map((w) => ({ from: w.from.getTime(), to: w.to.getTime() }))
@@ -420,7 +456,7 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
   // The period before, counted the same way, where the two are alike. One
   // that began before the dashcam's reach has lost its seatbelt, phone and
   // cover counts: the change would be the reach, not the drivers.
-  const comparable = cameras === 0 || prevWindows[0].from.getTime() >= reach
+  const comparable = comparing && (cameras === 0 || prevWindows[0]!.from.getTime() >= reach)
   const breachesPrev = comparable
     ? tallyRows(countIncidents(units, { harsh, alarms, logged, corners: prevCorners }, asMs(prevWindows), reach)).total
     : null
@@ -582,6 +618,13 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
  * The whole fleet days behind the trend line: TREND_DAYS of them, ending with
  * the period's last whole day. A period that runs to now ends its line
  * yesterday: today is not over.
+ *
+ * The line is NOT clipped to the period's own start, though the period is
+ * what the page asked for. Tried on 15 Dec 2026 and reverted: TREND_DAYS is
+ * 13, so on a month it already falls inside the period and clipping changes
+ * nothing, while on a 7-day period it cut the line to 6 points and left the
+ * 7-day moving average with no window to sit on, so it never drew at all.
+ * The line needs its lead-in. A month reads no history for it either way.
  */
 export function trendWindow (to: Date, now: Date): { from: number; to: number } {
   const end = to.getTime() < now.getTime() ? to.getTime() : dayStart(fleetDay(now)).getTime()

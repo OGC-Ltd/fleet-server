@@ -578,3 +578,48 @@ describe('handling, as the operator\'s sample reads it (15 Dec 2026)', () => {
     expect(d.repeatOffenders[0].mostRecent).toBe(daysAgo(1).toISOString().slice(0, 13) + d.repeatOffenders[0].mostRecent.slice(13))
   })
 })
+
+/**
+ * A period reads the period it was asked for. History behind it is read only
+ * where a panel that is actually drawn needs it: the comparison, where the
+ * page can show one. Measured 15 Dec 2026, this was the whole of the month
+ * report's 500 (operator: "if i pick a range of thirty days then we just do
+ * the range of that 30 days").
+ */
+describe('a period reads its own range', () => {
+  const trucks = [vehicle('KDX 131Y'), vehicle('KDL 241X')]
+
+  it('asks the database nothing about the period before, on a month with cameras', async () => {
+    world({ vehicles: trucks, reporting: ['v_KDX131Y'], cameras: 2 })
+    const d = await getConductDashboard(ORG, 30)
+    // One raw query only: this period's coverage. The second was the previous
+    // period's, and it is the read that timed out.
+    expect((prismaMock.$queryRaw as any).mock.calls).toHaveLength(1)
+    expect(d.coverage.reportingUnitsPrev).toBe(0)
+    expect(d.kpis.breachesPrev).toBeNull()
+  })
+
+  it('reads the harsh events no further back than the period itself', async () => {
+    world({ vehicles: trucks, reporting: [], cameras: 2 })
+    await getConductDashboard(ORG, 30)
+    const where = (prismaMock.notification.findMany as any).mock.calls[0][0].where
+    const askedFrom = where.occurredAt.gte.getTime()
+    const periodFrom = where.occurredAt.lt.getTime() - 30 * 24 * 60 * 60 * 1000
+    // Within a day of the period's own start, not a month or three behind it.
+    expect(askedFrom).toBeGreaterThanOrEqual(periodFrom - 24 * 60 * 60 * 1000)
+  })
+
+  it('still compares a short period, where the page shows the comparison', async () => {
+    world({ vehicles: trucks, reporting: ['v_KDX131Y'], cameras: 2 })
+    await getConductDashboard(ORG, 7)
+    // Seven days back is inside the dashcam's reach, so the comparison is
+    // drawn and both coverage reads are made, as before.
+    expect((prismaMock.$queryRaw as any).mock.calls).toHaveLength(2)
+  })
+
+  it('compares a month where the organisation has no cameras, as it always did', async () => {
+    world({ vehicles: trucks, reporting: ['v_KDX131Y'], cameras: 0 })
+    await getConductDashboard(ORG, 30)
+    expect((prismaMock.$queryRaw as any).mock.calls).toHaveLength(2)
+  })
+})
