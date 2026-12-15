@@ -67,9 +67,12 @@ services:
     # it from the CONTAINER's limit (about a quarter of it: ~384 MB under
     # 1536m), where under pm2 it sized it from the box's 3.8 GB (~950 MB).
     # The same app would hit "JavaScript heap out of memory" under real load
-    # in the container. 1024 keeps today's ceiling and leaves ~500 MB of the
-    # limit for buffers and native memory. Change both numbers together.
-    command: ["node", "--max-old-space-size=1024", "dist/src/index.js"]
+    # in the container. Change both numbers together. 2048 since 15 Dec 2026,
+    # when the box gained memory: it was 1024 in 2048m, and the server aborted
+    # on V8's heap ceiling (exit 134, 28-30 Nov). The 2 GB of the limit left
+    # over is for the report thread's heap, buffers and native memory, which
+    # grew while the JS heap stayed flat (30 Nov profiling).
+    command: ["node", "--max-old-space-size=2048", "dist/src/index.js"]
     ports:
       # Loopback only. Keep it through phase 4 as well: build-test-deploy.yml's health
       # check and fleet-deploy's wait_healthy both curl 127.0.0.1:3000/health.
@@ -78,8 +81,9 @@ services:
     # a hard cut would OOM-kill it. 2048m since 26 Nov 2026: report PDFs are
     # drawn on a worker thread (lib/offload) whose heap is outside the 1024 MB
     # above, capped at REPORT_RENDER_THREAD_MB; the largest drawing took ~450 MB.
-    # The box has 3.8 GB, so the report worker's limit came down to make room.
-    mem_limit: 2048m
+    # The report worker's limit came down to make room on the 3.8 GB box.
+    # 4096m since 15 Dec 2026: the box has more memory, 2 GB of it given here.
+    mem_limit: 4096m
     cpus: 1.5
     pids_limit: 256
 
