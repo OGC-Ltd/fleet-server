@@ -113,6 +113,13 @@ export function createApp() {
   // the worker thread that draws the PDF (lib/offload), not on the event loop.
   app.use(/^\/api\/v1\/organisations\/[^/]+\/reports\/(?:dormant-assets|geofences|tat-fuel|speed|deliveries|document)\.pdf$/, express.raw({ type: 'application/json', limit: '8mb' }))
   // A delivery sheet, base64 (Planner): up to 2 MB of workbook.
+  // The edited Movements report, posted back to be drawn (operator, 15 Dec
+  // 2026: a range of up to a month, where the page allowed a week). A month of
+  // a large fleet is several MB of rows and does not fit the default 1 MB.
+  // Parsed here rather than kept raw like the reports above: this one is drawn
+  // from a parsed body (report.controller downloadEditedMovementReport), not
+  // on the worker's posted-PDF path.
+  app.use(/^\/api\/v1\/organisations\/[^/]+\/reports\/movements\.pdf$/, express.json({ limit: '8mb' }))
   app.use(/^\/api\/v1\/organisations\/[^/]+\/planner\/sheets(?:\/preview)?$/, express.json({ limit: '3mb' }))
   // A fleet list Excel, base64, kept in S3 as uploaded (fleet-list): up to 5 MB of file.
   app.use(/^\/api\/v1\/organisations\/[^/]+\/fleet-list$/, express.json({ limit: '8mb' }))

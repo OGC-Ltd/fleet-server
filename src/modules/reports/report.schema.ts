@@ -412,10 +412,12 @@ export type EditedMovementReport = z.infer<typeof editedMovementReportSchema>
 
 /**
  * One report a day over a range of days (a week at most), or, outside
- * Menengai, one a vehicle type a day: a week of up to 8 types. The rows are a
- * day's units either way, so the request stays under the 1 MB body limit.
+ * Menengai, one a vehicle type a day: up to 8 types a day, over a range of at
+ * most MOVEMENT_MAX_AGE_DAYS days (operator, 15 Dec 2026: a Movements report
+ * for a whole month, where the page allowed a week). The rows are a day's
+ * units either way; the route's body limit is raised to match in app.ts.
  */
-export const MOVEMENT_MAX_REPORTS = 7 * 8
+export const MOVEMENT_MAX_REPORTS = MOVEMENT_MAX_AGE_DAYS * 8
 export const editedMovementReportsSchema = z.object({
   reports: z.array(editedMovementReportSchema).min(1).max(MOVEMENT_MAX_REPORTS),
 })
