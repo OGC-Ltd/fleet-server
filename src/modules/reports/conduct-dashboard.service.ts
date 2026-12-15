@@ -94,6 +94,14 @@ export const OBSERVE_DAYS = 30
 export const TREND_DAYS = 28
 /** Days in the moving average drawn over it. */
 export const MA_WINDOW = 7
+/** Hours to a first action that count as on time (the operator's sample, 15 Dec 2026). */
+export const FIRST_ACTION_HOURS = 24
+/** Weeks in the weekly trend, Monday to Sunday, the last one holding the period's end. */
+export const TREND_WEEKS = 8
+/** Flagged cases listed by name, most recent first. */
+export const FLAGGED_LIST = 50
+/** An action note that says nothing about what was done. */
+const VAGUE_NOTE = /^(ok(ay)?|done|noted|n\/?a|nil|none|seen|checked|yes|no|sorted|handled|-+|\.+)\.?$/i
 
 const plateKey = (s: string | null | undefined) => String(s ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '')
 const pct = (n: number, of: number) => (of > 0 ? Math.round((n / of) * 100) : null)
@@ -207,7 +215,30 @@ export interface ConductDashboard {
     km: number | null
     ratePer1000: number | null
     coverage: { active: number; reporting: number } | null
+    /** Cases with a first action within FIRST_ACTION_HOURS, and that as a share of all. */
+    onTime: number
+    onTimeRate: number | null
+    /** Median hours from a case opening to its first action, over cases that have one. */
+    medianHours: number | null
+    open: number
+    /** The status matrix: closed in time, closed late, open but not yet overdue, overdue. */
+    closedOnTime: number
+    closedLate: number
+    openWithin: number
   }>
+  /** How fast cases were handled in the period. */
+  handling: { targetHours: number; overdueHours: number; medianFirstActionHours: number | null; onTime: number; onTimeRate: number | null }
+  /** Week by week (Monday start): cases reported, first actions recorded, median hours to act. */
+  weekly: Array<{ weekStart: string; reported: number; actioned: number; medianHours: number | null }>
+  /** Closed cases whose record says too little: per group, and the cases themselves. */
+  quality: {
+    cases: number
+    flagged: number
+    byGroup: Array<{ group: string; blank: number; vague: number; closedNoAction: number; noReason: number; flagged: number; cases: number; share: number | null }>
+    events: Array<{ openedAt: string; plate: string; group: string | null; driver: string; status: string; action: string | null; issue: string }>
+  }
+  /** Who gave the feedback recorded on cases in the period. */
+  feedback: Array<{ name: string; cases: number; mostRecent: string }>
   daily: Array<{ day: string; breaches: number; average: number | null }>
   trend: Array<{ from: string; to: string; cases: number; actioned: number }>
   actionsByType: Array<{ action: string; count: number }>
@@ -224,6 +255,7 @@ export interface ConductDashboard {
   repeatOffenders: Array<{
     driver: string; group: string | null; cases: number
     acted: number; dismissed: number; open: number; measures: string[]
+    lastAction: string | null; mostRecent: string
   }>
   integrity: { casesWithoutDriver: number; casesOnOtherFleets: number; deviceEvents: number; duplicates: number }
 }
@@ -236,6 +268,8 @@ interface ScopedCase {
   status: string
   action: string | null
   actedAt: Date | null
+  note: string
+  feedbackBy: string
 }
 
 interface Breach { at: Date; plate: string; group: string | null; type: Reportable }
@@ -371,7 +405,7 @@ export async function getConductDashboard (orgId: string, period: PeriodInput): 
   // ── cases: ninety days, scoped and regrouped (definitions 4 and 5) ───────
   const rawCases = await prisma.driverConductCase.findMany({
     where: { organisationId: orgId, openedAt: { gte: ninetyFrom, lt: to } },
-    select: { plate: true, driver: true, openedAt: true, status: true, action: true, actedAt: true },
+    select: { plate: true, driver: true, openedAt: true, status: true, action: true, actedAt: true, note: true, feedbackBy: true },
   })
   const casesOnOtherFleets = rawCases.filter((c) => !ours(c.plate)).length
   const cases90: ScopedCase[] = rawCases
@@ -384,6 +418,8 @@ export async function getConductDashboard (orgId: string, period: PeriodInput): 
       status: c.status,
       action: c.action,
       actedAt: c.actedAt,
+      note: (c.note ?? '').trim(),
+      feedbackBy: (c.feedbackBy ?? '').trim(),
     }))
   const cases30 = cases90.filter((c) => c.openedAt >= thirtyFrom)
   const cases = cases90.filter((c) => inPeriod(c.openedAt))
@@ -489,6 +525,16 @@ export async function getConductDashboard (orgId: string, period: PeriodInput): 
     },
     breachesByType: tally(breaches, (b) => b.type).map(([type, count]) => ({ type, count })),
     groups: groupCards({ activeByGroup, reportingByGroup, breaches, cases, kmByGroup, now }),
+    handling: {
+      targetHours: FIRST_ACTION_HOURS,
+      overdueHours: OVERDUE_HOURS,
+      medianFirstActionHours: median(cases.map(firstActionHours)),
+      onTime: cases.filter(onTime).length,
+      onTimeRate: pct(cases.filter(onTime).length, cases.length),
+    },
+    weekly: weekly(cases90, to),
+    quality: quality(cases, [...activeByGroup.keys()]),
+    feedback: feedback(cases),
     daily,
     trend,
     actionsByType: tally(acted.filter((c) => c.action), (c) => c.action as string)
@@ -546,6 +592,8 @@ function groupCards (input: {
     const open = gc.filter((c) => c.status !== 'done')
     const gkm = kmByGroup.get(group) ?? null
     const count = breaches.filter((b) => b.group === group).length
+    const late = (c: ScopedCase) => (now.getTime() - c.openedAt.getTime()) / 3_600_000 > OVERDUE_HOURS
+    const done = gc.filter((c) => c.status === 'done')
     return {
       group,
       breaches: count,
@@ -559,6 +607,13 @@ function groupCards (input: {
       km: gkm == null ? null : Math.round(gkm),
       ratePer1000: gkm ? Number(((count / gkm) * 1000).toFixed(2)) : null,
       coverage: { active: activeByGroup.get(group) ?? 0, reporting: reportingByGroup.get(group) ?? 0 },
+      onTime: gc.filter(onTime).length,
+      onTimeRate: pct(gc.filter(onTime).length, gc.length),
+      medianHours: median(gc.map(firstActionHours)),
+      open: open.length,
+      closedOnTime: done.filter(onTime).length,
+      closedLate: done.filter((c) => !onTime(c)).length,
+      openWithin: open.filter((c) => !late(c)).length,
     }
   }).sort((a, b) => b.breaches - a.breaches)
 }
@@ -568,12 +623,15 @@ function repeatOffenders (cases30: ScopedCase[]) {
   const byDriver = new Map<string, {
     driver: string; group: string | null; cases: number
     acted: number; dismissed: number; open: number; measures: string[]
+    lastAction: string | null; mostRecent: string; lastActedAt: number
   }>()
   for (const c of cases30) {
     if (!c.driver) continue
     const e = byDriver.get(c.driver) ??
-      { driver: c.driver, group: c.group, cases: 0, acted: 0, dismissed: 0, open: 0, measures: [] }
+      { driver: c.driver, group: c.group, cases: 0, acted: 0, dismissed: 0, open: 0, measures: [], lastAction: null, mostRecent: c.openedAt.toISOString(), lastActedAt: 0 }
     e.cases++
+    if (c.openedAt.toISOString() > e.mostRecent) e.mostRecent = c.openedAt.toISOString()
+    if (c.action && c.actedAt && c.actedAt.getTime() > e.lastActedAt) { e.lastAction = c.action; e.lastActedAt = c.actedAt.getTime() }
     if (!c.actedAt) e.open++
     if (c.action && NO_ACTION.test(c.action)) e.dismissed++
     else if (c.action) {
@@ -585,6 +643,7 @@ function repeatOffenders (cases30: ScopedCase[]) {
   return [...byDriver.values()]
     .filter((e) => e.cases >= REPEAT_CASES)
     .sort((a, b) => b.cases - a.cases)
+    .map(({ lastActedAt: _t, ...e }) => e)
 }
 
 /**
@@ -681,4 +740,118 @@ function effectOfAction (cases90: ScopedCase[], to: Date): ConductDashboard['eff
       .filter((e) => e.actions > REPEAT_CASES)
       .sort((a, b) => b.actions - a.actions),
   }
+}
+
+/** Hours from a case opening to its first recorded action, or null for none yet. */
+function firstActionHours (c: ScopedCase): number | null {
+  return c.actedAt ? Math.max(0, (c.actedAt.getTime() - c.openedAt.getTime()) / 3_600_000) : null
+}
+
+/** A first action within FIRST_ACTION_HOURS. "No action needed" is a response too. */
+function onTime (c: ScopedCase): boolean {
+  const h = firstActionHours(c)
+  return h != null && h <= FIRST_ACTION_HOURS
+}
+
+/** The median of the numbers given, to one decimal; nulls are left out. */
+function median (xs: Array<number | null>): number | null {
+  const v = xs.filter((x): x is number => x != null).sort((a, b) => a - b)
+  if (!v.length) return null
+  const m = v.length % 2 ? v[(v.length - 1) / 2] : (v[v.length / 2 - 1] + v[v.length / 2]) / 2
+  return Number(m.toFixed(1))
+}
+
+/** The Monday (fleet day key) of the week a fleet day falls in. */
+function mondayOf (dayKey: string): string {
+  const t = Date.parse(`${dayKey}T00:00:00Z`)
+  const back = (new Date(t).getUTCDay() + 6) % 7
+  return new Date(t - back * DAY_MS).toISOString().slice(0, 10)
+}
+
+/**
+ * TREND_WEEKS weeks, Monday to Sunday, the last holding the period's end.
+ * Reported counts cases by the day they opened; actioned counts genuine
+ * actions by the day they were recorded (the sample's reading: a week's
+ * bar of actions can include cases reported the week before).
+ */
+function weekly (cases90: ScopedCase[], to: Date) {
+  const lastMonday = mondayOf(fleetDay(new Date(to.getTime() - 1)))
+  const weeks = Array.from({ length: TREND_WEEKS }, (_, i) =>
+    new Date(Date.parse(`${lastMonday}T00:00:00Z`) - (TREND_WEEKS - 1 - i) * 7 * DAY_MS).toISOString().slice(0, 10))
+  return weeks.map((weekStart) => {
+    const reported = cases90.filter((c) => mondayOf(fleetDay(c.openedAt)) === weekStart)
+    const actioned = cases90.filter((c) =>
+      c.actedAt && !NO_ACTION.test(c.action ?? '') && c.action && mondayOf(fleetDay(c.actedAt)) === weekStart)
+    return {
+      weekStart,
+      reported: reported.length,
+      actioned: actioned.length,
+      medianHours: median(reported.map(firstActionHours)),
+    }
+  })
+}
+
+/**
+ * What is wrong with a closed case's record, if anything. One issue per case,
+ * the plainest first:
+ *   · closed with no action recorded at all
+ *   · "No action needed" with no reason given
+ *   · an action with no note of what was done
+ *   · an action with a note that says nothing ("ok", "done")
+ */
+function qualityIssue (c: ScopedCase): 'closedNoAction' | 'noReason' | 'blank' | 'vague' | null {
+  if (c.status !== 'done') return null
+  if (!c.action) return 'closedNoAction'
+  if (NO_ACTION.test(c.action)) return c.note ? null : 'noReason'
+  if (!c.note) return 'blank'
+  return VAGUE_NOTE.test(c.note) || c.note.split(/\s+/).length < 2 ? 'vague' : null
+}
+
+const ISSUE_WORDS = {
+  closedNoAction: 'Closed with no action',
+  noReason: 'No action, no reason given',
+  blank: 'Blank action note',
+  vague: 'Vague action note',
+} as const
+
+function quality (cases: ScopedCase[], groups: string[]): ConductDashboard['quality'] {
+  const rows = cases.map((c) => ({ c, issue: qualityIssue(c) }))
+  const flaggedRows = rows.filter((r) => r.issue)
+  const byGroup = groups.map((group) => {
+    const mine = rows.filter((r) => r.c.group === group)
+    const n = (k: string) => mine.filter((r) => r.issue === k).length
+    const flagged = mine.filter((r) => r.issue).length
+    return {
+      group,
+      blank: n('blank'), vague: n('vague'), closedNoAction: n('closedNoAction'), noReason: n('noReason'),
+      flagged, cases: mine.length, share: pct(flagged, mine.length),
+    }
+  }).filter((g) => g.flagged > 0).sort((a, b) => b.flagged - a.flagged)
+  return {
+    cases: cases.length,
+    flagged: flaggedRows.length,
+    byGroup,
+    events: flaggedRows
+      .sort((a, b) => b.c.openedAt.getTime() - a.c.openedAt.getTime())
+      .slice(0, FLAGGED_LIST)
+      .map(({ c, issue }) => ({
+        openedAt: c.openedAt.toISOString(), plate: c.plate, group: c.group, driver: c.driver,
+        status: c.status, action: c.action, issue: ISSUE_WORDS[issue as keyof typeof ISSUE_WORDS],
+      })),
+  }
+}
+
+/** Who gave the feedback, as the operator typed it, most cases first. */
+function feedback (cases: ScopedCase[]): ConductDashboard['feedback'] {
+  const by = new Map<string, { name: string; cases: number; mostRecent: string }>()
+  for (const c of cases) {
+    if (!c.feedbackBy) continue
+    const key = c.feedbackBy.toLowerCase()
+    const when = (c.actedAt ?? c.openedAt).toISOString()
+    const e = by.get(key) ?? { name: c.feedbackBy, cases: 0, mostRecent: when }
+    e.cases++
+    if (when > e.mostRecent) e.mostRecent = when
+    by.set(key, e)
+  }
+  return [...by.values()].sort((a, b) => b.cases - a.cases || b.mostRecent.localeCompare(a.mostRecent))
 }
