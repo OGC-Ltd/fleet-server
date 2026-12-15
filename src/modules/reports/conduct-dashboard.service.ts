@@ -277,10 +277,11 @@ interface Breach { at: Date; plate: string; group: string | null; type: Reportab
 /**
  * Every figure on the Driver Conduct dashboard, for one organisation and one
  * period: the last `days` days, a range of days or a set of separate days
- * (periodWindows). History beyond it is read only where a panel needs it (90
+ * (periodWindows). `full` lists every flagged case, not the FLAGGED_LIST most
+ * recent: the whole-list report (operator, 15 Dec 2026). History beyond it is read only where a panel needs it (90
  * days for the cohort, 28 for the trend line), counted back from its end.
  */
-export async function getConductDashboard (orgId: string, period: PeriodInput): Promise<ConductDashboard> {
+export async function getConductDashboard (orgId: string, period: PeriodInput, opts: { full?: boolean } = {}): Promise<ConductDashboard> {
   const org = await prisma.organisation.findUnique({
     where: { id: orgId },
     select: { id: true, code: true, name: true },
@@ -533,7 +534,7 @@ export async function getConductDashboard (orgId: string, period: PeriodInput): 
       onTimeRate: pct(cases.filter(onTime).length, cases.length),
     },
     weekly: weekly(cases90, to),
-    quality: quality(cases, [...activeByGroup.keys()]),
+    quality: quality(cases, [...activeByGroup.keys()], opts.full === true),
     feedback: feedback(cases),
     daily,
     trend,
@@ -814,7 +815,7 @@ const ISSUE_WORDS = {
   vague: 'Vague action note',
 } as const
 
-function quality (cases: ScopedCase[], groups: string[]): ConductDashboard['quality'] {
+function quality (cases: ScopedCase[], groups: string[], full = false): ConductDashboard['quality'] {
   const rows = cases.map((c) => ({ c, issue: qualityIssue(c) }))
   const flaggedRows = rows.filter((r) => r.issue)
   const byGroup = groups.map((group) => {
@@ -833,7 +834,7 @@ function quality (cases: ScopedCase[], groups: string[]): ConductDashboard['qual
     byGroup,
     events: flaggedRows
       .sort((a, b) => b.c.openedAt.getTime() - a.c.openedAt.getTime())
-      .slice(0, FLAGGED_LIST)
+      .slice(0, full ? undefined : FLAGGED_LIST)
       .map(({ c, issue }) => ({
         openedAt: c.openedAt.toISOString(), plate: c.plate, group: c.group, driver: c.driver,
         status: c.status, action: c.action, issue: ISSUE_WORDS[issue as keyof typeof ISSUE_WORDS],
