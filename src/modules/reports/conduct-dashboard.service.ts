@@ -78,6 +78,29 @@ const DAY_MS = 86_400_000
 /** A closed case that took no measure against the driver. */
 const NO_ACTION = /no action/i
 
+/**
+ * A case counts as actioned when its feedback column names someone: the
+ * operator's rule, 15 Dec 2026 ("the number of actioned should be the number
+ * of cases that have value in the feedback provided by column"). Recording an
+ * action was the old test, and it asked only whether a supervisor had typed
+ * something into his own form; this asks whether the case went back to anyone.
+ *
+ * Measured over all 16,698 stored cases on the day it was chosen:
+ *   1,007 have both an action and feedback
+ *     257 have an action recorded but no feedback  (no longer actioned)
+ *     423 have feedback but no action, every one of them closed
+ *         "No action needed"                       (now actioned)
+ *
+ * Any value counts, placeholders included: "None" and "Not applicable" are
+ * feedback that someone gave. That was chosen deliberately over a test that
+ * strips them, which would have read 869 instead of 1,430.
+ *
+ * It is NOT used for the cohort behind the Effect panel. That one asks whether
+ * a driver was actually disciplined and whether his driving then changed, so
+ * it stays on a genuine action; feedback is not the intervention.
+ */
+const ACTIONED = (c: { feedbackBy: string }) => c.feedbackBy.length > 0
+
 /** Hours before an open case counts as overdue. Not a policy anyone has set. */
 export const OVERDUE_HOURS = 48
 /** Cases in 30 days that make a driver a repeat offender. Not set either. */
@@ -503,7 +526,10 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
 
   const closed = cases.filter((c) => c.status === 'done')
   const dismissed = closed.filter((c) => NO_ACTION.test(c.action ?? ''))
-  const acted = closed.filter((c) => !NO_ACTION.test(c.action ?? ''))
+  // `acted` and `dismissed` no longer partition `closed`: a case closed with
+  // "No action needed" and a name in feedback is in both. They are reported
+  // side by side, never added together.
+  const acted = cases.filter(ACTIONED)
   const stillOpen = cases.filter((c) => c.status !== 'done')
   // Overdue is about today: a case still open is late by now, whenever the
   // period it was raised in ended.
@@ -548,7 +574,7 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
       from: wFrom.toISOString(),
       to: wTo.toISOString(),
       cases: inWeek.length,
-      actioned: inWeek.filter((c) => c.status === 'done' && !NO_ACTION.test(c.action ?? '')).length,
+      actioned: inWeek.filter(ACTIONED).length,
     })
   }
 
@@ -600,7 +626,12 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
     feedback: feedback(cases),
     daily,
     trend,
-    actionsByType: tally(acted.filter((c) => c.action), (c) => c.action as string)
+    // What was actually done, which is a different question from how many
+    // cases were actioned: this stays on the action itself, so a case closed
+    // "No action needed" is never listed here as an action taken, however its
+    // feedback column reads.
+    actionsByType: tally(
+      closed.filter((c) => c.action && !NO_ACTION.test(c.action)), (c) => c.action as string)
       .map(([action, count]) => ({ action, count })),
     effect: effectOfAction(cases90, to),
     repeatOffenders: repeatOffenders(cases30),
@@ -681,7 +712,7 @@ function groupCards (input: {
   return [...activeByGroup.keys()].map((group) => {
     const gc = cases.filter((c) => c.group === group)
     const closed = gc.filter((c) => c.status === 'done')
-    const acted = closed.filter((c) => !NO_ACTION.test(c.action ?? ''))
+    const acted = gc.filter(ACTIONED)
     const dismissed = closed.filter((c) => NO_ACTION.test(c.action ?? ''))
     const open = gc.filter((c) => c.status !== 'done')
     const gkm = kmByGroup.get(group) ?? null
@@ -875,7 +906,7 @@ function weekly (cases90: ScopedCase[], to: Date) {
   return weeks.map((weekStart) => {
     const reported = cases90.filter((c) => mondayOf(fleetDay(c.openedAt)) === weekStart)
     const actioned = cases90.filter((c) =>
-      c.actedAt && !NO_ACTION.test(c.action ?? '') && c.action && mondayOf(fleetDay(c.actedAt)) === weekStart)
+      c.actedAt && ACTIONED(c) && mondayOf(fleetDay(c.actedAt)) === weekStart)
     return {
       weekStart,
       reported: reported.length,
