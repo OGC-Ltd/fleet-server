@@ -283,12 +283,17 @@ async function namePlaces(events: MovementEvent[]) {
   for (const e of located) if (!e.place) e.place = `${e.lat!.toFixed(5)}, ${e.lng!.toFixed(5)}`
 }
 
-/** The events picked, in time order, for the units `scope` may see. */
+/**
+ * The events picked, in time order, for the units `scope` may see. `places`
+ * false leaves the places unnamed, for a caller that only counts them (the
+ * Conduct dashboard's harsh cornering).
+ */
 export async function getMovementEvents(
   orgId: string,
   { from, to, kinds }: { from: number; to: number; kinds: EventKind[] },
   scope: Set<string> | null = null,
   now = Date.now(),
+  { places = true }: { places?: boolean } = {},
 ): Promise<{ events: MovementEvent[]; notes: string[] }> {
   const picked = new Set(kinds)
   const vehicles = await prisma.vehicle.findMany({ where: { organisationId: orgId }, select: { id: true, registrationPlate: true } })
@@ -314,6 +319,6 @@ export async function getMovementEvents(
   }
 
   const list = oneOfEach(events)
-  await namePlaces(list)
+  if (places) await namePlaces(list)
   return { events: list, notes }
 }

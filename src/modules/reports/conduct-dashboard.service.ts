@@ -9,17 +9,20 @@
  *
  * ## The definitions that matter
  *
- * 1. A BREACH is one of five things (REPORTABLE), each from ONE source of
- *    record. The same event reaches us from two feeds: the dashcam reports
- *    "Over speed" while speeding_incidents reports the same overspeed, and
- *    reports harsh braking that notifications also carries. Counting both put
- *    the first live render at 3,708 breaches — 111 per 1,000 km — against a
- *    true 1,833. The dashcam copy is dropped; cornering is kept from the
- *    dashcam because nothing else detects it.
+ * 1. A BREACH IS A DRIVER CONDUCT INCIDENT, counted as the Driver conduct
+ *    report counts it (conduct-incidents.ts; operator, 15 Dec 2026: "make
+ *    sure that the conduct report reflect what is on the driver conduct").
+ *    Six kinds: harsh acceleration, braking and cornering, no seatbelt, on
+ *    phone, camera covered. Overspeeding is the Overspeeding report's, not
+ *    conduct's. The first pages counted five kinds of their own (overspeed
+ *    in, harsh braking and camera covered out) and read 1,871 breaches for a
+ *    week the report put at 1,270 incidents.
  *
- * 2. DEVICE EVENTS ARE NOT CONDUCT. The dashcam feed carries wake-ups, lost
- *    SIM cards and blank labels. One week held 452 "Wake-up: wake on
- *    Collision" alone. A tracker waking up is not a driver doing something.
+ * 2. THE PERIOD IS FLEET DAYS AND A CASE BELONGS TO ITS DAY. "7 days" is
+ *    today and the six days before it, from midnight, as the Reports page
+ *    opens; it was 168 hours back from now, which took in part of an eighth
+ *    day. A follow-up case is one vehicle on one fleet day, and is in the
+ *    period when its day is (the report's periodCases), not when it opened.
  *
  * 3. AN ACTION IS NOT A DISMISSAL. "No action needed" is the most common
  *    value in `action`, and counting it as follow-up put the action rate at
@@ -47,7 +50,7 @@
  *    read, not 30.
  *
  * 7. COVERAGE IS STATED BEFORE ANY COUNT. Only a third of Sukari's units
- *    report. Without the coverage line, "breaches down 359" cannot be told
+ *    report. Without the coverage line, "incidents down 359" cannot be told
  *    apart from "forty fewer trackers reported".
  *
  * ## Cost
@@ -61,25 +64,16 @@ import { prisma } from '../../lib/prisma.js'
 import { Prisma } from '../../../generated/prisma/client.js'
 import { NotFoundError } from '../../core/errors/errors.js'
 import { typeHeading, ROAD_PLATE, primeMoverTest, PRIME_MOVERS } from './vehicle-kind.js'
+import { getAlarms, pairedCameraCount } from '../dashcam/dashcam.service.js'
+import { getMovementEvents } from './movement-events.service.js'
+import {
+  unitsOf, countIncidents, tallyRows, fleetDayKey, HARSH_TYPES, DASHCAM_REACH_DAYS, CORNER_MAX_MS,
+  type CameraAlarm, type CornerEvent, type UnitRow,
+} from './conduct-incidents.js'
 
 /** Nairobi is UTC+3 all year; a fleet day runs midnight to midnight there. */
 const EAT_MS = 3 * 60 * 60 * 1000
 const DAY_MS = 86_400_000
-
-/** The five types the operator reports on (14 Dec 2026). */
-export const REPORTABLE = ['Overspeed', 'Harsh acceleration', 'Harsh turn', 'No seat belt', 'Phone call'] as const
-export type Reportable = (typeof REPORTABLE)[number]
-
-/** Dashcam labels that are a device talking about itself, not a driver driving. */
-const DEVICE_EVENT = /wake-?up|sim card|^\s*$/i
-/** Dashcam labels whose event is already counted from its own source of record. */
-const COUNTED_ELSEWHERE = /over\s*speed|harsh\s*brak|harsh\s*accel/i
-/** The dashcam labels we do report, mapped to their reportable name. */
-const DASHCAM_TYPES: Record<string, Reportable> = {
-  'harsh turn': 'Harsh turn',
-  'no seat belt': 'No seat belt',
-  'phone call': 'Phone call',
-}
 
 /** A closed case that took no measure against the driver. */
 const NO_ACTION = /no action/i
@@ -90,8 +84,13 @@ export const OVERDUE_HOURS = 48
 export const REPEAT_CASES = 3
 /** Days a driver is watched after an action, and the length of the cohort window. */
 export const OBSERVE_DAYS = 30
-/** Days of daily history behind the trend line. */
-export const TREND_DAYS = 28
+/**
+ * Whole days behind the trend line: those inside the dashcam's reach from
+ * now, so no day on the line has lost its seatbelt, phone and camera counts
+ * to the reach (the report would show those days without them, and the line
+ * would seem to rise where the counting began).
+ */
+export const TREND_DAYS = DASHCAM_REACH_DAYS - 1
 /** Days in the moving average drawn over it. */
 export const MA_WINDOW = 7
 /** Hours to a first action that count as on time (the operator's sample, 15 Dec 2026). */
@@ -174,15 +173,28 @@ export function periodWindows (period: PeriodInput, now = new Date()): {
     if (!windows.length) windows.push({ from: now, to: now })
     return { windows, days: keys.length, dates: p.dates?.length ? keys : null }
   }
+  // Today and the N-1 days before it, from midnight: the days the Reports
+  // page opens on (new-ui lastSevenDays), not N times 24 hours back from now.
   const days = p.days ?? 7
-  return { windows: [{ from: new Date(now.getTime() - days * DAY_MS), to: now }], days, dates: null }
+  const from = new Date(dayStart(fleetDay(now)).getTime() - (days - 1) * DAY_MS)
+  return { windows: [{ from, to: now }], days, dates: null }
 }
 
 // ── what the endpoint answers with ──────────────────────────────────────────
 
 export interface ConductDashboard {
   /** `dates` is the set of separate days picked, or null for one stretch. */
-  meta: { from: string; to: string; days: number; dates: string[] | null; builtAt: string; organisation: { id: string; name: string } }
+  meta: {
+    from: string; to: string; days: number; dates: string[] | null; builtAt: string; organisation: { id: string; name: string }
+    /** The dashcam alarms count from here (the report's reach); null when the whole period is inside it. */
+    dashcamFrom: string | null
+    /** Harsh cornering is counted: the period is a day or less, as on the report. */
+    cornerCounted: boolean
+    /** The organisation has dashcams paired; without them no seatbelt, phone or cover alarm can exist. */
+    dashcams: boolean
+    /** The dashcam alarms could not be read: those kinds count only what operators logged, as on the report. */
+    dashcamFailed: boolean
+  }
   coverage: {
     activeUnits: number
     reportingUnits: number
@@ -191,8 +203,14 @@ export interface ConductDashboard {
     byGroup: Record<string, { active: number; reporting: number }>
   }
   kpis: {
+    /** The Driver conduct report's incidents in the period. */
     breaches: number
-    breachesPrev: number
+    /** The same before, counted the same way; null where the dashcam's reach makes the two unlike. */
+    breachesPrev: number | null
+    /** Vehicles in the period, as the report's strip counts its rows (one with only an operator's entry is one). */
+    vehicles: number
+    /** Incidents operators logged by hand that no camera alarm already counted. */
+    logged: number
     cases: number
     acted: number
     dismissed: number
@@ -203,7 +221,8 @@ export interface ConductDashboard {
     ratePer1000: number | null
     actionRate: number | null
   }
-  breachesByType: Array<{ type: string; count: number }>
+  /** The report's six kinds in its order, each with the vehicles behind it. */
+  breachesByType: Array<{ type: string; count: number; vehicles: number }>
   groups: Array<{
     group: string
     breaches: number
@@ -257,10 +276,13 @@ export interface ConductDashboard {
     acted: number; dismissed: number; open: number; measures: string[]
     lastAction: string | null; mostRecent: string
   }>
-  integrity: { casesWithoutDriver: number; casesOnOtherFleets: number; deviceEvents: number; duplicates: number }
+  /** untypedAlarms: dashcam alarms VSS gave no type for, which no kind counts (the report says so too). */
+  integrity: { casesWithoutDriver: number; casesOnOtherFleets: number; untypedAlarms: number }
 }
 
 interface ScopedCase {
+  /** The fleet day the case is about, YYYY-MM-DD. */
+  day: string
   plate: string
   group: string | null
   driver: string
@@ -272,14 +294,12 @@ interface ScopedCase {
   feedbackBy: string
 }
 
-interface Breach { at: Date; plate: string; group: string | null; type: Reportable }
-
 /**
  * Every figure on the Driver Conduct dashboard, for one organisation and one
  * period: the last `days` days, a range of days or a set of separate days
  * (periodWindows). `full` lists every flagged case, not the FLAGGED_LIST most
  * recent: the whole-list report (operator, 15 Dec 2026). History beyond it is read only where a panel needs it (90
- * days for the cohort, 28 for the trend line), counted back from its end.
+ * days of cases for the cohort, TREND_DAYS of incidents for the trend line), counted back from its end.
  */
 export async function getConductDashboard (orgId: string, period: PeriodInput, opts: { full?: boolean } = {}): Promise<ConductDashboard> {
   const org = await prisma.organisation.findUnique({
@@ -297,7 +317,6 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
   // same days one span earlier. For "last N days" this is the N days before.
   const spanMs = Math.max(DAY_MS, to.getTime() - from.getTime())
   const prevWindows = windows.map((w) => ({ from: new Date(w.from.getTime() - spanMs), to: new Date(w.to.getTime() - spanMs) }))
-  const inPeriod = (at: Date) => windows.some((w) => at >= w.from && at < w.to)
   /** A Prisma filter on one column: inside any of the windows. */
   const within = <K extends string>(col: K, ws: Window[]) =>
     ({ OR: ws.map((w) => ({ [col]: { gte: w.from, lt: w.to } })) }) as { OR: Array<Record<K, { gte: Date; lt: Date }>> }
@@ -314,16 +333,18 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
   })
   const isPrime = primeMoverTest(org.code)
   const groupById = new Map<string, string>()
-  const groupByPlate = new Map<string, string>()
   const activeByGroup = new Map<string, number>()
   for (const v of vehicles) {
     const g = groupOf(v, isPrime)
     groupById.set(v.id, g)
-    groupByPlate.set(plateKey(v.registrationPlate ?? v.name), g)
     activeByGroup.set(g, (activeByGroup.get(g) ?? 0) + 1)
   }
-  /** Definition 4: is this plate ours at all? */
-  const ours = (plate: string | null | undefined) => groupByPlate.has(plateKey(plate))
+  // The Driver conduct report's units: the vehicles under one plate are one,
+  // keyed as its follow-up cases are ("<unit key>|<day>")
+  const units = unitsOf(vehicles)
+  const groupByUnit = new Map(units.map((u) => [u.key, groupById.get(u.vehicles[0]!.id) ?? null]))
+  /** Definition 4: is this case about one of our units? The report's own test (its unit key in scope). */
+  const ours = (c: { unitKey: string }) => groupByUnit.has(c.unitKey)
 
   // ── coverage (definition 7) ──────────────────────────────────────────────
   // vehicle_telemetries carries no organisation_id of its own, so this joins
@@ -352,68 +373,87 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
        AND ${sqlWithin('t.captured_at', prevWindows)}`
   const prevUnits = Number(prevRows[0]?.units ?? 0)
 
-  // ── breaches, each from its one source of record (definitions 1 and 2) ───
-  const speeding = await prisma.speedingIncident.findMany({
-    where: { organisationId: orgId, ...within('startedAt', windows) },
-    select: { vehicleId: true, startedAt: true },
+  // ── incidents, as the Driver conduct report counts them (definition 1) ───
+  // Read once, from the earliest day a panel needs (the period before, the
+  // trend line) to the period's end, and counted in memory for each.
+  const nowMs = now.getTime()
+  const reach = nowMs - DASHCAM_REACH_DAYS * DAY_MS
+  const trendSpan = trendWindow(to, now)
+  const readFrom = new Date(Math.min(prevWindows[0].from.getTime(), trendSpan.from, from.getTime()))
+  const harshRows = await prisma.notification.findMany({
+    where: { organisationId: orgId, alertType: { in: HARSH_TYPES }, occurredAt: { gte: readFrom, lt: to } },
+    select: { feedId: true, vehicleId: true, plate: true, occurredAt: true, alertType: true },
   })
-  const harsh = await prisma.notification.findMany({
-    where: { organisationId: orgId, ...within('occurredAt', windows), alertType: 'HARSH_ACCELERATION' },
-    select: { vehicleId: true, plate: true, occurredAt: true },
-  })
-  const alarms = await prisma.dashcamAlarm.findMany({
-    where: { organisationId: orgId, ...within('occurredAt', windows) },
-    select: { vehicleId: true, plate: true, occurredAt: true, label: true },
-  })
-
-  const breaches: Breach[] = []
-  const groupFor = (vehicleId: string | null, plate: string | null | undefined) =>
-    (vehicleId ? groupById.get(vehicleId) : null) ?? groupByPlate.get(plateKey(plate)) ?? null
-
-  for (const s of speeding) {
-    breaches.push({ at: s.startedAt, plate: '', group: groupFor(s.vehicleId, null), type: 'Overspeed' })
+  const harsh = harshRows.map((h) => ({
+    id: h.feedId, vehicleId: h.vehicleId, plate: h.plate, at: h.occurredAt.getTime(), alertType: h.alertType ?? '',
+  }))
+  // The dashcam alarms as the report reads them (getAlarms: the day cache,
+  // then the stored alarms), and only where it reads them: an organisation
+  // with cameras paired, from the reach on.
+  const cameras = await pairedCameraCount(orgId, null).catch(() => 0)
+  let alarms: CameraAlarm[] = []
+  let dashcamFailed = false
+  const alarmsFrom = Math.max(readFrom.getTime(), reach)
+  if (cameras > 0 && alarmsFrom < to.getTime()) {
+    const answer = await getAlarms(orgId, null, new Date(alarmsFrom).toISOString(), to.toISOString())
+      .catch(() => { dashcamFailed = true; return null })
+    alarms = (answer?.incidents ?? []).map((a) => ({
+      id: String(a.id), vehicleId: a.vehicleId ?? null, plate: a.plate ?? null,
+      at: Date.parse(String(a.occurredAt)), code: Number(a.code ?? 0),
+    }))
   }
-  for (const h of harsh) {
-    breaches.push({ at: h.occurredAt, plate: h.plate ?? '', group: groupFor(h.vehicleId, h.plate), type: 'Harsh acceleration' })
-  }
-  let deviceEvents = 0
-  let duplicates = 0
-  for (const a of alarms) {
-    // Definition 4 again: the dashcam feed is clean today, but it is the same
-    // class of table as the cases and costs nothing to guard.
-    if (a.plate && !ours(a.plate) && !groupById.has(a.vehicleId ?? '')) continue
-    const label = a.label ?? ''
-    if (DEVICE_EVENT.test(label)) { deviceEvents++; continue }
-    if (COUNTED_ELSEWHERE.test(label)) { duplicates++; continue }
-    const type = DASHCAM_TYPES[label.trim().toLowerCase()]
-    if (!type) continue
-    breaches.push({ at: a.occurredAt, plate: a.plate ?? '', group: groupFor(a.vehicleId, a.plate), type })
-  }
+  const loggedRows = await prisma.operatorIncident.findMany({
+    where: { organisationId: orgId, at: { gte: readFrom, lt: to } },
+    select: { id: true, vehicleId: true, plate: true, at: true, kind: true },
+  })
+  const logged = loggedRows.map((e) => ({ id: e.id, vehicleId: e.vehicleId, plate: e.plate, at: e.at.getTime(), kind: e.kind }))
+  // Harsh cornering only over a day or less, as the report reads it
+  const oneDay = to.getTime() - from.getTime() <= CORNER_MAX_MS
+  const corners = oneDay ? await cornersIn(orgId, from.getTime(), to.getTime(), nowMs) : null
+  const prevCorners = oneDay
+    ? await cornersIn(orgId, prevWindows[0].from.getTime(), prevWindows[prevWindows.length - 1].to.getTime(), nowMs)
+    : null
 
-  // The previous period, counted the SAME way rather than scaled. The
-  // prototype approximated it and had to say so on the page; three counts
-  // make the comparison exact.
-  const prevSpeeding = await prisma.speedingIncident.count({
-    where: { organisationId: orgId, ...within('startedAt', prevWindows) },
-  })
-  const prevHarsh = await prisma.notification.count({
-    where: { organisationId: orgId, ...within('occurredAt', prevWindows), alertType: 'HARSH_ACCELERATION' },
-  })
-  const prevAlarms = await prisma.dashcamAlarm.count({
-    where: { organisationId: orgId, ...within('occurredAt', prevWindows), label: { in: Object.keys(DASHCAM_TYPES).map(titleCase) } },
-  })
+  const asMs = (ws: Window[]) => ws.map((w) => ({ from: w.from.getTime(), to: w.to.getTime() }))
+  const rows = countIncidents(units, { harsh, alarms, logged, corners }, asMs(windows), reach)
+  const counted = tallyRows(rows)
+  // The period before, counted the same way, where the two are alike. One
+  // that began before the dashcam's reach has lost its seatbelt, phone and
+  // cover counts: the change would be the reach, not the drivers.
+  const comparable = cameras === 0 || prevWindows[0].from.getTime() >= reach
+  const breachesPrev = comparable
+    ? tallyRows(countIncidents(units, { harsh, alarms, logged, corners: prevCorners }, asMs(prevWindows), reach)).total
+    : null
+  const trendRows = countIncidents(units, { harsh, alarms, logged, corners: null }, [trendSpan], reach)
+  const incidentsByGroup = new Map<string, number>()
+  for (const r of rows) {
+    const g = groupByUnit.get(r.unit.key)
+    if (g) incidentsByGroup.set(g, (incidentsByGroup.get(g) ?? 0) + r.total)
+  }
+  const untypedAlarms = alarms.filter((a) => !a.code && a.at >= reach &&
+    windows.some((w) => a.at >= w.from.getTime() && a.at < w.to.getTime())).length
 
-  // ── cases: ninety days, scoped and regrouped (definitions 4 and 5) ───────
+  // ── cases: ninety days of them, by their day, scoped and regrouped
+  // (definitions 2, 4 and 5) ────────────────────────────────────────────────
+  const firstDay = fleetDay(from)
+  const lastDay = fleetDay(new Date(to.getTime() - 1))
+  const picked = dates ? new Set(dates) : null
+  /** The report's periodCases: a case is in the period when its fleet day is. */
+  const dayInPeriod = (d: string) => (picked ? picked.has(d) : d >= firstDay && d <= lastDay)
   const rawCases = await prisma.driverConductCase.findMany({
-    where: { organisationId: orgId, openedAt: { gte: ninetyFrom, lt: to } },
-    select: { plate: true, driver: true, openedAt: true, status: true, action: true, actedAt: true, note: true, feedbackBy: true },
+    where: { organisationId: orgId, day: { gte: fleetDay(ninetyFrom), lte: lastDay } },
+    select: {
+      day: true, unitKey: true, plate: true, driver: true, openedAt: true, status: true,
+      action: true, actedAt: true, note: true, feedbackBy: true,
+    },
   })
-  const casesOnOtherFleets = rawCases.filter((c) => !ours(c.plate)).length
+  const casesOnOtherFleets = rawCases.filter((c) => dayInPeriod(c.day) && !ours(c)).length
   const cases90: ScopedCase[] = rawCases
-    .filter((c) => ours(c.plate))
+    .filter(ours)
     .map((c) => ({
+      day: c.day,
       plate: c.plate,
-      group: groupByPlate.get(plateKey(c.plate)) ?? null,
+      group: groupByUnit.get(c.unitKey) ?? null,
       driver: (c.driver ?? '').trim(),
       openedAt: c.openedAt,
       status: c.status,
@@ -422,8 +462,8 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
       note: (c.note ?? '').trim(),
       feedbackBy: (c.feedbackBy ?? '').trim(),
     }))
-  const cases30 = cases90.filter((c) => c.openedAt >= thirtyFrom)
-  const cases = cases90.filter((c) => inPeriod(c.openedAt))
+  const cases30 = cases90.filter((c) => c.day >= fleetDay(thirtyFrom))
+  const cases = cases90.filter((c) => dayInPeriod(c.day))
 
   const closed = cases.filter((c) => c.status === 'done')
   const dismissed = closed.filter((c) => NO_ACTION.test(c.action ?? ''))
@@ -452,43 +492,22 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
   }
 
   // ── the daily series behind the trend line ───────────────────────────────
-  // Whole fleet days only. The prototype first drew the trailing 7 days and
-  // the line always fell at the right-hand end, because the first and last
-  // days of the window were partial.
-  // A period in the past ends its line on its own last day.
-  const trendTo = new Date(`${fleetDay(new Date(Math.min(now.getTime() - 1, to.getTime() + DAY_MS - 1)))}T00:00:00.000Z`)
-  const trendFrom = new Date(trendTo.getTime() - TREND_DAYS * DAY_MS)
-  const dailyRows = await prisma.$queryRaw<Array<{ day: Date; breaches: bigint }>>`
-    SELECT day, sum(c) AS breaches FROM (
-      SELECT ((started_at + interval '3 hours')::date) AS day, count(*) AS c
-        FROM speeding_incidents
-       WHERE organisation_id = ${orgId} AND started_at >= ${trendFrom} AND started_at < ${trendTo}
-       GROUP BY 1
-      UNION ALL
-      SELECT ((occurred_at + interval '3 hours')::date), count(*)
-        FROM notifications
-       WHERE organisation_id = ${orgId} AND alert_type = 'HARSH_ACCELERATION'
-         AND occurred_at >= ${trendFrom} AND occurred_at < ${trendTo}
-       GROUP BY 1
-      UNION ALL
-      SELECT ((occurred_at + interval '3 hours')::date), count(*)
-        FROM dashcam_alarms
-       WHERE organisation_id = ${orgId} AND label IN ('Harsh turn', 'No seat belt', 'Phone call')
-         AND occurred_at >= ${trendFrom} AND occurred_at < ${trendTo}
-       GROUP BY 1
-    ) t GROUP BY day ORDER BY day`
-  const daily = withMovingAverage(dailyRows.map((r) => ({
-    day: typeof r.day === 'string' ? r.day : fleetDay(new Date(r.day)),
-    breaches: Number(r.breaches),
-  })))
+  // Whole fleet days only: the prototype drew the trailing days and the line
+  // always fell at the right-hand end, because the last day was partial. A
+  // period in the past ends its line on its own last day. Counted as the
+  // period is, from the records read above.
+  const daily = withMovingAverage(dailySeries(trendRows, trendSpan))
 
-  // ── four-week trend of cases raised and actioned ─────────────────────────
-  // Counted from the scoped cases already in memory, not re-queried.
+  // ── four-period trend of cases raised and actioned ───────────────────────
+  // Counted from the scoped cases already in memory, not re-queried; a case
+  // falls in the period its day does, as in the period itself.
   const trend = []
   for (let w = 3; w >= 0; w--) {
     const wTo = new Date(to.getTime() - w * spanMs)
     const wFrom = new Date(wTo.getTime() - spanMs)
-    const inWeek = cases90.filter((c) => c.openedAt >= wFrom && c.openedAt < wTo)
+    const a = fleetDay(wFrom)
+    const b = fleetDay(new Date(wTo.getTime() - 1))
+    const inWeek = cases90.filter((c) => c.day >= a && c.day <= b)
     trend.push({
       from: wFrom.toISOString(),
       to: wTo.toISOString(),
@@ -502,6 +521,11 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
       from: from.toISOString(), to: to.toISOString(), days, dates,
       builtAt: now.toISOString(),
       organisation: { id: org.id, name: org.name },
+      // As the report says it: before the reach only what operators logged counts
+      dashcamFrom: cameras > 0 && from.getTime() < reach ? new Date(reach).toISOString() : null,
+      cornerCounted: oneDay,
+      dashcams: cameras > 0,
+      dashcamFailed,
     },
     coverage: {
       activeUnits: vehicles.length,
@@ -512,8 +536,10 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
         [g, { active, reporting: reportingByGroup.get(g) ?? 0 }])),
     },
     kpis: {
-      breaches: breaches.length,
-      breachesPrev: prevSpeeding + prevHarsh + prevAlarms,
+      breaches: counted.total,
+      breachesPrev,
+      vehicles: counted.vehicles,
+      logged: counted.logged,
       cases: cases.length,
       acted: acted.length,
       dismissed: dismissed.length,
@@ -521,11 +547,11 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
       overdue: overdue.length,
       repeatOffenders: repeatOffenders(cases30).length,
       km: Math.round(km),
-      ratePer1000: km > 0 ? Number(((breaches.length / km) * 1000).toFixed(2)) : null,
+      ratePer1000: km > 0 ? Number(((counted.total / km) * 1000).toFixed(2)) : null,
       actionRate: pct(acted.length, cases.length),
     },
-    breachesByType: tally(breaches, (b) => b.type).map(([type, count]) => ({ type, count })),
-    groups: groupCards({ activeByGroup, reportingByGroup, breaches, cases, kmByGroup, now }),
+    breachesByType: counted.byKind.map(({ type, count, vehicles: v }) => ({ type, count, vehicles: v })),
+    groups: groupCards({ activeByGroup, reportingByGroup, incidentsByGroup, cases, kmByGroup, now }),
     handling: {
       targetHours: FIRST_ACTION_HOURS,
       overdueHours: OVERDUE_HOURS,
@@ -545,17 +571,41 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
     integrity: {
       casesWithoutDriver: cases.filter((c) => !c.driver).length,
       casesOnOtherFleets,
-      deviceEvents,
-      duplicates,
+      untypedAlarms,
     },
   }
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 
-/** "harsh turn" → "Harsh turn", the spelling the dashcam feed stores. */
-function titleCase (s: string): string {
-  return s.charAt(0).toUpperCase() + s.slice(1)
+/**
+ * The whole fleet days behind the trend line: TREND_DAYS of them, ending with
+ * the period's last whole day. A period that runs to now ends its line
+ * yesterday: today is not over.
+ */
+export function trendWindow (to: Date, now: Date): { from: number; to: number } {
+  const end = to.getTime() < now.getTime() ? to.getTime() : dayStart(fleetDay(now)).getTime()
+  return { from: end - TREND_DAYS * DAY_MS, to: end }
+}
+
+/** Incidents per fleet day over the trend window, from the rows' own days, a day with none at 0. */
+function dailySeries (rows: UnitRow[], span: { from: number; to: number }) {
+  const per = new Map<string, number>()
+  for (const r of rows) for (const [d, n] of r.days) per.set(d, (per.get(d) ?? 0) + n)
+  const out: Array<{ day: string; breaches: number }> = []
+  for (let t = span.from; t < span.to; t += DAY_MS) {
+    const day = fleetDayKey(t)
+    out.push({ day, breaches: per.get(day) ?? 0 })
+  }
+  return out
+}
+
+/** Harsh cornering over [from, to), as the report reads it for a day or less: none when it cannot be read. */
+async function cornersIn (orgId: string, from: number, to: number, now: number): Promise<CornerEvent[]> {
+  const r = await getMovementEvents(orgId, { from, to, kinds: ['cornering'] }, null, now, { places: false }).catch(() => null)
+  return (r?.events ?? [])
+    .filter((e) => e.kind === 'cornering' && Number.isFinite(e.at))
+    .map((e) => ({ vehicleId: e.vehicleId, plate: e.plate, at: e.at }))
 }
 
 function tally<T> (rows: T[], key: (r: T) => string): Array<[string, number]> {
@@ -579,12 +629,12 @@ function withMovingAverage (rows: Array<{ day: string; breaches: number }>) {
 function groupCards (input: {
   activeByGroup: Map<string, number>
   reportingByGroup: Map<string, number>
-  breaches: Breach[]
+  incidentsByGroup: Map<string, number>
   cases: ScopedCase[]
   kmByGroup: Map<string, number>
   now: Date
 }) {
-  const { activeByGroup, reportingByGroup, breaches, cases, kmByGroup, now } = input
+  const { activeByGroup, reportingByGroup, incidentsByGroup, cases, kmByGroup, now } = input
   return [...activeByGroup.keys()].map((group) => {
     const gc = cases.filter((c) => c.group === group)
     const closed = gc.filter((c) => c.status === 'done')
@@ -592,7 +642,7 @@ function groupCards (input: {
     const dismissed = closed.filter((c) => NO_ACTION.test(c.action ?? ''))
     const open = gc.filter((c) => c.status !== 'done')
     const gkm = kmByGroup.get(group) ?? null
-    const count = breaches.filter((b) => b.group === group).length
+    const count = incidentsByGroup.get(group) ?? 0
     const late = (c: ScopedCase) => (now.getTime() - c.openedAt.getTime()) / 3_600_000 > OVERDUE_HOURS
     const done = gc.filter((c) => c.status === 'done')
     return {
