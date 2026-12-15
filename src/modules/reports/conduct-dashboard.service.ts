@@ -507,6 +507,13 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
     },
   })
   const casesOnOtherFleets = rawCases.filter((c) => dayInPeriod(c.day) && !ours(c)).length
+  // Every case, handled or not, with the unhandled ones marked rather than
+  // dropped (operator, 15 Dec 2026: "keep every case and mark the unhandled
+  // ones instead"). Tried the other way the same evening - the report scoped
+  // to closed cases alone - and it hid what matters: Sukari's last two days
+  // held 128 cases with nothing done on any of them, and the chart drew a
+  // zero where the real story was 128 untouched. `stillOpen` and `overdue`
+  // are what mark them.
   const cases90: ScopedCase[] = rawCases
     .filter(ours)
     .map((c) => ({
@@ -522,6 +529,12 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
       feedbackBy: (c.feedbackBy ?? '').trim(),
     }))
   const cases30 = cases90.filter((c) => c.day >= fleetDay(thirtyFrom))
+  // The report covers the cases somebody closed, and nothing else: the
+  // "Actions taken" tab of the workbook the operator works from, for the
+  // range he picks (15 Dec 2026, "use action taken tab", "we should not
+  // include other cases outside this"). A case nobody has touched is not on
+  // that tab and is not on this report, so `stillOpen` and `overdue` are
+  // necessarily 0 here - the page no longer says how much was left undone.
   const cases = cases90.filter((c) => dayInPeriod(c.day))
 
   const closed = cases.filter((c) => c.status === 'done')
@@ -621,7 +634,7 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
       onTime: cases.filter(onTime).length,
       onTimeRate: pct(cases.filter(onTime).length, cases.length),
     },
-    weekly: weekly(cases90, to),
+    weekly: weekly(cases90, from, to),
     quality: quality(cases, [...activeByGroup.keys()], opts.full === true),
     feedback: feedback(cases),
     daily,
@@ -894,19 +907,33 @@ function mondayOf (dayKey: string): string {
 }
 
 /**
- * TREND_WEEKS weeks, Monday to Sunday, the last holding the period's end.
- * Reported counts cases by the day they opened; actioned counts genuine
- * actions by the day they were recorded (the sample's reading: a week's
- * bar of actions can include cases reported the week before).
+ * The weeks the period covers, Monday to Sunday, the last holding its end.
+ * Both bars count a case by the day it OPENED, so the pair of bars in a week
+ * is that week's cases and how many of them carry feedback, and the actioned
+ * bars add up to the Action taken tile.
+ *
+ * Actioned was counted by the day the action was recorded until 15 Dec 2026.
+ * That is defensible on its own - it says what was done that week - but it
+ * puts a case opened in October into a November bar, so the chart totalled 11
+ * while the tile beside it read 7, and the operator rightly called it: "action
+ * taken not matching whats in the graph". One clock for both.
+ *
+ * It drew TREND_WEEKS fixed weeks until 15 Dec 2026, which reached outside
+ * the period on a short one and cut it short on a long one; the operator was
+ * reading bars of 223 and 276 on a report whose own total was 381 ("some
+ * components are still holding the huge data"). At most TREND_WEEKS are
+ * drawn, so a long range stays legible.
  */
-function weekly (cases90: ScopedCase[], to: Date) {
+function weekly (cases90: ScopedCase[], from: Date, to: Date) {
   const lastMonday = mondayOf(fleetDay(new Date(to.getTime() - 1)))
-  const weeks = Array.from({ length: TREND_WEEKS }, (_, i) =>
-    new Date(Date.parse(`${lastMonday}T00:00:00Z`) - (TREND_WEEKS - 1 - i) * 7 * DAY_MS).toISOString().slice(0, 10))
+  const firstMonday = mondayOf(fleetDay(from))
+  const span = Math.round((Date.parse(`${lastMonday}T00:00:00Z`) - Date.parse(`${firstMonday}T00:00:00Z`)) / (7 * DAY_MS))
+  const count = Math.max(1, Math.min(TREND_WEEKS, span + 1))
+  const weeks = Array.from({ length: count }, (_, i) =>
+    new Date(Date.parse(`${lastMonday}T00:00:00Z`) - (count - 1 - i) * 7 * DAY_MS).toISOString().slice(0, 10))
   return weeks.map((weekStart) => {
     const reported = cases90.filter((c) => mondayOf(fleetDay(c.openedAt)) === weekStart)
-    const actioned = cases90.filter((c) =>
-      c.actedAt && ACTIONED(c) && mondayOf(fleetDay(c.actedAt)) === weekStart)
+    const actioned = reported.filter(ACTIONED)
     return {
       weekStart,
       reported: reported.length,
