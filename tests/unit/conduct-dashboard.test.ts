@@ -376,6 +376,18 @@ describe('handling, as the operator\'s sample reads it (15 Dec 2026)', () => {
       ['Blank action note', 'Closed with no action', 'No action, no reason given', 'Vague action note'])
   })
 
+  it('lists the most recent 50 flagged cases, and every one when asked for the whole list', async () => {
+    world({
+      vehicles: [vehicle('KDX 131Y')],
+      cases: Array.from({ length: 55 }, () => openCase({ status: 'done', action: null, actedAt: hoursAgo(1) })),
+    })
+    const d = await getConductDashboard(ORG, 7)
+    expect(d.quality.flagged).toBe(55)
+    expect(d.quality.events).toHaveLength(50)
+    const all = await getConductDashboard(ORG, 7, { full: true })
+    expect(all.quality.events).toHaveLength(55)
+  })
+
   it('counts who gave the feedback, whatever the case they typed it in', async () => {
     world({
       vehicles: [vehicle('KDX 131Y')],

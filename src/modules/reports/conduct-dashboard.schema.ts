@@ -31,6 +31,8 @@ export const conductDashboardQuerySchema = z.object({
     .transform((s) => [...new Set(s.split(',').map((x) => x.trim()).filter(Boolean))].sort())
     .refine((ds) => ds.length > 0 && ds.every(realDay), 'dates must be days, YYYY-MM-DD, separated by commas')
     .optional(),
+  /** Every row of every list, for the whole-list report: ?full=1. */
+  full: z.enum(['1', 'true', '0', 'false']).optional().transform((v) => v === '1' || v === 'true'),
 }).superRefine((q, ctx) => {
   const today = todayKey()
   if ((q.from == null) !== (q.to == null)) {
