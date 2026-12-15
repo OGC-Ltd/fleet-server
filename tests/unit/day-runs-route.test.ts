@@ -19,8 +19,11 @@ const daySeries = vi.fn(async (_v: string, _o: string, q: { day?: string }) => (
 }))
 // A unit whose org would draw a limit at each reading: the run leaves them out (`limitsLeftOut`)
 let limited = false
+// A unit whose day stored no supply voltage (before 13 Oct 2026, or no voltage sensor)
+let noVolts = false
 const readDay = vi.fn(async (v: string, o: string, q: { day?: string }, _db?: unknown, opts = { limits: true }) => {
-  const data = await daySeries(v, o, q)
+  const read = await daySeries(v, o, q)
+  const data = noVolts ? { ...read, vext: [null, null], vint: [null, null] } : read
   return { data: limited && opts.limits ? { ...data, lim: data.t.map(() => 60) } : data, limitsLeftOut: limited && !opts.limits }
 })
 vi.mock('../../src/modules/telemetry/telemetry.service.js', () => ({
@@ -52,7 +55,7 @@ async function call(handler: typeof getVehicleDayRunHandler, query: Record<strin
 }
 const run = (from: string, to: string, orgId?: string) => call(getVehicleDayRunHandler, { from, to }, orgId)
 
-beforeEach(() => { cache._clearDayMemory(); daySeries.mockClear(); exists.mockClear(); readDay.mockClear(); limited = false })
+beforeEach(() => { cache._clearDayMemory(); daySeries.mockClear(); exists.mockClear(); readDay.mockClear(); limited = false; noVolts = false })
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }))
 
 describe('a run of days', () => {
@@ -121,6 +124,22 @@ describe('a run of days', () => {
     const again = await run('2026-08-10', '2026-08-10')
     expect(daySeries).not.toHaveBeenCalled()
     expect((again.body!.data['days'] as Array<Record<string, unknown>>)[0]['lim']).toEqual([60, 60])
+  })
+
+  it('keeps a day with no voltages bare, so runs read it once and the day route still fills it from Wialon', async () => {
+    noVolts = true
+    const r = await run('2026-07-20', '2026-07-21')
+    await new Promise((res) => setTimeout(res, 50))
+    const r2 = await run('2026-07-20', '2026-07-21')
+    expect(daySeries).toHaveBeenCalledTimes(2)
+    expect(r2.body!.data['days']).toEqual(r.body!.data['days'])
+    expect(fs.existsSync(path.join(dir, 'veh1', '2026-07-20.v3.bare.json.gz'))).toBe(true)
+    expect(fs.existsSync(path.join(dir, 'veh1', '2026-07-20.v3.json.gz'))).toBe(false)
+    // the day route takes no bare day, and keeps none without voltages
+    daySeries.mockClear()
+    await call(getVehicleDaySeriesHandler, { day: '2026-07-20' })
+    expect(daySeries).toHaveBeenCalledTimes(1)
+    expect(fs.existsSync(path.join(dir, 'veh1', '2026-07-20.v3.json.gz'))).toBe(false)
   })
 
   it('takes 1 to 31 days, forwards only', () => {

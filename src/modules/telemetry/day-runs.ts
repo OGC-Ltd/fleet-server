@@ -64,7 +64,12 @@ async function dayJson(vehicleId: string, orgId: string, day: string, now: numbe
   // read every busy unit-day of a limit org from the database again (~5 s each, cold).
   const { data, limitsLeftOut } = await readVehicleDaySeries(vehicleId, orgId, { day }, undefined, { limits: false })
   const json = JSON.stringify(data)
-  if (finished && data.complete && !data.truncated && hasVoltages(data)) void keepDay(vehicleId, day, json, now, limitsLeftOut ? 'bare' : 'full')
+  // A day with no supply voltages is kept bare too: the day route and the Fuel Report read only
+  // full days, so they still fill its voltages from Wialon first. Until 15 Dec 2026 such a day (any
+  // day before 13 Oct, or a unit with no voltage stored) was never kept and every run read it again.
+  if (finished && data.complete && !data.truncated) {
+    void keepDay(vehicleId, day, json, now, limitsLeftOut || !hasVoltages(data) ? 'bare' : 'full')
+  }
   return { json, complete: data.complete }
 }
 
