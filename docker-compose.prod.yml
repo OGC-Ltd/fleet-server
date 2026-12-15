@@ -79,7 +79,7 @@ services:
       - "127.0.0.1:${SERVER_HOST_PORT:-3001}:3000"
     # Uses about 1.1 GB. Swap stays allowed (Docker's default, 2x the limit):
     # a hard cut would OOM-kill it. 2048m since 26 Nov 2026: report PDFs are
-    # drawn on a worker thread (lib/offload) whose heap is outside the 1024 MB
+    # drawn on a worker thread (lib/offload) whose heap is outside the flag's
     # above, capped at REPORT_RENDER_THREAD_MB; the largest drawing took ~450 MB.
     # The report worker's limit came down to make room on the 3.8 GB box.
     # 4096m since 15 Dec 2026: the box has more memory, 2 GB of it given here.
