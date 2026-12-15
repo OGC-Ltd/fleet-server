@@ -334,3 +334,80 @@ describe("an organisation's own prime-mover list", () => {
     expect(d.groups.map((g) => g.group).sort()).toEqual(['Prime Movers', 'Trucks'])
   })
 })
+
+describe('handling, as the operator\'s sample reads it (15 Dec 2026)', () => {
+  it('measures time to first action, on time within 24 h, and the status matrix per group', async () => {
+    world({
+      vehicles: [vehicle('KDX 131Y')],
+      cases: [
+        // acted after 2 h: closed on time
+        openCase({ openedAt: hoursAgo(50), status: 'done', action: 'Verbal warning', actedAt: hoursAgo(48), note: 'Warned at the gate' }),
+        // acted after 30 h: closed late
+        openCase({ openedAt: hoursAgo(80), status: 'done', action: 'Driver called', actedAt: hoursAgo(50), note: 'Called, he agreed' }),
+        // open 10 h: within target; open 60 h: overdue
+        openCase({ openedAt: hoursAgo(10) }),
+        openCase({ openedAt: hoursAgo(60) }),
+      ],
+    })
+    const d = await getConductDashboard(ORG, 7)
+    expect(d.handling.medianFirstActionHours).toBe(16)
+    expect(d.handling.onTime).toBe(1)
+    expect(d.handling.onTimeRate).toBe(25)
+    expect(d.groups[0]).toMatchObject({ closedOnTime: 1, closedLate: 1, openWithin: 1, overdue: 1, open: 2, onTimeRate: 25, medianHours: 16 })
+  })
+
+  it('flags closed cases whose record says too little, one issue each', async () => {
+    world({
+      vehicles: [vehicle('KDX 131Y')],
+      cases: [
+        openCase({ status: 'done', action: null, actedAt: hoursAgo(1) }),
+        openCase({ status: 'done', action: 'No action needed', actedAt: hoursAgo(1) }),
+        openCase({ status: 'done', action: 'No action needed', actedAt: hoursAgo(1), note: 'Camera fault, not the driver' }),
+        openCase({ status: 'done', action: 'Verbal warning', actedAt: hoursAgo(1) }),
+        openCase({ status: 'done', action: 'Verbal warning', actedAt: hoursAgo(1), note: 'ok' }),
+        openCase({ status: 'done', action: 'Verbal warning', actedAt: hoursAgo(1), note: 'Warned about the phone' }),
+        openCase(),
+      ],
+    })
+    const d = await getConductDashboard(ORG, 7)
+    expect(d.quality.flagged).toBe(4)
+    expect(d.quality.byGroup).toEqual([{ group: 'Trucks', blank: 1, vague: 1, closedNoAction: 1, noReason: 1, flagged: 4, cases: 7, share: 57 }])
+    expect(d.quality.events.map((e) => e.issue).sort()).toEqual(
+      ['Blank action note', 'Closed with no action', 'No action, no reason given', 'Vague action note'])
+  })
+
+  it('counts who gave the feedback, whatever the case they typed it in', async () => {
+    world({
+      vehicles: [vehicle('KDX 131Y')],
+      cases: [
+        openCase({ status: 'done', action: 'Driver called', actedAt: hoursAgo(3), feedbackBy: 'Site Manager' }),
+        openCase({ status: 'done', action: 'Driver called', actedAt: hoursAgo(1), feedbackBy: 'site manager' }),
+        openCase({ status: 'done', action: 'Driver called', actedAt: hoursAgo(2), feedbackBy: 'Osoobra' }),
+      ],
+    })
+    const d = await getConductDashboard(ORG, 7)
+    expect(d.feedback.map((f) => [f.name, f.cases])).toEqual([['Site Manager', 2], ['Osoobra', 1]])
+  })
+
+  it('gives eight Monday weeks, the last holding today', async () => {
+    world({ vehicles: [vehicle('KDX 131Y')], cases: [openCase({ openedAt: hoursAgo(1) })] })
+    const d = await getConductDashboard(ORG, 7)
+    expect(d.weekly).toHaveLength(8)
+    expect(d.weekly.every((w) => new Date(`${w.weekStart}T00:00:00Z`).getUTCDay() === 1)).toBe(true)
+    expect(d.weekly[7].reported).toBe(1)
+  })
+
+  it('names a repeat offender\'s last action and most recent case', async () => {
+    world({
+      vehicles: [vehicle('KDX 131Y')],
+      cases: [
+        openCase({ driver: 'ALICE', openedAt: daysAgo(3), status: 'done', action: 'Verbal warning', actedAt: daysAgo(3) }),
+        openCase({ driver: 'ALICE', openedAt: daysAgo(2), status: 'done', action: 'Driver called', actedAt: daysAgo(2) }),
+        openCase({ driver: 'ALICE', openedAt: daysAgo(1) }),
+      ],
+    })
+    const d = await getConductDashboard(ORG, 7)
+    expect(d.repeatOffenders[0]).toMatchObject({ driver: 'ALICE', lastAction: 'Driver called', open: 1 })
+    expect(d.repeatOffenders[0].mostRecent).toBe(daysAgo(1).toISOString().slice(0, 13) + d.repeatOffenders[0].mostRecent.slice(13))
+  })
+})
