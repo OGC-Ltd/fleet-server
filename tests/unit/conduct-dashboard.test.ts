@@ -19,15 +19,24 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { vi } from 'vitest'
 
 vi.mock('../../src/lib/prisma.js')
+vi.mock('../../src/modules/dashcam/dashcam.service.js', () => ({ getAlarms: vi.fn(), pairedCameraCount: vi.fn() }))
+vi.mock('../../src/modules/reports/movement-events.service.js', () => ({ getMovementEvents: vi.fn() }))
 
 import { prismaMock } from '../helpers/prisma.mock.js'
-const { getConductDashboard, OVERDUE_HOURS, OBSERVE_DAYS } =
+const dashcam = await import('../../src/modules/dashcam/dashcam.service.js')
+const movements = await import('../../src/modules/reports/movement-events.service.js')
+const { getConductDashboard, OVERDUE_HOURS, OBSERVE_DAYS, TREND_DAYS } =
   await import('../../src/modules/reports/conduct-dashboard.service.js')
 
 const ORG = 'org_sukari'
 const DAY = 86_400_000
 const hoursAgo = (h: number) => new Date(Date.now() - h * 3_600_000)
 const daysAgo = (n: number) => new Date(Date.now() - n * DAY)
+/** The Nairobi day an instant falls on, as a case records it. */
+const fleetDayOf = (d: Date) => new Date(d.getTime() + 3 * 3_600_000).toISOString().slice(0, 10)
+/** Midnight in Nairobi at the start of today, and `h` hours into the day `n` days before it. */
+const todayStart = () => Date.parse(`${fleetDayOf(new Date())}T00:00:00+03:00`)
+const dayAt = (n: number, h = 12) => new Date(todayStart() - n * DAY + h * 3_600_000)
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -37,88 +46,221 @@ const vehicle = (plate: string, vehicleType = 'TRUCK') =>
 interface World {
   vehicles?: Array<{ id: string; name: string; registrationPlate: string; vehicleType: string }>
   reporting?: string[]
-  speeding?: Array<{ vehicleId: string; startedAt: Date }>
-  harsh?: Array<{ vehicleId: string; plate: string; occurredAt: Date }>
-  alarms?: Array<{ vehicleId: string; plate: string; occurredAt: Date; label: string }>
+  /** Harsh driving notifications. */
+  harsh?: Array<{ vehicleId: string; occurredAt: Date; alertType?: string; feedId?: string }>
+  /** Dashcams paired in the organisation; by default one when there are alarms. */
+  cameras?: number
+  alarms?: Array<{ vehicleId: string; occurredAt: Date; code: number }>
+  /** Incidents operators logged by hand. */
+  logged?: Array<{ vehicleId: string; at: Date; kind: string }>
+  corners?: Array<{ vehicleId: string; at: Date }>
   cases?: Array<Record<string, unknown>>
-  prevCounts?: number[]
   trips?: Array<{ vehicleId: string; _sum: { mileageKm: number | null } }>
-  daily?: Array<{ day: string; breaches: bigint }>
 }
 
 /** Stand the whole world up: one organisation, its fleet, its events. */
 function world (w: World) {
   ;(prismaMock.organisation.findUnique as any).mockResolvedValue({ id: ORG, code: 'SUKARI', name: 'Sukari Industries Limited' })
   ;(prismaMock.vehicle.findMany as any).mockResolvedValue(w.vehicles ?? [])
-  ;(prismaMock.speedingIncident.findMany as any).mockResolvedValue(w.speeding ?? [])
-  ;(prismaMock.notification.findMany as any).mockResolvedValue(w.harsh ?? [])
-  ;(prismaMock.dashcamAlarm.findMany as any).mockResolvedValue(w.alarms ?? [])
+  ;(prismaMock.notification.findMany as any).mockResolvedValue((w.harsh ?? []).map((h, i) => ({
+    feedId: h.feedId ?? `feed_${i}`, vehicleId: h.vehicleId, plate: null, occurredAt: h.occurredAt,
+    alertType: h.alertType ?? 'HARSH_ACCELERATION',
+  })))
+  ;(dashcam.pairedCameraCount as any).mockResolvedValue(w.cameras ?? (w.alarms?.length ? 1 : 0))
+  ;(dashcam.getAlarms as any).mockResolvedValue({
+    incidents: (w.alarms ?? []).map((a, i) => ({
+      id: `alarm_${i}`, code: a.code, vehicleId: a.vehicleId, plate: null, occurredAt: a.occurredAt.toISOString(),
+    })),
+    cameras: 1, partial: false, stale: false, untyped: 0,
+  })
+  ;(prismaMock.operatorIncident.findMany as any).mockResolvedValue((w.logged ?? []).map((e, i) => ({
+    id: `entry_${i}`, vehicleId: e.vehicleId, plate: null, at: e.at, kind: e.kind,
+  })))
+  ;(movements.getMovementEvents as any).mockResolvedValue({
+    events: (w.corners ?? []).map((c) => ({ kind: 'cornering', vehicleId: c.vehicleId, plate: null, at: c.at.getTime() })),
+    notes: [],
+  })
   ;(prismaMock.driverConductCase.findMany as any).mockResolvedValue(w.cases ?? [])
   ;(prismaMock.trip.groupBy as any).mockResolvedValue(w.trips ?? [])
 
-  const counts = w.prevCounts ?? [0, 0, 0]
-  ;(prismaMock.speedingIncident.count as any).mockResolvedValue(counts[0])
-  ;(prismaMock.notification.count as any).mockResolvedValue(counts[1])
-  ;(prismaMock.dashcamAlarm.count as any).mockResolvedValue(counts[2])
-
-  // Three raw queries in order: units reporting now, units reporting before,
-  // then the daily series.
+  // Two raw queries in order: units reporting now, then units reporting before.
   ;(prismaMock.$queryRaw as any)
     .mockResolvedValueOnce((w.reporting ?? []).map((id) => ({ vehicle_id: id })))
     .mockResolvedValueOnce([{ units: BigInt(0) }])
-    .mockResolvedValueOnce(w.daily ?? [])
 }
 
-const openCase = (over: Record<string, unknown> = {}) => ({
-  plate: 'KDX 131Y', driver: 'JOHN DOE', openedAt: hoursAgo(1),
-  status: 'pending', action: null, actedAt: null, ...over,
-})
+/** A follow-up case as the report stores it: about one truck ("<unit key>|<day>") on one day. */
+const openCase = (over: Record<string, unknown> = {}) => {
+  const c = { plate: 'KDX 131Y', driver: 'JOHN DOE', openedAt: hoursAgo(1), status: 'pending', action: null, actedAt: null, ...over }
+  return { day: fleetDayOf(c.openedAt as Date), unitKey: String(c.plate).toUpperCase().replace(/[^A-Z0-9]/g, ''), ...c }
+}
 
 beforeEach(() => { vi.clearAllMocks() })
 
-describe('what counts as a breach', () => {
-  it('does not count a dashcam wake-up or a lost SIM as a driver doing something', async () => {
+describe('incidents, counted as the Driver conduct report counts them', () => {
+  it('counts the six kinds from the report\'s own sources, and nothing else', async () => {
     world({
-      vehicles: [vehicle('KDX 131Y')],
+      vehicles: [vehicle('KDX 131Y'), vehicle('KDX 132Y')],
+      harsh: [
+        { vehicleId: 'v_KDX131Y', occurredAt: hoursAgo(2) },
+        { vehicleId: 'v_KDX131Y', occurredAt: hoursAgo(3), alertType: 'HARSH_BRAKING' },
+        { vehicleId: 'v_KDX132Y', occurredAt: hoursAgo(4), alertType: 'HARSH_BRAKING' },
+      ],
       alarms: [
-        { vehicleId: 'v_KDX131Y', plate: 'KDX 131Y', occurredAt: hoursAgo(2), label: 'Wake-up: wake on Collision' },
-        { vehicleId: 'v_KDX131Y', plate: 'KDX 131Y', occurredAt: hoursAgo(3), label: 'SIM Card Lost' },
-        { vehicleId: 'v_KDX131Y', plate: 'KDX 131Y', occurredAt: hoursAgo(4), label: '' },
-        { vehicleId: 'v_KDX131Y', plate: 'KDX 131Y', occurredAt: hoursAgo(5), label: 'Harsh turn' },
+        { vehicleId: 'v_KDX131Y', occurredAt: hoursAgo(5), code: 125 },   // no seatbelt
+        { vehicleId: 'v_KDX131Y', occurredAt: hoursAgo(6), code: 116 },   // on phone
+        { vehicleId: 'v_KDX132Y', occurredAt: hoursAgo(7), code: 123 },   // camera covered
+        { vehicleId: 'v_KDX132Y', occurredAt: hoursAgo(8), code: 0 },     // no type: not counted
       ],
     })
     const d = await getConductDashboard(ORG, 7)
-    expect(d.kpis.breaches).toBe(1)
-    expect(d.integrity.deviceEvents).toBe(3)
+    expect(d.kpis.breaches).toBe(6)
+    expect(d.kpis.vehicles).toBe(2)
+    expect(d.breachesByType).toEqual([
+      { type: 'Harsh acceleration', count: 1, vehicles: 1 },
+      { type: 'Harsh braking', count: 2, vehicles: 2 },
+      { type: 'Harsh cornering', count: 0, vehicles: 0 },
+      { type: 'No seatbelt', count: 1, vehicles: 1 },
+      { type: 'On phone', count: 1, vehicles: 1 },
+      { type: 'Camera covered', count: 1, vehicles: 1 },
+    ])
+    expect(d.integrity.untypedAlarms).toBe(1)
+    // Overspeeding is the Overspeeding report's: not even read
+    expect(prismaMock.speedingIncident.findMany).not.toHaveBeenCalled()
   })
 
-  it('counts an overspeed once, from speeding_incidents, not twice', async () => {
+  it('counts a truck\'s units once, taking each kind from the one that saw most', async () => {
+    // A tracker and a dashcam unit under one plate report the same braking
+    const trk = { ...vehicle('KDX 131Y'), id: 'v_trk' }
+    const cam = { ...vehicle('KDX 131Y'), id: 'v_cam' }
     world({
-      vehicles: [vehicle('KDX 131Y')],
-      speeding: [{ vehicleId: 'v_KDX131Y', startedAt: hoursAgo(2) }],
-      alarms: [{ vehicleId: 'v_KDX131Y', plate: 'KDX 131Y', occurredAt: hoursAgo(2), label: 'Over speed' }],
-    })
-    const d = await getConductDashboard(ORG, 7)
-    expect(d.kpis.breaches).toBe(1)
-    expect(d.integrity.duplicates).toBe(1)
-    expect(d.breachesByType).toEqual([{ type: 'Overspeed', count: 1 }])
-  })
-
-  it('reports only the five types the operator asked for', async () => {
-    world({
-      vehicles: [vehicle('KDX 131Y')],
-      alarms: [
-        { vehicleId: 'v_KDX131Y', plate: 'KDX 131Y', occurredAt: hoursAgo(2), label: 'Harsh turn' },
-        { vehicleId: 'v_KDX131Y', plate: 'KDX 131Y', occurredAt: hoursAgo(3), label: 'No seat belt' },
-        { vehicleId: 'v_KDX131Y', plate: 'KDX 131Y', occurredAt: hoursAgo(4), label: 'Phone call' },
-        { vehicleId: 'v_KDX131Y', plate: 'KDX 131Y', occurredAt: hoursAgo(5), label: 'Yawn' },
-        { vehicleId: 'v_KDX131Y', plate: 'KDX 131Y', occurredAt: hoursAgo(6), label: 'Camera covered' },
+      vehicles: [trk, cam],
+      harsh: [
+        { vehicleId: 'v_trk', occurredAt: hoursAgo(2), alertType: 'HARSH_BRAKING' },
+        { vehicleId: 'v_trk', occurredAt: hoursAgo(3), alertType: 'HARSH_BRAKING' },
+        { vehicleId: 'v_cam', occurredAt: hoursAgo(2), alertType: 'HARSH_BRAKING' },
       ],
     })
     const d = await getConductDashboard(ORG, 7)
-    expect(d.kpis.breaches).toBe(3)
-    expect(d.breachesByType.map((b) => b.type).sort())
-      .toEqual(['Harsh turn', 'No seat belt', 'Phone call'])
+    expect(d.kpis.breaches).toBe(2)
+    expect(d.kpis.vehicles).toBe(1)
+  })
+
+  it('counts what operators logged, once: an entry near a dashcam alarm of its kind is that alarm', async () => {
+    world({
+      vehicles: [vehicle('KDX 131Y')],
+      alarms: [{ vehicleId: 'v_KDX131Y', occurredAt: hoursAgo(5), code: 125 }],
+      logged: [
+        { vehicleId: 'v_KDX131Y', at: new Date(hoursAgo(5).getTime() + 2 * 60_000), kind: 'seatbelt' },
+        { vehicleId: 'v_KDX131Y', at: hoursAgo(2), kind: 'phone' },
+      ],
+    })
+    const d = await getConductDashboard(ORG, 7)
+    expect(d.kpis.breaches).toBe(2)
+    expect(d.kpis.logged).toBe(1)
+  })
+
+  it('reads no dashcam alarm for a fleet with no dashcams, and still counts what operators logged', async () => {
+    world({
+      vehicles: [vehicle('KDX 131Y')],
+      cameras: 0,
+      logged: [{ vehicleId: 'v_KDX131Y', at: hoursAgo(2), kind: 'seatbelt' }],
+    })
+    const d = await getConductDashboard(ORG, 7)
+    expect(dashcam.getAlarms).not.toHaveBeenCalled()
+    expect(d.meta.dashcams).toBe(false)
+    expect(d.kpis.breaches).toBe(1)
+  })
+
+  it('says so when the dashcam alarms cannot be read, and counts what operators logged', async () => {
+    world({
+      vehicles: [vehicle('KDX 131Y')],
+      cameras: 3,
+      logged: [{ vehicleId: 'v_KDX131Y', at: hoursAgo(2), kind: 'phone' }],
+    })
+    ;(dashcam.getAlarms as any).mockRejectedValue(new Error('VSS is down'))
+    const d = await getConductDashboard(ORG, 7)
+    expect(d.meta.dashcamFailed).toBe(true)
+    expect(d.kpis.breaches).toBe(1)
+  })
+
+  it('counts the dashcam\'s alarms only within the 14 days it reaches back, and says from when', async () => {
+    world({
+      vehicles: [vehicle('KDX 131Y')],
+      alarms: [
+        { vehicleId: 'v_KDX131Y', occurredAt: daysAgo(20), code: 125 },
+        { vehicleId: 'v_KDX131Y', occurredAt: daysAgo(2), code: 125 },
+      ],
+    })
+    const d = await getConductDashboard(ORG, 30)
+    expect(d.kpis.breaches).toBe(1)
+    expect(Date.parse(d.meta.dashcamFrom!)).toBeGreaterThan(Date.now() - 14 * DAY - 60_000)
+    // The 30 days before reach further back still: comparing with them would measure the reach
+    expect(d.kpis.breachesPrev).toBeNull()
+
+    const week = await getConductDashboard(ORG, 7)
+    expect(week.meta.dashcamFrom).toBeNull()
+  })
+
+  it('compares with the period before, counted the same way, where the two are alike', async () => {
+    world({
+      vehicles: [vehicle('KDX 131Y')],
+      harsh: [
+        { vehicleId: 'v_KDX131Y', occurredAt: dayAt(1) },
+        { vehicleId: 'v_KDX131Y', occurredAt: dayAt(8) },
+        { vehicleId: 'v_KDX131Y', occurredAt: dayAt(9) },
+      ],
+      alarms: [{ vehicleId: 'v_KDX131Y', occurredAt: dayAt(10), code: 116 }],
+    })
+    const d = await getConductDashboard(ORG, 7)
+    expect(d.kpis.breaches).toBe(1)
+    expect(d.kpis.breachesPrev).toBe(3)
+  })
+
+  it('reads harsh cornering only for a day or less, as the report does, without naming places', async () => {
+    const yesterday = fleetDayOf(dayAt(1))
+    world({
+      vehicles: [vehicle('KDX 131Y')],
+      corners: [{ vehicleId: 'v_KDX131Y', at: dayAt(1, 9) }],
+    })
+    const one = await getConductDashboard(ORG, { from: yesterday, to: yesterday })
+    expect(one.meta.cornerCounted).toBe(true)
+    expect(one.breachesByType.find((k) => k.type === 'Harsh cornering')?.count).toBe(1)
+    expect((movements.getMovementEvents as any).mock.calls[0][4]).toEqual({ places: false })
+
+    vi.clearAllMocks()
+    world({ vehicles: [vehicle('KDX 131Y')], corners: [{ vehicleId: 'v_KDX131Y', at: dayAt(1, 9) }] })
+    const week = await getConductDashboard(ORG, 7)
+    expect(week.meta.cornerCounted).toBe(false)
+    expect(week.kpis.breaches).toBe(0)
+    expect(movements.getMovementEvents).not.toHaveBeenCalled()
+  })
+
+  it('puts a group\'s incidents on its card', async () => {
+    world({
+      vehicles: [vehicle('KDX 131Y', 'TRUCK'), vehicle('KTCC 100G', 'UNSPECIFIED')],
+      harsh: [
+        { vehicleId: 'v_KDX131Y', occurredAt: hoursAgo(2) },
+        { vehicleId: 'v_KTCC100G', occurredAt: hoursAgo(2) },
+        { vehicleId: 'v_KTCC100G', occurredAt: hoursAgo(3) },
+      ],
+    })
+    const d = await getConductDashboard(ORG, 7)
+    expect(Object.fromEntries(d.groups.map((g) => [g.group, g.breaches]))).toEqual({ Trucks: 1, Tractors: 2 })
+  })
+})
+
+describe('the cases of the period', () => {
+  it('takes a case by the day it is about, as the report does, not by when it was opened', async () => {
+    world({
+      vehicles: [vehicle('KDX 131Y')],
+      cases: [
+        openCase({ day: fleetDayOf(daysAgo(9)), openedAt: hoursAgo(1) }),   // an old day, opened today
+        openCase({ day: fleetDayOf(dayAt(2)), openedAt: hoursAgo(1) }),
+      ],
+    })
+    const d = await getConductDashboard(ORG, 7)
+    expect(d.kpis.cases).toBe(1)
   })
 })
 
@@ -221,10 +363,10 @@ describe('the effect of action taken', () => {
     world({
       vehicles: [vehicle('KDX 131Y')],
       cases: [
-        { plate: 'KDX 131Y', driver: 'ALICE', openedAt: daysAgo(46), status: 'done', action: 'Supervisor informed', actedAt: daysAgo(45) },
-        { plate: 'KDX 131Y', driver: 'ALICE', openedAt: daysAgo(40), status: 'pending', action: null, actedAt: null },
-        { plate: 'KDX 131Y', driver: 'BOB', openedAt: daysAgo(44), status: 'done', action: 'Verbal warning', actedAt: daysAgo(43) },
-        { plate: 'KDX 131Y', driver: 'CAROL', openedAt: daysAgo(2), status: 'done', action: 'Supervisor informed', actedAt: daysAgo(1) },
+        openCase({ plate: 'KDX 131Y', driver: 'ALICE', openedAt: daysAgo(46), status: 'done', action: 'Supervisor informed', actedAt: daysAgo(45) }),
+        openCase({ plate: 'KDX 131Y', driver: 'ALICE', openedAt: daysAgo(40), status: 'pending', action: null, actedAt: null }),
+        openCase({ plate: 'KDX 131Y', driver: 'BOB', openedAt: daysAgo(44), status: 'done', action: 'Verbal warning', actedAt: daysAgo(43) }),
+        openCase({ plate: 'KDX 131Y', driver: 'CAROL', openedAt: daysAgo(2), status: 'done', action: 'Supervisor informed', actedAt: daysAgo(1) }),
       ],
     })
     const d = await getConductDashboard(ORG, 7)
@@ -238,7 +380,7 @@ describe('the effect of action taken', () => {
     world({
       vehicles: [vehicle('KDX 131Y')],
       cases: [
-        { plate: 'KDX 131Y', driver: 'ALICE', openedAt: daysAgo(46), status: 'done', action: 'No action needed', actedAt: daysAgo(45) },
+        openCase({ plate: 'KDX 131Y', driver: 'ALICE', openedAt: daysAgo(46), status: 'done', action: 'No action needed', actedAt: daysAgo(45) }),
       ],
     })
     const d = await getConductDashboard(ORG, 7)
@@ -249,9 +391,9 @@ describe('the effect of action taken', () => {
     world({
       vehicles: [vehicle('KDX 131Y')],
       cases: [
-        { plate: 'KDX 131Y', driver: 'ALICE', openedAt: daysAgo(60), status: 'done', action: 'Verbal warning', actedAt: daysAgo(59) },
+        openCase({ plate: 'KDX 131Y', driver: 'ALICE', openedAt: daysAgo(60), status: 'done', action: 'Verbal warning', actedAt: daysAgo(59) }),
         // 31 days after the action — outside the window, so not a re-offence.
-        { plate: 'KDX 131Y', driver: 'ALICE', openedAt: daysAgo(59 - OBSERVE_DAYS - 1), status: 'pending', action: null, actedAt: null },
+        openCase({ plate: 'KDX 131Y', driver: 'ALICE', openedAt: daysAgo(59 - OBSERVE_DAYS - 1), status: 'pending', action: null, actedAt: null }),
       ],
     })
     const d = await getConductDashboard(ORG, 7)
@@ -297,7 +439,7 @@ describe('the rate per 1,000 km', () => {
   it('divides by the km actually driven, and leaves it null when nothing moved', async () => {
     world({
       vehicles: [vehicle('KDX 131Y')],
-      alarms: [{ vehicleId: 'v_KDX131Y', plate: 'KDX 131Y', occurredAt: hoursAgo(2), label: 'Harsh turn' }],
+      harsh: [{ vehicleId: 'v_KDX131Y', occurredAt: hoursAgo(2) }],
       trips: [{ vehicleId: 'v_KDX131Y', _sum: { mileageKm: 500 } }],
     })
     const driven = await getConductDashboard(ORG, 7)
@@ -311,16 +453,29 @@ describe('the rate per 1,000 km', () => {
 })
 
 describe('the daily series', () => {
-  it('draws the moving average only once it has a full window behind it', async () => {
-    const days = Array.from({ length: 10 }, (_, i) => ({
-      day: `2026-12-${String(i + 1).padStart(2, '0')}`,
-      breaches: BigInt(10),
-    }))
-    world({ vehicles: [vehicle('KDX 131Y')], daily: days })
+  it('draws whole days, ending yesterday, counted as the period is', async () => {
+    world({
+      vehicles: [vehicle('KDX 131Y')],
+      harsh: [
+        { vehicleId: 'v_KDX131Y', occurredAt: dayAt(1) },
+        { vehicleId: 'v_KDX131Y', occurredAt: dayAt(1, 14) },
+        { vehicleId: 'v_KDX131Y', occurredAt: dayAt(3) },
+        { vehicleId: 'v_KDX131Y', occurredAt: new Date(Math.min(Date.now() - 60_000, todayStart() + 60_000)) },
+      ],
+    })
     const d = await getConductDashboard(ORG, 7)
-    expect(d.daily).toHaveLength(10)
+    expect(d.daily).toHaveLength(TREND_DAYS)
+    expect(d.daily.at(-1)).toMatchObject({ day: fleetDayOf(dayAt(1)), breaches: 2 })
+    expect(d.daily.at(-3)).toMatchObject({ day: fleetDayOf(dayAt(3)), breaches: 1 })
+    // Today is not over, so it is not on the line
+    expect(d.daily.some((r) => r.day === fleetDayOf(new Date()))).toBe(false)
+  })
+
+  it('draws the moving average only once it has a full window behind it', async () => {
+    world({ vehicles: [vehicle('KDX 131Y')] })
+    const d = await getConductDashboard(ORG, 7)
     expect(d.daily.slice(0, 6).every((r) => r.average === null)).toBe(true)
-    expect(d.daily[6].average).toBe(10)
+    expect(d.daily[6]!.average).toBe(0)
   })
 })
 

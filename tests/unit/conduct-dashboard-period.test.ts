@@ -7,7 +7,7 @@ import { vi } from 'vitest'
 
 vi.mock('../../src/lib/prisma.js')
 
-const { periodWindows } = await import('../../src/modules/reports/conduct-dashboard.service.js')
+const { periodWindows, trendWindow, TREND_DAYS } = await import('../../src/modules/reports/conduct-dashboard.service.js')
 const { conductDashboardQuerySchema } = await import('../../src/modules/reports/conduct-dashboard.schema.js')
 
 // 15 Dec 2026, 16:00 in Nairobi
@@ -15,10 +15,11 @@ const NOW = new Date('2026-12-15T13:00:00.000Z')
 const iso = (d: Date) => d.toISOString()
 
 describe('periodWindows', () => {
-  it('keeps "the last N days" as N days up to now', () => {
+  it('reads "the last N days" as today and the N-1 days before it, from midnight, as the Reports page does', () => {
+    // 9–15 December: the days the Driver conduct report opens on, not 168 hours back from now
     const p = periodWindows(7, NOW)
     expect(p.windows).toHaveLength(1)
-    expect(iso(p.windows[0].from)).toBe('2026-12-08T13:00:00.000Z')
+    expect(iso(p.windows[0].from)).toBe('2026-12-08T21:00:00.000Z')
     expect(iso(p.windows[0].to)).toBe(iso(NOW))
     expect(p.days).toBe(7)
     expect(p.dates).toBeNull()
@@ -45,6 +46,21 @@ describe('periodWindows', () => {
       ['2026-12-01T21:00:00.000Z', '2026-12-03T21:00:00.000Z'],
       ['2026-12-09T21:00:00.000Z', '2026-12-10T21:00:00.000Z'],
     ])
+  })
+})
+
+describe('the trend line', () => {
+  it('ends yesterday for a period that runs to now, and inside the dashcam\'s reach', () => {
+    const t = trendWindow(NOW, NOW)
+    expect(new Date(t.to).toISOString()).toBe('2026-12-14T21:00:00.000Z')
+    expect(new Date(t.from).toISOString()).toBe('2026-12-01T21:00:00.000Z')
+    expect(t.from).toBeGreaterThanOrEqual(NOW.getTime() - 14 * 86_400_000)
+    expect((t.to - t.from) / 86_400_000).toBe(TREND_DAYS)
+  })
+
+  it('ends on the last day of a period in the past', () => {
+    const t = trendWindow(new Date('2026-12-10T21:00:00.000Z'), NOW)
+    expect(new Date(t.to).toISOString()).toBe('2026-12-10T21:00:00.000Z')
   })
 })
 
