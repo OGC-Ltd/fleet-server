@@ -230,6 +230,13 @@ export type TatFuelPdfBody = z.infer<typeof tatFuelPdfBodySchema>
 export const speedPdfBodySchema = z.object({
   fleet: pdfFleet,
   day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'day must be YYYY-MM-DD'),
+  /**
+   * The last day, when the report covers a range (operator, 16 Dec 2026: "I'm
+   * only able to generate it for a single day, I want to be able to generate it
+   * for a time range"). Absent or equal to `day` is the one-day report this
+   * always was, which is why it is optional rather than a second required day.
+   */
+  to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'to must be YYYY-MM-DD').optional(),
   group: z.string().max(100).default('all'),
   rows: z.array(z.object({
     vehicleId: z.string().max(100).nullable().optional(),
@@ -241,6 +248,8 @@ export const speedPdfBodySchema = z.object({
     overByKmh: z.number(),
     overKm: z.number(),
     occurrences: z.number().int().nonnegative(),
+    /** Over a range, how many of its days this unit went over the limit on. */
+    days: z.number().int().positive().optional(),
     peak: z.object({ lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) }).nullable().optional(),
   })).max(PDF_MAX_ROWS),
 })

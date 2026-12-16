@@ -338,18 +338,40 @@ export function speedSummary(rows: SpeedPdfRow[]) {
   }
 }
 
-export const speedFileName = (b: Pick<SpeedPdfBody, 'fleet' | 'day'>) => `Speed Report ${b.fleet} ${b.day}.pdf`
+/** A range, or the one day this report was until 16 Dec 2026. */
+const speedSeveral = (b: Pick<SpeedPdfBody, 'day' | 'to'>) => b.to != null && b.to !== b.day
+
+export const speedFileName = (b: Pick<SpeedPdfBody, 'fleet' | 'day' | 'to'>) =>
+  `Speed Report ${b.fleet} ${b.day}${speedSeveral(b) ? ` to ${b.to}` : ''}.pdf`
+
+/**
+ * What a range report says about its own figures, or null for a single day.
+ *
+ * A range totals each unit, so a reader cannot tell one bad morning from a
+ * fortnight of it. Said once under the table rather than in a column that would
+ * be empty on every one-day report. Pure, and exported, because the drawn
+ * glyphs cannot be read back out of the file (the content streams carry
+ * subset-encoded text), so this is the only honest place to pin the words.
+ */
+export const speedTotalsNote = (b: Pick<SpeedPdfBody, 'day' | 'to'>): string | null => (speedSeveral(b)
+  ? 'Each unit is totalled over the period: its mileage, distance over the limit and occurrences are the sum of its days, '
+    + 'and its highest speed is the highest it reached on any of them.'
+  : null)
 
 export async function renderSpeedPdf(b: SpeedPdfBody, o: { orgCode: string; landscape?: boolean; now?: number }): Promise<Buffer> {
   const now = o.now ?? Date.now()
   const reportNo = templateReportNo('SP', o.orgCode, now)
   const { doc, done, w } = open(`Speed Report ${reportNo}`, Boolean(o.landscape))
   const s = speedSummary(b.rows)
-  const date = b.day.split('-').reverse().join('/')
-  const dayWords = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(`${b.day}T00:00:00Z`))
+  const several = speedSeveral(b)
+  const date = (b.to ?? b.day).split('-').reverse().join('/')
+  // The same words the TAT and Fuel report uses for its period, so two reports
+  // covering the same fortnight do not describe it two different ways.
+  const dayWords = tatPeriodWords(b.day, b.to)
   heading(w, doc, {
     title: 'Speed Report', reportNo, date, fleet: b.fleet,
-    info: [['Fleet', b.fleet], ['Units', b.group === 'all' ? 'All units' : b.group], ['Day', dayWords], ['Over the limit', `${num(s.units)} unit${s.units === 1 ? '' : 's'}`]],
+    info: [['Fleet', b.fleet], ['Units', b.group === 'all' ? 'All units' : b.group], [several ? 'Days' : 'Day', dayWords],
+      ['Over the limit', `${num(s.units)} unit${s.units === 1 ? '' : 's'}`]],
   })
   w.h2('1. Overview', dayWords)
   w.cells([
@@ -371,6 +393,8 @@ export async function renderSpeedPdf(b: SpeedPdfBody, o: { orgCode: string; land
       return { text, bold: i === 0, ...(link ? { link, color: C.hd } : {}) }
     })), { size: 7.8 })
   }
+  const totals = speedTotalsNote(b)
+  if (totals) w.note(totals)
   w.y += 2 * MM
   w.footers(`${b.fleet} · Speed Report · ${date}`)
   doc.end()
