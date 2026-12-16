@@ -64,11 +64,9 @@ import { prisma } from '../../lib/prisma.js'
 import { Prisma } from '../../../generated/prisma/client.js'
 import { NotFoundError } from '../../core/errors/errors.js'
 import { typeHeading, ROAD_PLATE, primeMoverTest, PRIME_MOVERS } from './vehicle-kind.js'
-import { getAlarms, pairedCameraCount } from '../dashcam/dashcam.service.js'
-import { getMovementEvents } from './movement-events.service.js'
+import { pairedCameraCount } from '../dashcam/dashcam.service.js'
 import {
-  unitsOf, countIncidents, tallyRows, fleetDayKey, HARSH_TYPES, DASHCAM_REACH_DAYS, CORNER_MAX_MS,
-  type CameraAlarm, type CornerEvent, type UnitRow,
+  unitsOf, fleetDayKey, DASHCAM_REACH_DAYS, KINDS, KIND_NAMES, type Kind,
 } from './conduct-incidents.js'
 
 /** Nairobi is UTC+3 all year; a fleet day runs midnight to midnight there. */
@@ -95,11 +93,29 @@ const NO_ACTION = /no action/i
  * feedback that someone gave. That was chosen deliberately over a test that
  * strips them, which would have read 869 instead of 1,430.
  *
- * It is NOT used for the cohort behind the Effect panel. That one asks whether
- * a driver was actually disciplined and whether his driving then changed, so
- * it stays on a genuine action; feedback is not the intervention.
+ * It is used EVERYWHERE, the Effect panel's cohort included (operator,
+ * 16 Dec 2026). That panel held out until then, on the argument that it asks
+ * whether a driver was disciplined rather than whether anyone wrote a name
+ * down; but a report whose every figure is one population and whose last panel
+ * is another cannot be read as one report, and its ten drivers against the
+ * card's seven cases was the question that settled it.
  */
 const ACTIONED = (c: { feedbackBy: string }) => c.feedbackBy.length > 0
+
+/**
+ * A case is CLOSED when feedback was given, and by nothing else.
+ *
+ * The `status` column plays no part (operator, 16 Dec 2026: "of the 1042, the
+ * only figure that we are interested in are the 7 that were closed, disregard
+ * the column done"). It had drifted away from what his operators mean by
+ * closed: measured on Kabras over 17 Nov - 16 Dec 2026, 128 cases carried
+ * status 'done' while 24 carried a feedback name, so the two columns disagreed
+ * on more than a hundred cases in one month on one fleet.
+ *
+ * `stillOpen` and `overdue` follow from it, so the cards on the row are all
+ * slices of the same test instead of two different ones side by side.
+ */
+const CLOSED = ACTIONED
 
 /** Hours before an open case counts as overdue. Not a policy anyone has set. */
 export const OVERDUE_HOURS = 48
@@ -246,6 +262,8 @@ export interface ConductDashboard {
   }
   /** The report's six kinds in its order, each with the vehicles behind it. */
   breachesByType: Array<{ type: string; count: number; vehicles: number }>
+  /** The same incidents under the two families the report groups them by. */
+  breachFamilies: Array<{ family: string; count: number; vehicles: number }>
   groups: Array<{
     group: string
     breaches: number
@@ -271,7 +289,7 @@ export interface ConductDashboard {
   /** How fast cases were handled in the period. */
   handling: { targetHours: number; overdueHours: number; medianFirstActionHours: number | null; onTime: number; onTimeRate: number | null }
   /** Week by week (Monday start): cases reported, first actions recorded, median hours to act. */
-  weekly: Array<{ weekStart: string; reported: number; actioned: number; medianHours: number | null }>
+  weekly: Array<{ weekStart: string; reported: number; actioned: number; dashcam: number; system: number; medianHours: number | null }>
   /** Closed cases whose record says too little: per group, and the cases themselves. */
   quality: {
     cases: number
@@ -281,7 +299,7 @@ export interface ConductDashboard {
   }
   /** Who gave the feedback recorded on cases in the period. */
   feedback: Array<{ name: string; cases: number; mostRecent: string }>
-  daily: Array<{ day: string; breaches: number; average: number | null }>
+  daily: Array<{ day: string; breaches: number; dashcam: number; system: number; actioned: number; average: number | null }>
   trend: Array<{ from: string; to: string; cases: number; actioned: number }>
   actionsByType: Array<{ action: string; count: number }>
   effect: {
@@ -306,6 +324,10 @@ export interface ConductDashboard {
 interface ScopedCase {
   /** The fleet day the case is about, YYYY-MM-DD. */
   day: string
+  /** The unit the case was raised against, for counting vehicles per kind. */
+  unitKey: string
+  /** What the case was raised for: the six kinds, as the operator's report found them. */
+  counts: Record<Kind, number>
   plate: string
   group: string | null
   driver: string
@@ -434,63 +456,16 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
           AND ${sqlWithin('t.captured_at', prevWindows)})`
   const prevUnits = Number(prevRows[0]?.units ?? 0)
 
-  // ── incidents, as the Driver conduct report counts them (definition 1) ───
-  // Read once, from the earliest day a panel needs (the period before, the
-  // trend line) to the period's end, and counted in memory for each.
+  // ── incidents, as the report counts them: from the cases, and nothing else ─
+  //
+  // The three feeds this used to read — the dashcam alarms (VSS), the harsh
+  // driving notifications and the cornering events — are gone (operator,
+  // 16 Dec 2026: "yes drop them"). Every figure on the report comes from the
+  // cases now, so the reads fed nothing but two footnotes about how the FEEDS
+  // were counted, which the report no longer does. They were the slow part:
+  // the dashcam read walks every paired device, and on a local server without
+  // Redis it goes to live VSS once per run.
   const trendSpan = trendWindow(to, now)
-  const readFrom = new Date(Math.min(
-    ...(comparing ? [prevWindows[0]!.from.getTime()] : []), trendSpan.from, from.getTime()))
-  const harshRows = await prisma.notification.findMany({
-    where: { organisationId: orgId, alertType: { in: HARSH_TYPES }, occurredAt: { gte: readFrom, lt: to } },
-    select: { feedId: true, vehicleId: true, plate: true, occurredAt: true, alertType: true },
-  })
-  const harsh = harshRows.map((h) => ({
-    id: h.feedId, vehicleId: h.vehicleId, plate: h.plate, at: h.occurredAt.getTime(), alertType: h.alertType ?? '',
-  }))
-  // The dashcam alarms as the report reads them (getAlarms: the day cache,
-  // then the stored alarms), and only where it reads them: an organisation
-  // with cameras paired, from the reach on.
-  let alarms: CameraAlarm[] = []
-  let dashcamFailed = false
-  const alarmsFrom = Math.max(readFrom.getTime(), reach)
-  if (cameras > 0 && alarmsFrom < to.getTime()) {
-    const answer = await getAlarms(orgId, null, new Date(alarmsFrom).toISOString(), to.toISOString())
-      .catch(() => { dashcamFailed = true; return null })
-    alarms = (answer?.incidents ?? []).map((a) => ({
-      id: String(a.id), vehicleId: a.vehicleId ?? null, plate: a.plate ?? null,
-      at: Date.parse(String(a.occurredAt)), code: Number(a.code ?? 0),
-    }))
-  }
-  const loggedRows = await prisma.operatorIncident.findMany({
-    where: { organisationId: orgId, at: { gte: readFrom, lt: to } },
-    select: { id: true, vehicleId: true, plate: true, at: true, kind: true },
-  })
-  const logged = loggedRows.map((e) => ({ id: e.id, vehicleId: e.vehicleId, plate: e.plate, at: e.at.getTime(), kind: e.kind }))
-  // Harsh cornering only over a day or less, as the report reads it
-  const oneDay = to.getTime() - from.getTime() <= CORNER_MAX_MS
-  const corners = oneDay ? await cornersIn(orgId, from.getTime(), to.getTime(), nowMs) : null
-  const prevCorners = oneDay && comparing
-    ? await cornersIn(orgId, prevWindows[0]!.from.getTime(), prevWindows[prevWindows.length - 1]!.to.getTime(), nowMs)
-    : null
-
-  const asMs = (ws: Window[]) => ws.map((w) => ({ from: w.from.getTime(), to: w.to.getTime() }))
-  const rows = countIncidents(units, { harsh, alarms, logged, corners }, asMs(windows), reach)
-  const counted = tallyRows(rows)
-  // The period before, counted the same way, where the two are alike. One
-  // that began before the dashcam's reach has lost its seatbelt, phone and
-  // cover counts: the change would be the reach, not the drivers.
-  const comparable = comparing && (cameras === 0 || prevWindows[0]!.from.getTime() >= reach)
-  const breachesPrev = comparable
-    ? tallyRows(countIncidents(units, { harsh, alarms, logged, corners: prevCorners }, asMs(prevWindows), reach)).total
-    : null
-  const trendRows = countIncidents(units, { harsh, alarms, logged, corners: null }, [trendSpan], reach)
-  const incidentsByGroup = new Map<string, number>()
-  for (const r of rows) {
-    const g = groupByUnit.get(r.unit.key)
-    if (g) incidentsByGroup.set(g, (incidentsByGroup.get(g) ?? 0) + r.total)
-  }
-  const untypedAlarms = alarms.filter((a) => !a.code && a.at >= reach &&
-    windows.some((w) => a.at >= w.from.getTime() && a.at < w.to.getTime())).length
 
   // ── cases: ninety days of them, by their day, scoped and regrouped
   // (definitions 2, 4 and 5) ────────────────────────────────────────────────
@@ -504,6 +479,7 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
     select: {
       day: true, unitKey: true, plate: true, driver: true, openedAt: true, status: true,
       action: true, actedAt: true, note: true, feedbackBy: true,
+      accel: true, brake: true, corner: true, seatbelt: true, phone: true, covered: true,
     },
   })
   const casesOnOtherFleets = rawCases.filter((c) => dayInPeriod(c.day) && !ours(c)).length
@@ -518,6 +494,8 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
     .filter(ours)
     .map((c) => ({
       day: c.day,
+      unitKey: c.unitKey,
+      counts: { accel: c.accel, brake: c.brake, corner: c.corner, seatbelt: c.seatbelt, phone: c.phone, covered: c.covered },
       plate: c.plate,
       group: groupByUnit.get(c.unitKey) ?? null,
       driver: (c.driver ?? '').trim(),
@@ -537,13 +515,33 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
   // necessarily 0 here - the page no longer says how much was left undone.
   const cases = cases90.filter((c) => dayInPeriod(c.day))
 
-  const closed = cases.filter((c) => c.status === 'done')
-  const dismissed = closed.filter((c) => NO_ACTION.test(c.action ?? ''))
+  // ── every incident figure on the report, from the cases ──────────────────
+  const counted = tallyCases(cases)
+  const prevCases = comparing
+    ? cases90.filter((c) => prevWindows.some((w) => {
+      const d = fleetDay(w.from)
+      const dTo = fleetDay(new Date(w.to.getTime() - 1))
+      return c.day >= d && c.day <= dTo
+    }))
+    : []
+  const breachesPrev = comparing ? tallyCases(prevCases).total : null
+  const incidentsByGroup = new Map<string, number>()
+  for (const c of cases) {
+    if (!c.group) continue
+    const n = KINDS.reduce((t, k) => t + (c.counts[k] ?? 0), 0)
+    if (n) incidentsByGroup.set(c.group, (incidentsByGroup.get(c.group) ?? 0) + n)
+  }
+
+  // Still read off `status`, and only for this: "No action needed" is about
+  // what the quality panel says of a record somebody finished, not about the
+  // count of open work. Untouched on 16 Dec 2026 because nobody asked for it.
+  const closedByStatus = cases.filter((c) => c.status === 'done')
+  const dismissed = closedByStatus.filter((c) => NO_ACTION.test(c.action ?? ''))
   // `acted` and `dismissed` no longer partition `closed`: a case closed with
   // "No action needed" and a name in feedback is in both. They are reported
   // side by side, never added together.
   const acted = cases.filter(ACTIONED)
-  const stillOpen = cases.filter((c) => c.status !== 'done')
+  const stillOpen = cases.filter((c) => !CLOSED(c))
   // Overdue is about today: a case still open is late by now, whenever the
   // period it was raised in ended.
   const ageHours = (c: ScopedCase) => (now.getTime() - c.openedAt.getTime()) / 3_600_000
@@ -571,7 +569,7 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
   // always fell at the right-hand end, because the last day was partial. A
   // period in the past ends its line on its own last day. Counted as the
   // period is, from the records read above.
-  const daily = withMovingAverage(dailySeries(trendRows, trendSpan))
+  const daily = withMovingAverage(dailySeries(cases90, trendSpan))
 
   // ── four-period trend of cases raised and actioned ───────────────────────
   // Counted from the scoped cases already in memory, not re-queried; a case
@@ -597,10 +595,15 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
       builtAt: now.toISOString(),
       organisation: { id: org.id, name: org.name },
       // As the report says it: before the reach only what operators logged counts
-      dashcamFrom: cameras > 0 && from.getTime() < reach ? new Date(reach).toISOString() : null,
-      cornerCounted: oneDay,
+      // Both caveats were about reading the feeds: the dashcam's 14 days, and
+      // cornering over a day or less. The figures come from the cases now, so
+      // neither limits what the period shows and the report stops saying they
+      // do (operator, 16 Dec 2026).
+      dashcamFrom: null,
+      cornerCounted: true,
       dashcams: cameras > 0,
-      dashcamFailed,
+      // Nothing is read from the dashcam feed any more, so it cannot fail.
+      dashcamFailed: false,
     },
     coverage: {
       activeUnits: vehicles.length,
@@ -614,7 +617,9 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
       breaches: counted.total,
       breachesPrev,
       vehicles: counted.vehicles,
-      logged: counted.logged,
+      // Operator entries were counted off the feeds; the cases do not record
+      // which of their incidents an operator logged by hand.
+      logged: 0,
       cases: cases.length,
       acted: acted.length,
       dismissed: dismissed.length,
@@ -626,6 +631,7 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
       actionRate: pct(acted.length, cases.length),
     },
     breachesByType: counted.byKind.map(({ type, count, vehicles: v }) => ({ type, count, vehicles: v })),
+    breachFamilies: counted.families,
     groups: groupCards({ activeByGroup, reportingByGroup, incidentsByGroup, cases, kmByGroup, now }),
     handling: {
       targetHours: FIRST_ACTION_HOURS,
@@ -634,7 +640,7 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
       onTime: cases.filter(onTime).length,
       onTimeRate: pct(cases.filter(onTime).length, cases.length),
     },
-    weekly: weekly(cases90, from, to),
+    weekly: weekly(cases, from, to),
     quality: quality(cases, [...activeByGroup.keys()], opts.full === true),
     feedback: feedback(cases),
     daily,
@@ -644,14 +650,15 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
     // "No action needed" is never listed here as an action taken, however its
     // feedback column reads.
     actionsByType: tally(
-      closed.filter((c) => c.action && !NO_ACTION.test(c.action)), (c) => c.action as string)
+      closedByStatus.filter((c) => c.action && !NO_ACTION.test(c.action)), (c) => c.action as string)
       .map(([action, count]) => ({ action, count })),
     effect: effectOfAction(cases90, to),
     repeatOffenders: repeatOffenders(cases30),
     integrity: {
       casesWithoutDriver: cases.filter((c) => !c.driver).length,
       casesOnOtherFleets,
-      untypedAlarms,
+      // The untyped-alarm count came from the dashcam feed, which is no longer read.
+      untypedAlarms: 0,
     },
   }
 }
@@ -675,25 +682,72 @@ export function trendWindow (to: Date, now: Date): { from: number; to: number } 
   return { from: end - TREND_DAYS * DAY_MS, to: end }
 }
 
-/** Incidents per fleet day over the trend window, from the rows' own days, a day with none at 0. */
-function dailySeries (rows: UnitRow[], span: { from: number; to: number }) {
-  const per = new Map<string, number>()
-  for (const r of rows) for (const [d, n] of r.days) per.set(d, (per.get(d) ?? 0) + n)
-  const out: Array<{ day: string; breaches: number }> = []
+/**
+ * The incidents a set of cases carries, by kind.
+ *
+ * EVERY figure on the report is counted from the cases and nothing else
+ * (operator, 16 Dec 2026: "everything in the report should be based on the
+ * first card"). A case stores what the operator's own report found on that
+ * truck that day, so the counts have the period's dates on them and no
+ * dependence on how far back a feed still reaches. Read off the feeds, the
+ * camera kinds stopped at the dashcam's 14 days and a month-long period
+ * showed a fortnight - which is what made the page unreadable.
+ */
+/** The two families the kinds fall into: what a camera saw, and what the tracker measured. */
+const DASHCAM_KINDS: Kind[] = ['seatbelt', 'phone', 'covered']
+const SYSTEM_KINDS: Kind[] = ['accel', 'brake', 'corner']
+const sumKinds = (c: ScopedCase, kinds: Kind[]) => kinds.reduce((n, k) => n + (c.counts[k] ?? 0), 0)
+
+function tallyCases (cases: ScopedCase[]) {
+  const byKind = KINDS.map((k) => ({
+    kind: k,
+    type: KIND_NAMES[k],
+    count: cases.reduce((n, c) => n + (c.counts[k] ?? 0), 0),
+    vehicles: new Set(cases.filter((c) => (c.counts[k] ?? 0) > 0).map((c) => c.unitKey)).size,
+  }))
+  return {
+    total: byKind.reduce((n, k) => n + k.count, 0),
+    vehicles: new Set(cases.filter((c) => KINDS.some((k) => (c.counts[k] ?? 0) > 0)).map((c) => c.unitKey)).size,
+    byKind,
+    // Per family as well as per kind. The vehicle figure CANNOT be summed from
+    // the kinds - one truck with a seatbelt alarm and a phone alarm is two
+    // rows and one vehicle - so each family counts its own distinct units.
+    families: [
+      { family: 'Dashcam alarms', kinds: DASHCAM_KINDS },
+      { family: 'System incidents', kinds: SYSTEM_KINDS },
+    ].map(({ family, kinds }) => ({
+      family,
+      count: cases.reduce((n, c) => n + sumKinds(c, kinds), 0),
+      vehicles: new Set(cases.filter((c) => sumKinds(c, kinds) > 0).map((c) => c.unitKey)).size,
+    })),
+  }
+}
+
+/** Incidents per fleet day over the trend window, from the cases' own days, a day with none at 0. */
+function dailySeries (cases: ScopedCase[], span: { from: number; to: number }) {
+  const per = new Map<string, { dashcam: number; system: number; actioned: number }>()
+  const at = (day: string) => {
+    let e = per.get(day)
+    if (!e) per.set(day, (e = { dashcam: 0, system: 0, actioned: 0 }))
+    return e
+  }
+  for (const c of cases) {
+    const e = at(c.day)
+    e.dashcam += sumKinds(c, DASHCAM_KINDS)
+    e.system += sumKinds(c, SYSTEM_KINDS)
+    // Actioned is cases, not incidents (operator, 16 Dec 2026): the bar beside
+    // the two counts is how many of that day's cases somebody came back on.
+    if (ACTIONED(c)) e.actioned += 1
+  }
+  const out: Array<{ day: string; breaches: number; dashcam: number; system: number; actioned: number }> = []
   for (let t = span.from; t < span.to; t += DAY_MS) {
     const day = fleetDayKey(t)
-    out.push({ day, breaches: per.get(day) ?? 0 })
+    const e = per.get(day) ?? { dashcam: 0, system: 0, actioned: 0 }
+    out.push({ day, breaches: e.dashcam + e.system, ...e })
   }
   return out
 }
 
-/** Harsh cornering over [from, to), as the report reads it for a day or less: none when it cannot be read. */
-async function cornersIn (orgId: string, from: number, to: number, now: number): Promise<CornerEvent[]> {
-  const r = await getMovementEvents(orgId, { from, to, kinds: ['cornering'] }, null, now, { places: false }).catch(() => null)
-  return (r?.events ?? [])
-    .filter((e) => e.kind === 'cornering' && Number.isFinite(e.at))
-    .map((e) => ({ vehicleId: e.vehicleId, plate: e.plate, at: e.at }))
-}
 
 function tally<T> (rows: T[], key: (r: T) => string): Array<[string, number]> {
   const m = new Map<string, number>()
@@ -705,11 +759,11 @@ function tally<T> (rows: T[], key: (r: T) => string): Array<[string, number]> {
 }
 
 /** The line and the average drawn over it, in one pass. */
-function withMovingAverage (rows: Array<{ day: string; breaches: number }>) {
+function withMovingAverage<T extends { day: string; breaches: number }> (rows: T[]) {
   return rows.map((r, i, all) => {
     const slice = all.slice(Math.max(0, i - MA_WINDOW + 1), i + 1)
     const avg = slice.reduce((acc, x) => acc + x.breaches, 0) / slice.length
-    return { day: r.day, breaches: r.breaches, average: i >= MA_WINDOW - 1 ? Number(avg.toFixed(1)) : null }
+    return { ...r, average: i >= MA_WINDOW - 1 ? Number(avg.toFixed(1)) : null }
   })
 }
 
@@ -724,14 +778,16 @@ function groupCards (input: {
   const { activeByGroup, reportingByGroup, incidentsByGroup, cases, kmByGroup, now } = input
   return [...activeByGroup.keys()].map((group) => {
     const gc = cases.filter((c) => c.group === group)
-    const closed = gc.filter((c) => c.status === 'done')
+    const closedByStatus = gc.filter((c) => c.status === 'done')
     const acted = gc.filter(ACTIONED)
-    const dismissed = closed.filter((c) => NO_ACTION.test(c.action ?? ''))
-    const open = gc.filter((c) => c.status !== 'done')
+    const dismissed = closedByStatus.filter((c) => NO_ACTION.test(c.action ?? ''))
+    // Closed means feedback given, as it does fleet-wide: the group rows are
+    // the tiles broken up, and the two cannot answer differently.
+    const open = gc.filter((c) => !CLOSED(c))
     const gkm = kmByGroup.get(group) ?? null
     const count = incidentsByGroup.get(group) ?? 0
     const late = (c: ScopedCase) => (now.getTime() - c.openedAt.getTime()) / 3_600_000 > OVERDUE_HOURS
-    const done = gc.filter((c) => c.status === 'done')
+    const done = gc.filter(CLOSED)
     return {
       group,
       breaches: count,
@@ -803,11 +859,16 @@ function effectOfAction (cases90: ScopedCase[], to: Date): ConductDashboard['eff
       .sort((a, b) => a.openedAt.getTime() - b.openedAt.getTime())[0] ?? null
   }
 
-  // One row per driver: the first genuine action taken against them in the
+  // One row per driver: the first case of theirs that was answered inside the
   // cohort window. A driver actioned twice is one member, not two.
+  //
+  // Answered means FEEDBACK WAS GIVEN, as it does everywhere else on the
+  // report (operator, 16 Dec 2026). This was the last panel still counting on
+  // the action column, which made its cohort a different population from the
+  // one every card measures: ten drivers where the card read seven cases.
   const firstAction = new Map<string, ScopedCase>()
   for (const c of cases90) {
-    if (!c.driver || !c.actedAt || NO_ACTION.test(c.action ?? '')) continue
+    if (!c.driver || !c.actedAt || !ACTIONED(c)) continue
     if (c.actedAt < cohortFrom || c.actedAt >= cohortTo) continue
     const held = firstAction.get(c.driver)
     if (!held || c.actedAt < (held.actedAt as Date)) firstAction.set(c.driver, c)
@@ -844,7 +905,7 @@ function effectOfAction (cases90: ScopedCase[], to: Date): ConductDashboard['eff
   const notActioned = new Map<string, ScopedCase>()
   for (const c of cases90) {
     if (!c.driver || firstAction.has(c.driver)) continue
-    if (c.actedAt && !NO_ACTION.test(c.action ?? '')) continue
+    if (ACTIONED(c)) continue
     if (c.openedAt < cohortFrom || c.openedAt >= cohortTo) continue
     const held = notActioned.get(c.driver)
     if (!held || c.openedAt < held.openedAt) notActioned.set(c.driver, c)
@@ -855,7 +916,7 @@ function effectOfAction (cases90: ScopedCase[], to: Date): ConductDashboard['eff
   // is not working for them and a different step is called for.
   const actionsPer = new Map<string, { driver: string; group: string | null; actions: number; measures: string[] }>()
   for (const c of cases90) {
-    if (!c.driver || !c.actedAt || NO_ACTION.test(c.action ?? '')) continue
+    if (!c.driver || !c.actedAt || !ACTIONED(c)) continue
     const e = actionsPer.get(c.driver) ?? { driver: c.driver, group: c.group, actions: 0, measures: [] }
     e.actions++
     if (c.action && !e.measures.includes(c.action)) e.measures.push(c.action)
@@ -924,7 +985,15 @@ function mondayOf (dayKey: string): string {
  * components are still holding the huge data"). At most TREND_WEEKS are
  * drawn, so a long range stays legible.
  */
-function weekly (cases90: ScopedCase[], from: Date, to: Date) {
+/*
+ * Counted on the case's FLEET DAY and over the PERIOD'S cases only (operator,
+ * 16 Dec 2026). It used `openedAt` over ninety days of cases, which made the
+ * chart disagree with the cards twice over: a week that straddles the start of
+ * the period carried the days before it (Sukari's 16 Nov case, so the bars read
+ * 8 where the card read 7), and a case raised late at night for the previous
+ * day fell in a different week from the one every card puts it in.
+ */
+function weekly (cases: ScopedCase[], from: Date, to: Date) {
   const lastMonday = mondayOf(fleetDay(new Date(to.getTime() - 1)))
   const firstMonday = mondayOf(fleetDay(from))
   const span = Math.round((Date.parse(`${lastMonday}T00:00:00Z`) - Date.parse(`${firstMonday}T00:00:00Z`)) / (7 * DAY_MS))
@@ -932,12 +1001,14 @@ function weekly (cases90: ScopedCase[], from: Date, to: Date) {
   const weeks = Array.from({ length: count }, (_, i) =>
     new Date(Date.parse(`${lastMonday}T00:00:00Z`) - (count - 1 - i) * 7 * DAY_MS).toISOString().slice(0, 10))
   return weeks.map((weekStart) => {
-    const reported = cases90.filter((c) => mondayOf(fleetDay(c.openedAt)) === weekStart)
+    const reported = cases.filter((c) => mondayOf(c.day) === weekStart)
     const actioned = reported.filter(ACTIONED)
     return {
       weekStart,
       reported: reported.length,
       actioned: actioned.length,
+      dashcam: reported.reduce((n, c) => n + sumKinds(c, DASHCAM_KINDS), 0),
+      system: reported.reduce((n, c) => n + sumKinds(c, SYSTEM_KINDS), 0),
       medianHours: median(reported.map(firstActionHours)),
     }
   })
