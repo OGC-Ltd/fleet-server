@@ -1,6 +1,7 @@
 import type { RequestHandler } from 'express'
 import { sendSuccess } from '../../core/response/response.js'
 import * as service from './driver-conduct.service.js'
+import { listSupervisors } from './conduct-supervisors.service.js'
 import type { FoundCase, StoredCase, CaseAction, IncidentBody } from './driver-conduct.schema.js'
 
 const p = (req: Parameters<RequestHandler>[0], key: string) => req.params[key] as string
@@ -76,5 +77,16 @@ export const importIncidents: RequestHandler = async (req, res, next) => {
   try {
     const { entries } = req.body as { entries: IncidentBody[] }
     sendSuccess(res, await service.importIncidents(p(req, 'orgId'), entries))
+  } catch (err) { next(err) }
+}
+
+/**
+ * GET …/supervisors — the names the Record action dialog offers under
+ * "Feedback provided by": the organisation's list, plus names already used on
+ * its cases. Read-only; it writes nothing and takes no body.
+ */
+export const supervisors: RequestHandler = async (req, res, next) => {
+  try {
+    sendSuccess(res, { people: await listSupervisors(p(req, 'orgId')) })
   } catch (err) { next(err) }
 }
