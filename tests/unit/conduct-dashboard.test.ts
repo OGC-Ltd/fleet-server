@@ -264,13 +264,21 @@ describe('the cases of the period', () => {
   })
 })
 
-describe('an action is not a dismissal', () => {
-  it('leaves "No action needed" out of the action rate and counts it separately', async () => {
+/**
+ * Actioned means the feedback column names someone (operator, 15 Dec 2026).
+ * `dismissed` keeps its own meaning - closed "No action needed" - so the two
+ * overlap and are never added together.
+ */
+describe('actioned means feedback was given', () => {
+  it('counts a case with feedback, whatever its action says', async () => {
     world({
       vehicles: [vehicle('KDX 131Y')],
       cases: [
+        // Closed "No action needed", but somebody came back on it: actioned.
+        openCase({ status: 'done', action: 'No action needed', actedAt: hoursAgo(1), feedbackBy: 'Safety Trainer' }),
+        // Closed "No action needed" and nobody did: not actioned.
         openCase({ status: 'done', action: 'No action needed', actedAt: hoursAgo(1) }),
-        openCase({ status: 'done', action: 'No action needed', actedAt: hoursAgo(1) }),
+        // A real action, but no feedback recorded: no longer actioned.
         openCase({ status: 'done', action: 'Supervisor informed', actedAt: hoursAgo(1) }),
         openCase(),
       ],
@@ -281,7 +289,33 @@ describe('an action is not a dismissal', () => {
     expect(d.kpis.dismissed).toBe(2)
     expect(d.kpis.stillOpen).toBe(1)
     expect(d.kpis.actionRate).toBe(25)
+    // What was done is still listed by the action itself, not by feedback.
     expect(d.actionsByType).toEqual([{ action: 'Supervisor informed', count: 1 }])
+  })
+
+  it('counts any value, placeholders included, as the operator chose', async () => {
+    world({
+      vehicles: [vehicle('KDX 131Y')],
+      cases: [
+        openCase({ status: 'done', action: 'Verbal warning', actedAt: hoursAgo(1), feedbackBy: 'Not applicable' }),
+        openCase({ status: 'done', action: 'Verbal warning', actedAt: hoursAgo(1), feedbackBy: '   ' }),
+      ],
+    })
+    const d = await getConductDashboard(ORG, 7)
+    expect(d.kpis.acted).toBe(1)
+  })
+
+  it('carries the same rule into the group cards and the weekly trend', async () => {
+    world({
+      vehicles: [vehicle('KDX 131Y')],
+      cases: [
+        openCase({ status: 'done', action: 'Verbal warning', actedAt: hoursAgo(1) }),
+        openCase({ status: 'done', action: 'No action needed', actedAt: hoursAgo(1), feedbackBy: 'Management' }),
+      ],
+    })
+    const d = await getConductDashboard(ORG, 7)
+    expect(d.groups.reduce((n, g) => n + g.acted, 0)).toBe(1)
+    expect(d.trend.reduce((n, t) => n + t.actioned, 0)).toBe(1)
   })
 })
 
@@ -556,12 +590,22 @@ describe('handling, as the operator\'s sample reads it (15 Dec 2026)', () => {
     expect(d.feedback.map((f) => [f.name, f.cases])).toEqual([['Site Manager', 2], ['Osoobra', 1]])
   })
 
-  it('gives eight Monday weeks, the last holding today', async () => {
+  // The trend used to draw eight weeks whatever period was asked for, so a
+  // seven-day report showed seven empty bars. It now draws only the weeks the
+  // period touches (15 Dec 2026), still capped at the old eight.
+  it('draws only the Monday weeks the period covers, the last holding today', async () => {
     world({ vehicles: [vehicle('KDX 131Y')], cases: [openCase({ openedAt: hoursAgo(1) })] })
     const d = await getConductDashboard(ORG, 7)
-    expect(d.weekly).toHaveLength(8)
+    expect(d.weekly.length).toBeLessThanOrEqual(2)
     expect(d.weekly.every((w) => new Date(`${w.weekStart}T00:00:00Z`).getUTCDay() === 1)).toBe(true)
-    expect(d.weekly[7].reported).toBe(1)
+    expect(d.weekly.at(-1)!.reported).toBe(1)
+  })
+
+  it('caps the trend at eight weeks for a long period', async () => {
+    world({ vehicles: [vehicle('KDX 131Y')], cases: [openCase({ openedAt: hoursAgo(1) })] })
+    const d = await getConductDashboard(ORG, 120)
+    expect(d.weekly).toHaveLength(8)
+    expect(d.weekly.at(-1)!.reported).toBe(1)
   })
 
   it('names a repeat offender\'s last action and most recent case', async () => {
