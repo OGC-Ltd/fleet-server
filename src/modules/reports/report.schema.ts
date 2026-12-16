@@ -1,4 +1,7 @@
 import { z } from 'zod'
+// The recovery fleet is one list (recovery-fleet), so the picker cannot offer a
+// vehicle this schema would reject.
+import { RECOVERY_PLATES } from './recovery-fleet.js'
 
 export const createPeriodSchema = z.object({
   label: z.string().min(2).max(100),
@@ -134,7 +137,7 @@ export type TatFuelReportQuery = z.infer<typeof tatFuelReportQuerySchema>
 /** One fleet day for the recovery vehicles report. */
 export const recoveryReportQuerySchema = z.object({
   day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'day must be YYYY-MM-DD'),
-  vehicle: z.enum(['KDX 130Y', 'KCS 969P', 'KDC 099U', 'KDX 131Y']).optional(),
+  vehicle: z.enum(RECOVERY_PLATES).optional(),
   landscape: z.enum(['0', '1']).optional(),
 }).superRefine(({ day }, ctx) => {
   const utcDay = Date.parse(`${day}T00:00:00Z`)
