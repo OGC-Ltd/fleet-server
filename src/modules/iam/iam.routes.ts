@@ -19,6 +19,10 @@ import { WILDCARD } from '../../lib/permissions.js'
 import * as ctrl from './iam.controller.js'
 import { driversCheck } from './factorysuite-drivers-check.js'
 import { deactivatedUnits } from './wialon-deactivated.js'
+import {
+  listSupervisorsForAdmin, createSupervisor, editSupervisor,
+  supervisorQuerySchema, addSupervisorSchema, updateSupervisorSchema,
+} from './conduct-supervisors.js'
 import { listUsersQuerySchema, setFleetSchema, setGrantsSchema } from './iam.schema.js'
 
 const router = Router()
@@ -40,5 +44,13 @@ router.get('/factorysuite/drivers-check', driversCheck)
 // The units Wialon has deactivated, and those already gone from it, per
 // organisation (wialon-deactivated): read-only, nothing stored or hidden.
 router.get('/wialon/deactivated-units', deactivatedUnits)
+
+// The people who may be named under "Feedback provided by" on a driver
+// conduct case, per organisation (conduct-supervisors). Adding, renaming and
+// retiring is the System Administrator's; every operator READS the same list
+// through the reports route, which is a different grant.
+router.get('/conduct-supervisors', validateQuery(supervisorQuerySchema), listSupervisorsForAdmin)
+router.post('/conduct-supervisors', requireRealAuth, validateBody(addSupervisorSchema), createSupervisor)
+router.put('/conduct-supervisors/:id', requireRealAuth, validateBody(updateSupervisorSchema), editSupervisor)
 
 export default router

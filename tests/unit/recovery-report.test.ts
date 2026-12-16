@@ -28,6 +28,7 @@ vi.mock('../../src/modules/usage-review/usage-review.pdf.js', () => ({
 
 import { recoveryReportQuerySchema } from '../../src/modules/reports/report.schema.js'
 import { getRecoveryVehicleReport } from '../../src/modules/reports/recovery-report.service.js'
+import { RECOVERY_VEHICLES } from '../../src/modules/reports/recovery-fleet.js'
 import { renderRecoveryReportPdf } from '../../src/modules/reports/recovery-report.pdf.js'
 import { ConflictError } from '../../src/core/errors/errors.js'
 
@@ -51,12 +52,10 @@ describe('daily recovery vehicle report', () => {
   it('includes the fixed recovery roster, classifications, and daily metrics within scope', async () => {
     const report = await getRecoveryVehicleReport('org-1', '2026-10-28', new Set(['mechanical-id', 'puncture-id']))
 
-    expect(report.vehicles.map(({ plate, recoveryType }) => [plate, recoveryType])).toEqual([
-      ['KDX 130Y', 'mechanical'],
-      ['KCS 969P', 'mechanical'],
-      ['KDC 099U', 'mechanical'],
-      ['KDX 131Y', 'puncture'],
-    ])
+    // The whole roster, in the roster's order — read from it rather than
+    // copied, so adding a vehicle does not mean editing this line as well.
+    expect(report.vehicles.map(({ plate, recoveryType }) => [plate, recoveryType]))
+      .toEqual(RECOVERY_VEHICLES.map(v => [v.plate, v.recoveryType]))
     expect(report.vehicles[0]).toMatchObject({
       available: true, hasTelemetry: true, distanceKm: 12.3, fuelConsumedL: 8.1,
       stopsTotal: 1, route: [[-1.2, 36.8], [-1.21, 36.81]],
@@ -142,5 +141,33 @@ describe('daily recovery vehicle report', () => {
     expect(pdf.subarray(0, 5).toString()).toBe('%PDF-')
     expect(landscapePdf.subarray(0, 5).toString()).toBe('%PDF-')
     expect(mocks.loadOsmTile).toHaveBeenCalled()
+  })
+})
+
+/*
+ * The recovery fleet is one list (recovery-fleet, 16 Dec 2026). It used to be
+ * two: the service's roster and the query schema's own enum of the same four
+ * plates. A vehicle added to one and not the other would have been reported on
+ * but rejected from the page's picker.
+ */
+describe('the recovery fleet', () => {
+  it('offers every rostered vehicle to the picker, and nothing else', () => {
+    for (const { plate } of RECOVERY_VEHICLES) {
+      expect(recoveryReportQuerySchema.parse({ day: '2026-12-01', vehicle: plate }).vehicle).toBe(plate)
+    }
+    expect(() => recoveryReportQuerySchema.parse({ day: '2026-12-01', vehicle: 'KAA 000A' })).toThrow()
+  })
+
+  it('carries KDM 337M, as mechanical recovery (operator, 16 Dec 2026)', () => {
+    expect(RECOVERY_VEHICLES.find(v => v.plate === 'KDM 337M')).toEqual({ plate: 'KDM 337M', recoveryType: 'mechanical' })
+  })
+
+  it('gives every vehicle a plate and a kind, and no plate twice', () => {
+    const plates = RECOVERY_VEHICLES.map(v => v.plate)
+    expect(new Set(plates).size).toBe(plates.length)
+    for (const v of RECOVERY_VEHICLES) {
+      expect(v.plate).toMatch(/^K[A-Z]{2,3} \d{3}[A-Z]$/)
+      expect(['mechanical', 'puncture']).toContain(v.recoveryType)
+    }
   })
 })

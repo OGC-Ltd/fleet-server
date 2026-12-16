@@ -785,6 +785,13 @@ const schema = z.object({
    * this is only where to reach it.
    */
   UNIFI_RELAY_URL: z.string().url().optional(),
+
+  /**
+   * The relay's keeper sends this as X-Relay-Token to report a new address
+   * (PUT /api/v1/site-camera-relay; see modules/site-camera/relay-address).
+   * Unset turns that route off (404). A secret: SSM, never git.
+   */
+  UNIFI_RELAY_TOKEN: z.string().min(32).optional(),
 })
 
 /**

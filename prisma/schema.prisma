@@ -343,6 +343,7 @@ model Organisation {
   dashcamAlarms        DashcamAlarm[]
   dashcamCaptureDays   DashcamCaptureDay[]
   siteCameras          SiteCamera[]
+  conductSupervisors   ConductSupervisor[]
   alertDecisions       AlertDecision[]
   vehicleInsights      VehicleInsight[]
   plannerCustomers     PlannerCustomer[]
@@ -4360,4 +4361,38 @@ model SiteCamera {
   @@unique([organisationId, site, featureName, label])
   @@index([organisationId, site])
   @@map("site_cameras")
+}
+
+/// Someone whose name may be chosen under "Feedback provided by" on a driver
+/// conduct case: a site manager, a road patrol officer, a transport manager at
+/// the customer. NOT a `User`: these people do not sign in to Rai and hold no
+/// role, email or password, so an account for each would put 23 passwordless
+/// rows in the IAM people list and in every per-user count.
+///
+/// Why it exists (operator, 16 Dec 2026): the name was free text, and 23
+/// people had been typed 101 different ways ("Mr Hance - Aquamist", "M1chael",
+/// "SIiberian"), so the dashboard could not count who had given feedback.
+/// The list is per organisation and maintained by an admin under IAM; the
+/// dialog still accepts a name that is not on it, and such a name shows up
+/// there to be added.
+model ConductSupervisor {
+  id             String    @id @default(cuid())
+  organisationId String    @map("organisation_id")
+  /// Exactly as it should read on the case and in reports.
+  name           String
+  /// What they do, for the admin list only ("Site manager", "Road patrol").
+  title          String    @default("")
+  /// Off without being forgotten: someone who has left keeps their name on
+  /// past cases but drops out of the dialog's list.
+  active         Boolean   @default(true)
+  createdBy      String    @default("") @map("created_by")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+
+  /// One row per name per organisation, so the same person cannot be added twice.
+  @@unique([organisationId, name])
+  @@index([organisationId, active])
+  @@map("conduct_supervisors")
 }

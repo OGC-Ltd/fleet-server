@@ -28,12 +28,12 @@
 
 import { prisma } from '../../lib/prisma.js'
 import { logger } from '../../lib/logger.js'
-import { env } from '../../config/env.js'
 import {
   unifiAvailable, listCameras, cameraById, snapshot,
   UnifiError, UNIFI_TLS_PINNED,
   type UnifiCamera, type UnifiSnapshot,
 } from '../../providers/unifi/index.js'
+import { relayBase, refreshRelayBase } from './relay-address.js'
 
 export type SiteCameraState =
   /** No console is configured for this site, or it has no pinned certificate. */
@@ -109,7 +109,7 @@ const empty = (
  * Null when no relay is configured, which is the state today.
  */
 export function relayStreamUrl(name: string): string | null {
-  const base = (env.UNIFI_RELAY_URL ?? '').replace(/\/+$/, '')
+  const base = relayBase()
   if (!base || !name) return null
   return `${base}/api/stream.mp4?src=${encodeURIComponent(name)}`
 }
@@ -166,6 +166,7 @@ export async function getSiteCamera(
   orgId: string, site: string, featureName: string,
 ): Promise<SiteFeatureCameras> {
   const name = featureName.trim()
+  await refreshRelayBase()
   const first = await pairing(orgId, site, name)
   // An unpaired gate is simply a gate without a camera -- twenty-seven of the
   // twenty-eight survey points are -- so this never reports a misconfigured
@@ -276,6 +277,7 @@ export interface SitePlanCameras {
  * than failing the request: the plan still draws.
  */
 export async function getSitePlanCameras(orgId: string, site: string): Promise<SitePlanCameras> {
+  await refreshRelayBase()
   const rows = await prisma.siteCamera.findMany({
     where:   { organisationId: orgId, site, disabledAt: null },
     orderBy: [{ featureName: 'asc' }, ...ORDER],

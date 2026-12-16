@@ -1,7 +1,7 @@
 /** The Dormant Assets, Geofence and TAT and Fuel PDFs the server draws from the page's rows. */
 import { describe, it, expect } from 'vitest'
 import {
-  renderDormantPdf, renderGeofencePdf, renderTatFuelPdf, renderSpeedPdf, renderDeliveriesPdf, deliveriesFileName, deliveryCells, sheetStopCells, SHEET_STOP_HEADS, deliverySummary, customerCells, dormantFileName, geofenceFileName, tatFileName, tatPeriodWords, speedFileName, speedCells, speedSummary, peakLink, SPEED_HEADS,
+  renderDormantPdf, renderGeofencePdf, renderTatFuelPdf, renderSpeedPdf, renderDeliveriesPdf, deliveriesFileName, deliveryCells, sheetStopCells, SHEET_STOP_HEADS, deliverySummary, customerCells, dormantFileName, geofenceFileName, tatFileName, tatPeriodWords, speedFileName, speedTotalsNote, speedCells, speedSummary, peakLink, SPEED_HEADS,
   sectionDays, DORMANT_SECTIONS, stampWords, visitDuration, endsNow, tripWords, tatSummary, tatCells, TAT_HEADS, templateReportNo,
 } from '../../src/modules/reports/template-report.pdf.js'
 import { dormantPdfBodySchema, geofencePdfBodySchema, tatFuelPdfBodySchema, speedPdfBodySchema, deliveriesPdfBodySchema } from '../../src/modules/reports/report.schema.js'
@@ -9,6 +9,7 @@ import { dormantPdfBodySchema, geofencePdfBodySchema, tatFuelPdfBodySchema, spee
 const at = (s: string) => Date.parse(`${s}+03:00`)
 const isPdf = (b: Buffer) => b.subarray(0, 5).toString('latin1') === '%PDF-'
 const pages = (b: Buffer) => (b.toString('latin1').match(/\/Type \/Page\b/g) ?? []).length
+
 const LONG_PLACE = 'Kakamega - Webuye Road, Lugari, Kakamega County, 3.42 km from the Kabras Sugar factory main gate, near Malava'
 
 describe('Dormant Assets', () => {
@@ -141,6 +142,46 @@ describe('Speed Report', () => {
     expect(isPdf(await renderSpeedPdf(body, { orgCode: 'WESTSU', landscape: true }))).toBe(true)
     expect(pages(await renderSpeedPdf({ ...body, rows: [] }, { orgCode: 'WESTSU' }))).toBe(1)
     expect(speedFileName(body)).toBe('Speed Report West Kenya 2026-10-30.pdf')
+  })
+
+  /* A range, not just a day (operator, 16 Dec 2026). The page reads a day at a
+     time and totals the units; the PDF's job is to say honestly which days it
+     covers and that the figures are totals. */
+  describe('over a range of days', () => {
+    const range = (to?: string) => speedPdfBodySchema.parse({ fleet: 'West Kenya', day: '2026-12-01', ...(to ? { to } : {}), rows: [row] })
+
+    it('names both ends in the file name, and only one when there is one day', () => {
+      expect(speedFileName(range('2026-12-07'))).toBe('Speed Report West Kenya 2026-12-01 to 2026-12-07.pdf')
+      expect(speedFileName(range('2026-12-01'))).toBe('Speed Report West Kenya 2026-12-01.pdf')
+      expect(speedFileName(range())).toBe('Speed Report West Kenya 2026-12-01.pdf')
+    })
+
+    it('takes a day count on a row, and does not require one', () => {
+      expect(speedPdfBodySchema.parse({ fleet: 'W', day: '2026-12-01', rows: [{ ...row, days: 3 }] }).rows[0]!.days).toBe(3)
+      expect(range('2026-12-07').rows[0]!.days).toBeUndefined()
+    })
+
+    it('refuses a last day that is not a day', () => {
+      expect(() => speedPdfBodySchema.parse({ fleet: 'W', day: '2026-12-01', to: 'last week', rows: [row] })).toThrow()
+    })
+
+    it('says the figures are totals, and only when they are', () => {
+      expect(speedTotalsNote(range('2026-12-07'))).toMatch(/totalled over the period/)
+      expect(speedTotalsNote(range('2026-12-01'))).toBeNull()
+      expect(speedTotalsNote(body)).toBeNull()
+    })
+
+    it('draws the range report, and draws more than the one-day one', async () => {
+      // The words themselves cannot be read back: the content streams carry
+      // subset-encoded text. What this can honestly show is that the file is a
+      // PDF and that the extra note put extra drawing in it.
+      const made = async (b: Parameters<typeof renderSpeedPdf>[0]) => {
+        const pdf = await renderSpeedPdf(b, { orgCode: 'WESTSU', now: Date.UTC(2026, 11, 8) })
+        expect(isPdf(pdf)).toBe(true)
+        return pdf.length
+      }
+      expect(await made(range('2026-12-07'))).toBeGreaterThan(await made(range('2026-12-01')))
+    })
   })
 })
 

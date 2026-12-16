@@ -129,6 +129,8 @@ router.get('/driver-conduct/cases/pending-count', conductRead, conduct.pendingCo
 router.post('/driver-conduct/cases/found', conductRead, validateBody(foundCasesSchema), conduct.mergeFound)
 router.post('/driver-conduct/cases/import', conductRead, validateBody(importCasesSchema), conduct.importCases)
 router.put('/driver-conduct/cases/:caseKey/action', conductRead, validateBody(caseActionSchema), conduct.recordAction)
+// The names "Feedback provided by" may be chosen from (conduct-supervisors).
+router.get('/driver-conduct/supervisors', conductRead, conduct.supervisors)
 router.get('/driver-conduct/incidents', conductRead, conduct.listIncidents)
 router.post('/driver-conduct/incidents/import', conductRead, validateBody(importIncidentsSchema), conduct.importIncidents)
 router.put('/driver-conduct/incidents/:incidentId', conductRead, validateBody(incidentSchema), conduct.saveIncident)

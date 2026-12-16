@@ -3,15 +3,10 @@ import { prisma } from '../../lib/prisma.js'
 import { fleetDayBounds, getDayReportData } from '../trips/trip-report.service.js'
 import { buildTripReport } from '../trips/trip-report.build.js'
 import { reportableConsumptionL } from '../fuel/fuel-balance.js'
+import { RECOVERY_VEHICLES, type RecoveryVehiclePlate } from './recovery-fleet.js'
 
-export const RECOVERY_VEHICLES = [
-  { plate: 'KDX 130Y', recoveryType: 'mechanical' },
-  { plate: 'KCS 969P', recoveryType: 'mechanical' },
-  { plate: 'KDC 099U', recoveryType: 'mechanical' },
-  { plate: 'KDX 131Y', recoveryType: 'puncture' },
-] as const
+export { RECOVERY_VEHICLES, type RecoveryVehiclePlate }
 
-export type RecoveryVehiclePlate = (typeof RECOVERY_VEHICLES)[number]['plate']
 
 const normalisePlate = (plate: string) => plate.replace(/\s+/g, '').toUpperCase()
 
