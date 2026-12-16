@@ -22,6 +22,7 @@ import vehicleRoutes from './modules/vehicles/vehicle.routes.js'
 import routeAheadRoutes from './modules/route-ahead/route-ahead.routes.js'
 import cameraRoutes from './modules/camera/camera.routes.js'
 import siteCameraRoutes from './modules/site-camera/site-camera.routes.js'
+import relayAddressRoutes from './modules/site-camera/relay-address.routes.js'
 import dashcamRoutes from './modules/dashcam/dashcam.routes.js'
 import { lookup as vehicleLookup } from './modules/vehicles/vehicle-lookup.js'
 import tripRoutes from './modules/trips/trip.routes.js'
@@ -314,6 +315,8 @@ export function createApp() {
   // middleware/webhookAuth. Both FactorySuite webhooks (alerts and the work
   // plan one, WORK_PLANNER_HOOK) post here.
   app.use('/webhook', webhookRoutes)
+  // The camera relay reporting its new address (token, no user session).
+  app.use(`${v1}/site-camera-relay`, relayAddressRoutes)
 
   app.use(`${orgBase}/users`, userRoutes)
   app.use(`${orgBase}/user-groups`, userGroupRoutes)

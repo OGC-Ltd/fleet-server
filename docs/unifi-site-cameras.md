@@ -914,3 +914,33 @@ the still. The window plays `(<relay>)/api/stream.mp4?src=<name>` in a plain
 The token itself is **not** stored in `site_cameras`. It is a credential, that
 row is readable by anyone who may see the map, and the relay is the only thing
 that needs it.
+
+## 17. The relay reports its own address (15 Dec 2026)
+
+The relay runs on the office laptop behind a Cloudflare **quick** tunnel. A quick
+tunnel's address is random and changes whenever the tunnel restarts (a reboot,
+a network drop it cannot ride out, Cloudflare recycling it). Until now each
+change meant writing `UNIFI_RELAY_URL` to SSM and recreating the server
+container (~40 s of 502s for everyone), by hand.
+
+Now the laptop's keeper (`sukari-relay\keeper.ps1`) sends the address itself:
+
+    PUT /api/v1/site-camera-relay   X-Relay-Token: <UNIFI_RELAY_TOKEN>   { "url": "https://<name>.trycloudflare.com" }
+    GET /api/v1/site-camera-relay   (same header) -> the address handed out now
+
+- It sends on start, on every new address, and hourly; a failed send is retried every minute.
+- The server keeps it in Redis (`unifi:relay-url`, cache db 0), so every process
+  and every restart has it, and reads it at most every 10 s per process. **No restart.**
+- **A pushed address wins over `UNIFI_RELAY_URL`**, which is now only the
+  fallback for a server never told. To hand control back to the environment,
+  delete that Redis key.
+- Only an https origin under `trycloudflare.com` or `raioperations.com` is
+  accepted: it lands in every viewer's `<video src>`, so a leaked token must not
+  be able to point the cameras somewhere else.
+- `UNIFI_RELAY_TOKEN` (min 32 chars) lives in SSM; the laptop holds the same
+  value in `sukari-relay\relay-token.txt`. Unset, the route answers 404.
+  Stored once with `unifi-relay-token-cloudshell.sh`.
+
+A named tunnel (a fixed `cams.raioperations.com`) would make the address stop
+changing at all; it needs raioperations.com's DNS on Cloudflare, which is still
+at Squarespace.
