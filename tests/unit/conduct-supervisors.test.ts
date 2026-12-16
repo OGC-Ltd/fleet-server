@@ -5,7 +5,7 @@
  * anything and a name typed once is offered next time.
  */
 import { describe, it, expect } from 'vitest'
-import { mergeOptions } from '../../src/modules/reports/conduct-supervisors.service.js'
+import { mergeOptions, tidyName, NAME_MAX } from '../../src/modules/reports/conduct-supervisors.service.js'
 
 describe('mergeOptions', () => {
   it('counts a listed person from the cases that name them', () => {
@@ -54,5 +54,30 @@ describe('mergeOptions', () => {
 
   it('answers with nothing for an organisation with no list and no cases', () => {
     expect(mergeOptions([], [])).toEqual([])
+  })
+})
+
+describe('tidyName', () => {
+  it('trims the ends', () => {
+    expect(tidyName('  Hance  ')).toBe('Hance')
+  })
+
+  it('collapses the spaces inside, so one person cannot be added twice', () => {
+    expect(tidyName('Mr   Hance')).toBe('Mr Hance')
+    expect(tidyName('Samuel\t\tImbaya')).toBe('Samuel Imbaya')
+  })
+
+  it('turns a name of nothing but spaces into nothing', () => {
+    expect(tidyName('   ')).toBe('')
+    expect(tidyName('\n\t')).toBe('')
+  })
+
+  it('leaves an ordinary name alone', () => {
+    expect(tidyName('Siberian Iris')).toBe('Siberian Iris')
+  })
+
+  it('allows a name as long as the case column takes', () => {
+    expect(NAME_MAX).toBe(160)
+    expect(tidyName('a'.repeat(160))).toHaveLength(160)
   })
 })
