@@ -31,8 +31,10 @@ import { subscribersOf } from './subscriptions.js'
 export { PROBE_ACCEPTED, PROBE_ASSESSED, PROBE_VERIFIED, EVENT_TYPES } from './event-types.js'
 export const CONTRACT_VERSION = 1
 
-/** Categories whose acceptance FactorySuite is told about. */
-const SENSOR_CATEGORIES = ['fuel_probe', 'sensor'] as const
+/** Categories whose acceptance FactorySuite is told about: the probe, other
+ * sensors, and the tracker itself (a tracker or GPS fault is fixed at the unit
+ * like a probe). Ignition and mechanical faults are not. */
+const SENSOR_CATEGORIES = ['fuel_probe', 'sensor', 'tracker', 'gps'] as const
 
 export interface ProbeJob {
   targetKind: string
@@ -41,7 +43,7 @@ export interface ProbeJob {
   faultCategories: string[]
 }
 
-/** A ControlTech job about a sensor (a fuel probe, or another sensor). */
+/** A ControlTech job about a sensor: a fuel probe, another sensor, the tracker or GPS. */
 export function isSensorJob(job: ProbeJob): boolean {
   if (job.queue !== 'controltech') return false
   if (job.targetKind === 'probe') return true
