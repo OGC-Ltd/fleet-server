@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect } from 'vitest'
-import { dotFor, oldestReading, onlineFromAccessMode, STALE_DAYS } from '../../src/modules/dashcam/unit-status.service.js'
+import { dotFor, oldestReading, onlineFromAccessMode, probeDotFor, STALE_DAYS } from '../../src/modules/dashcam/unit-status.service.js'
 
 const now = Date.parse('2026-12-09T09:00:00+03:00')
 const ago = (days: number) => new Date(now - days * 86_400_000)
@@ -107,5 +107,37 @@ describe('oldestReading', () => {
 
   it('is null when there is nothing stored', () => {
     expect(oldestReading([], new Set(['a']))).toBeNull()
+  })
+})
+
+/**
+ * The fuel probe column (operator, 17 Dec 2026): "a new column of fuel probe
+ * status, then we have its last date of reporting … those reported more than a
+ * week should be highlighted in red".
+ */
+describe('probeDotFor', () => {
+  it('is green while the probe is reporting now', () => {
+    expect(probeDotFor(true, ago(0.1), now)).toBe('online')
+    expect(probeDotFor(true, ago(0.9), now)).toBe('online')
+  })
+
+  it('goes grey after a day of silence, before it is a week old', () => {
+    expect(probeDotFor(true, ago(1.1), now)).toBe('quiet')
+    expect(probeDotFor(true, ago(6.9), now)).toBe('quiet')
+  })
+
+  it('turns red past a week, which is what the page is for', () => {
+    expect(probeDotFor(true, ago(7.1), now)).toBe('stale')
+    // KCC 386Z (Menengai), fitted and calibrated, last level 28 Oct 2026.
+    expect(probeDotFor(true, new Date(Date.parse('2026-10-28T19:12:20Z')), now)).toBe('stale')
+  })
+
+  it('separates a probe that has never reported from a unit that has none', () => {
+    expect(probeDotFor(true, null, now)).toBe('never')
+    expect(probeDotFor(false, null, now)).toBe('unknown')
+  })
+
+  it('leaves a unit with no fuel sensor blank, however old its last level', () => {
+    expect(probeDotFor(false, ago(400), now)).toBe('unknown')
   })
 })
