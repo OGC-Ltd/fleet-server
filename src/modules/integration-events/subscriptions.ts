@@ -20,7 +20,6 @@ import type { Request, Response, NextFunction } from 'express'
 import { randomBytes } from 'node:crypto'
 import { isIP } from 'node:net'
 import { z } from 'zod'
-import { env } from '../../config/env.js'
 import { logger } from '../../lib/logger.js'
 import { prisma } from '../../lib/prisma.js'
 import { sendError, sendSuccess } from '../../core/response/response.js'
@@ -32,14 +31,23 @@ const OWNER = 'factorysuite'
 export const newSecret = () => `whsec_${randomBytes(32).toString('base64url')}`
 
 /**
- * Where we are willing to POST. HTTPS in production, and never to this box or
- * a private network: a subscription is an instruction to make our server send
- * requests, so it must not be a way to reach what only the server can reach.
+ * Where we are willing to POST: http or https, never to this box or a private
+ * network. A subscription is an instruction to make our server send requests,
+ * so it must not be a way to reach what only the server can reach. Every body
+ * is signed, so a plain-http receiver can still tell our events from forgeries.
+ *
+ * TEST_HOOK_URL is a pseudo URL for a developer with no server yet: deliveries
+ * to it never leave this box and are logged as answered 200, so the activity
+ * log shows events arriving before they point a hook at a real address.
  */
-export function urlProblem(raw: string, production = env.NODE_ENV === 'production'): string | null {
+export const TEST_HOOK_URL = 'test://inbox'
+export const isTestHook = (url: string) => url === TEST_HOOK_URL
+
+export function urlProblem(raw: string): string | null {
+  if (isTestHook(raw)) return null
   let u: URL
   try { u = new URL(raw) } catch { return 'url must be an absolute URL' }
-  if (u.protocol !== 'https:' && (production || u.protocol !== 'http:')) return 'url must be https'
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return `url must be http, https or ${TEST_HOOK_URL}`
   if (u.username || u.password) return 'url must not carry credentials'
   const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase()
   if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.internal') || host.endsWith('.local')) {

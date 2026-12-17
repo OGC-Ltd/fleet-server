@@ -27,6 +27,7 @@ import { createHmac } from 'node:crypto'
 import { env } from '../../config/env.js'
 import { logger } from '../../lib/logger.js'
 import { prisma } from '../../lib/prisma.js'
+import { isTestHook } from './subscriptions.js'
 
 const TIMEOUT_MS = 10_000
 const BATCH = 25
@@ -82,6 +83,10 @@ async function sendOne(row: Row, now: Date, manual = false): Promise<'sent' | 'r
   let error: string | null = null
   const started = Date.now()
   try {
+    if (isTestHook(sub.url)) {
+      // The pseudo URL: nothing is sent; the delivery is logged as answered.
+      status = 200
+    } else {
     const res = await fetch(sub.url, {
       method: 'POST',
       headers: {
@@ -98,6 +103,7 @@ async function sendOne(row: Row, now: Date, manual = false): Promise<'sent' | 'r
     })
     status = res.status
     if (!res.ok) error = `HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 300)}`
+    }
   } catch (err) {
     error = err instanceof Error ? err.message : String(err)
   }

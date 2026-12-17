@@ -30,7 +30,7 @@ import { logger } from '../../lib/logger.js'
 import { prisma } from '../../lib/prisma.js'
 import { sendError, sendSuccess } from '../../core/response/response.js'
 import { developerOf, signDeveloperSession, mintApiKey } from './developer.auth.js'
-import { eventsSchema, newSecret, stopDeliveries, urlProblem } from '../integration-events/subscriptions.js'
+import { eventsSchema, isTestHook, newSecret, stopDeliveries, urlProblem } from '../integration-events/subscriptions.js'
 import { retryDelivery, sign } from '../integration-events/integration-events.push.js'
 
 const MAX_KEYS = 10
@@ -133,6 +133,7 @@ export async function login(req: Request, res: Response, next: NextFunction) {
     const dev = await prisma.developerAccount.findUnique({ where: { email: body.data.email }, select: { ...ACCOUNT_SELECT, passwordHash: true } })
     const ok = await bcrypt.compare(body.data.password, dev?.passwordHash ?? await dummy())
     if (!dev || !ok) return sendError(res, 401, 'Email or password is wrong')
+    if (dev.status === 'deleted') return sendError(res, 403, 'This account was deleted. Contact the Logistics team.')
     await prisma.developerAccount.update({ where: { id: dev.id }, data: { lastLoginAt: new Date() } })
     sendSuccess(res, { token: signDeveloperSession(dev), account: accountView(dev) })
   } catch (err) { next(err) }
@@ -324,6 +325,8 @@ export async function testHook(req: Request, res: Response, next: NextFunction) 
     let status: number | null = null
     let error: string | null = null
     try {
+      if (isTestHook(hook.url)) status = 200 // the pseudo URL: nothing leaves this box
+      else {
       const r = await fetch(hook.url, {
         method: 'POST',
         headers: {
@@ -334,6 +337,7 @@ export async function testHook(req: Request, res: Response, next: NextFunction) 
       })
       status = r.status
       if (!r.ok) error = `HTTP ${r.status}: ${(await r.text().catch(() => '')).slice(0, 300)}`
+      }
     } catch (err) {
       error = err instanceof Error ? err.message : String(err)
     }

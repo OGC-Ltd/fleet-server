@@ -4,7 +4,7 @@ vi.mock('../../src/lib/prisma.js')
 
 import { prismaMock } from '../helpers/prisma.mock.js'
 import {
-  createSubscription, deleteSubscription, listSubscriptions, updateSubscription, urlProblem,
+  createSubscription, deleteSubscription, listSubscriptions, updateSubscription, urlProblem, TEST_HOOK_URL,
 } from '../../src/modules/integration-events/subscriptions.js'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -27,21 +27,22 @@ const stored = {
 }
 
 describe('urlProblem', () => {
-  it('takes a public https URL', () => expect(urlProblem('https://factorysuite.org/hooks/x', true)).toBeNull())
-  it('wants https in production, allows http elsewhere', () => {
-    expect(urlProblem('http://factorysuite.org/x', true)).toBe('url must be https')
-    expect(urlProblem('http://factorysuite.org/x', false)).toBeNull()
-    expect(urlProblem('ftp://factorysuite.org/x', false)).toBe('url must be https')
+  it('takes a public https URL', () => expect(urlProblem('https://factorysuite.org/hooks/x')).toBeNull())
+  it('takes http too, and the test inbox pseudo URL, but no other scheme', () => {
+    expect(urlProblem('http://factorysuite.org/x')).toBeNull()
+    expect(urlProblem(TEST_HOOK_URL)).toBeNull()
+    expect(urlProblem('test://elsewhere')).toBe('url must be http, https or test://inbox')
+    expect(urlProblem('ftp://factorysuite.org/x')).toBe('url must be http, https or test://inbox')
   })
   it('never this box or a private network', () => {
     for (const u of ['https://localhost/x', 'https://127.0.0.1/x', 'https://10.0.0.5/x', 'https://172.20.1.1/x',
       'https://192.168.1.10/x', 'https://169.254.169.254/latest', 'https://[::1]/x', 'https://redis.internal/x']) {
-      expect(urlProblem(u, true), u).toBe('url must be a public address')
+      expect(urlProblem(u), u).toBe('url must be a public address')
     }
   })
   it('no credentials in the URL, nothing that is not a URL', () => {
-    expect(urlProblem('https://u:p@factorysuite.org/x', true)).toBe('url must not carry credentials')
-    expect(urlProblem('factorysuite.org', true)).toBe('url must be an absolute URL')
+    expect(urlProblem('https://u:p@factorysuite.org/x')).toBe('url must not carry credentials')
+    expect(urlProblem('factorysuite.org')).toBe('url must be an absolute URL')
   })
 })
 

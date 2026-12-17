@@ -52,7 +52,7 @@ export const developerSession: RequestHandler = async (req, res, next) => {
     try { payload = jwt.verify(token, env.JWT_SECRET) as typeof payload } catch { return sendError(res, 401, 'Session expired: sign in again') }
     if (payload.typ !== 'developer' || !payload.sub) return sendError(res, 401, 'Not a developer session')
     const dev = await prisma.developerAccount.findUnique({ where: { id: payload.sub }, select: DEV_SELECT })
-    if (!dev) return sendError(res, 401, 'Account not found')
+    if (!dev || dev.status === 'deleted') return sendError(res, 401, 'Account not found')
     res.locals['developer'] = dev satisfies DeveloperContext
     next()
   } catch (err) { next(err) }
@@ -114,7 +114,8 @@ export const apiKeyAuth: RequestHandler = async (req, res, next) => {
     logRequest(req, res, key.developer.id, key.id, started)
     if (key.revokedAt) return refuse(res, 401, 'This API key was revoked')
     if (key.developer.status !== 'approved') {
-      return refuse(res, 403, key.developer.status === 'suspended' ? 'Account suspended' : 'Account awaiting approval')
+      return refuse(res, 403, key.developer.status === 'suspended' ? 'Account suspended'
+        : key.developer.status === 'deleted' ? 'Account deleted' : 'Account awaiting approval')
     }
     res.locals['developer'] = { ...key.developer, keyId: key.id } satisfies DeveloperContext
     // At most one write a minute per key for "last used".
