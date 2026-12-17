@@ -301,4 +301,31 @@ describe('approval', () => {
     await call(admin.suspend, { params: { id: 'dev1' }, body: {}, user: { id: 'admin' } })
     expect(p.eventDelivery.updateMany.mock.calls[0][0].where).toEqual({ subscriptionId: 'h1', nextAttemptAt: { not: null } })
   })
+  it('deleting marks the account deleted, stops its pushes and names the purge date', async () => {
+    p.developerAccount.updateMany.mockResolvedValue({ count: 1 })
+    p.eventSubscription.findMany.mockResolvedValue([{ id: 'h1' }])
+    p.eventDelivery.updateMany.mockResolvedValue({ count: 1 })
+    const { res } = await call(admin.remove, { params: { id: 'dev1' }, user: { id: 'admin' } })
+    expect(res.statusCode).toBe(200)
+    expect(p.developerAccount.updateMany.mock.calls[0][0]).toMatchObject({ where: { id: 'dev1', status: { not: 'deleted' } }, data: { status: 'deleted' } })
+    expect(p.developerAccount.delete).not.toHaveBeenCalled()
+    expect(p.developerAccount.deleteMany).not.toHaveBeenCalled()
+    expect(p.eventDelivery.updateMany).toHaveBeenCalled()
+  })
+
+  it('the purge removes only accounts deleted more than 30 days ago', async () => {
+    p.developerAccount.deleteMany.mockResolvedValue({ count: 2 })
+    const now = new Date('2026-12-18T00:00:00Z')
+    expect(await admin.purgeDeletedDevelopers(now)).toBe(2)
+    expect(p.developerAccount.deleteMany.mock.calls[0][0].where).toEqual({ status: 'deleted', updatedAt: { lt: new Date('2026-11-18T00:00:00Z') } })
+  })
+
+  it('a deleted account cannot be approved or sign in', async () => {
+    p.organisation.count.mockResolvedValue(1)
+    p.developerAccount.updateMany.mockResolvedValue({ count: 0 })
+    expect((await call(admin.approve, { params: { id: 'dev1' }, body: { organisationIds: ['org1'] }, user: { id: 'admin' } })).res.statusCode).toBe(404)
+    const passwordHash = await bcrypt.hash('correct-horse-1', 4)
+    p.developerAccount.findUnique.mockResolvedValue({ ...account, status: 'deleted', passwordHash })
+    expect((await call(portal.login, { body: { email: 'dev@acme.io', password: 'correct-horse-1' } })).res.statusCode).toBe(403)
+  })
 })
