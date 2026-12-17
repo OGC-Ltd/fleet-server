@@ -25,13 +25,16 @@ const p = prismaMock as any
 const ct = { queue: 'controltech', targetKind: 'unit', faultCategory: null, faultCategories: [] as string[] }
 
 describe('isSensorJob', () => {
-  it('a ControlTech job with a fuel probe or sensor fault', () => {
+  it('a ControlTech job with a fuel probe, sensor, tracker or GPS fault', () => {
     expect(isSensorJob({ ...ct, faultCategories: ['gps', 'fuel_probe'] })).toBe(true)
+    expect(isSensorJob({ ...ct, faultCategories: ['tracker', 'gps'] })).toBe(true)
+    expect(isSensorJob({ ...ct, faultCategory: 'gps' })).toBe(true)
     expect(isSensorJob({ ...ct, faultCategory: 'sensor' })).toBe(true)
     expect(isSensorJob({ ...ct, targetKind: 'probe', faultCategory: 'fuel_probe' })).toBe(true)
   })
-  it('not a tracker-only job, nor anything in the workshop queue', () => {
-    expect(isSensorJob({ ...ct, faultCategories: ['tracker', 'gps'] })).toBe(false)
+  it('not an ignition or mechanical job, nor anything in the workshop queue', () => {
+    expect(isSensorJob({ ...ct, faultCategories: ['ignition'] })).toBe(false)
+    expect(isSensorJob({ ...ct, faultCategories: ['engine'] })).toBe(false)
     expect(isSensorJob({ ...ct, queue: 'workshop', faultCategory: 'fuel_probe' })).toBe(false)
   })
 })
@@ -118,8 +121,15 @@ describe('publishProbeAccepted', () => {
     expect(await publishProbeAccepted('item')).toBeTruthy()
   })
 
+  it('is published for a tracker job', async () => {
+    const cats = { faultCategory: 'tracker', faultCategories: ['tracker', 'gps'] }
+    p.repairReportItem.findUnique.mockImplementation(async (a: { select: Record<string, unknown> }) => ('vehicle' in a.select ? { ...full, ...cats } : { ...job, ...cats }))
+    expect(await publishProbeAccepted('item')).toBeTruthy()
+    expect(p.integrationEvent.create.mock.calls[0][0].data.payload.ticket.faultCategories).toEqual(['tracker', 'gps'])
+  })
+
   it('says nothing for a job that is not about a sensor', async () => {
-    p.repairReportItem.findUnique.mockResolvedValue({ ...job, faultCategories: ['tracker'] })
+    p.repairReportItem.findUnique.mockResolvedValue({ ...job, faultCategories: ['ignition'] })
     expect(await publishProbeAccepted('item')).toBeNull()
   })
 

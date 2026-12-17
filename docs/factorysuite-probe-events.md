@@ -1,4 +1,4 @@
-# Sensor jobs between Logistics and FactorySuite: accepted, assessed, verified
+# Sensor and tracker jobs between Logistics and FactorySuite: accepted, assessed, verified
 
 **Status:** built on `feat/probe-accepted-event`, 2026-12-17. Changed 2026-12-18 (`feat/probe-assessment-events`): the job card
 is opened on the assessment, not on acceptance, and the verification is sent too. Code is in `src/modules/integration-events/` and
@@ -7,7 +7,7 @@ is opened on the assessment, not on acceptance, and the verification is sent too
 ## The loop
 
 ```
-Operator ──flag──▶ Logistics            (a fuel probe / sensor fault: one ControlTech job, one RT- ticket)
+Operator ──flag──▶ Logistics            (a fuel probe, sensor, tracker or GPS fault: one ControlTech job, one RT- ticket)
 ControlTech technician ──accept──▶ Logistics   (claim from the queue, or accept an assignment)
 Logistics ──event.probe.accepted──▶ FactorySuite          push (signed POST) and/or pull (GET feed)
 FactorySuite ──event.probe.acknowledged {eventId}──▶ Logistics          received; no job card yet
@@ -20,7 +20,7 @@ Logistics ──event.probe.verified {verification.result: passed | failed}─�
 ```
 
 What we send:
-- An event is published when a technician accepts a **ControlTech job with a fuel-probe or sensor fault**.
+- An event is published when a technician accepts a **ControlTech job with a fuel-probe, sensor, tracker or GPS fault**. Ignition and mechanical faults publish nothing.
 - It is published once per technician. If the job is rejected and a different technician accepts it, it is published again.
 - `event.probe.assessed` is published each time the technician decides the path (remote, or physical, including "remote fix not possible"), and `event.probe.verified` each time the Control Room verifies. Both only for a ticket that had an `event.probe.accepted`, and both carry the same fields plus an `assessment` or `verification` section.
 - Each event is written to `integration_events` before anything is sent, so nothing is lost if FactorySuite is down.
