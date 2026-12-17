@@ -37,7 +37,10 @@ export interface FuelTarget {
   kmPerL: number
   /** As the sheet gives it: "4.70" or "5.5-6.5". */
   words: string
-  source: 'vehicle' | 'model'
+  /** 'approved' is Menengai's agreed rate for the unit's class — see morl-fuel-rates. */
+  source: 'vehicle' | 'model' | 'approved'
+  /** The fleet sheet's TYPE, on an approved rate, so a reader sees what it was judged as. */
+  type?: string
 }
 
 const norm = (s: string | null | undefined) => String(s ?? '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim()

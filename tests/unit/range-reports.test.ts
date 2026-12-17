@@ -18,7 +18,12 @@ const pool = {
   fuelTheft: { findMany: vi.fn(async () => []) },
 }
 vi.mock('../../src/lib/report-db.js', () => ({ reportDb: () => pool }))
+/* The organisation the report is for. Menengai is held to its approved
+   operational rates (17 Dec 2026); every other organisation keeps the per-unit
+   standard and the sheets, which is what these fixtures exercise. */
+const org = { code: 'SUKARI' }
 const prisma = {
+  organisation: { findUnique: vi.fn(async () => org) },
   // Probe fault episodes (2026-11-25): KCX 001A's tracker reported lost tubes during the range
   sensorFaultEpisode: { findMany: vi.fn(async () => [{ vehicleId: 'v2', detail: 'Fuel probe: Lost Contact with Tubes Error - Needs Replacement', startedAt: new Date(0) }]) },
   vehicle: { findMany: vi.fn(async () => [
@@ -39,7 +44,7 @@ vi.mock('../../src/modules/dashcam/dashcam.service.js', () => ({ getAlarms }))
 const { rangeBounds, fuelConsumptionRate, alarmDistribution, alarmKind, unauthorizedPassengers } = await import('../../src/modules/reports/range-reports.service.js')
 const { targetFor, unitTarget } = await import('../../src/modules/reports/fuel-target-rates.js')
 
-beforeEach(() => { queries.length = 0 })
+beforeEach(() => { queries.length = 0; org.code = 'SUKARI' })
 
 describe('a range of fleet days', () => {
   it('runs from the first midnight to the end of the last day, Nairobi', () => {
@@ -86,6 +91,24 @@ describe('fuel consumption rate', () => {
     expect(out.totals).toMatchObject({ units: 3, measured: 1, consumedL: 9.4 })
     expect(queries.filter((q) => q.includes('LAG(')).length).toBe(2)
   })
+  /*
+   * Menengai alone (operator, 17 Dec 2026): the approved operational rates are
+   * the ONLY source of a target there. None of these three fixtures is in MORL
+   * FLEET.xlsx, so all three lose the target they had — KDA 258J its 4.70 from
+   * the plate sheet, KCX 001A its 5.8 as an FH, and v3 the 2.5 typed against it
+   * as its own standard. That the per-unit standard no longer wins is the whole
+   * change. The rates themselves are tested in morl-fuel-rates.test.ts.
+   */
+  it('holds Menengai to the approved rates alone', async () => {
+    const before = await fuelConsumptionRate('o', null, '2026-11-06', '2026-11-07', T0 + 30 * 86_400_000)
+    expect(before.rows.map((r) => r.target?.kmPerL ?? null)).toEqual([4.7, 5.8, 2.5])
+
+    org.code = 'MENENGAI'
+    const out = await fuelConsumptionRate('o', null, '2026-11-06', '2026-11-07', T0 + 30 * 86_400_000)
+    expect(out.rows.map((r) => r.target)).toEqual([null, null, null])
+    expect(out.rows.every((r) => r.belowTarget === null)).toBe(true)
+  })
+
   it('keeps a finished day, so a second run reads only the database edges', async () => {
     await fuelConsumptionRate('o', null, '2026-11-06', '2026-11-07', T0 + 30 * 86_400_000)
     expect(queries.filter((q) => q.includes('LAG(')).length).toBe(0)
