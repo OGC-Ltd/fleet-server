@@ -1,0 +1,205 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "Aquamist PL2",
+    "category": "perimeter",
+    "kind": "boundary"
+   },
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       36.6572727,
+       -1.2051775
+      ],
+      [
+       36.6573334,
+       -1.2051726
+      ],
+      [
+       36.6573377,
+       -1.2051826
+      ],
+      [
+       36.6574603,
+       -1.2051216
+      ],
+      [
+       36.6586092,
+       -1.2045159
+      ],
+      [
+       36.658663,
+       -1.2044832
+      ],
+      [
+       36.6584419,
+       -1.2040685
+      ],
+      [
+       36.658113,
+       -1.2042446
+      ],
+      [
+       36.6579647,
+       -1.2043223
+      ],
+      [
+       36.6577812,
+       -1.2044173
+      ],
+      [
+       36.657107,
+       -1.2047794
+      ],
+      [
+       36.6572166,
+       -1.2050295
+      ],
+      [
+       36.6571945,
+       -1.2050379
+      ],
+      [
+       36.6572387,
+       -1.2051251
+      ],
+      [
+       36.6572306,
+       -1.20513
+      ],
+      [
+       36.657223,
+       -1.2051353
+      ],
+      [
+       36.6572394,
+       -1.2051641
+      ],
+      [
+       36.6572524,
+       -1.2051898
+      ],
+      [
+       36.6572625,
+       -1.2051841
+      ],
+      [
+       36.6572727,
+       -1.2051775
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "PL2 Gate",
+    "category": "gate",
+    "kind": "point"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     36.6572804,
+     -1.2051205
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "Driveway",
+    "category": "facility",
+    "kind": "point"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     36.6575385,
+     -1.2049141
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "Parking/Loading",
+    "category": "parking",
+    "kind": "point"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     36.6582587,
+     -1.2045603
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "Garage Park",
+    "category": "workshop",
+    "kind": "point"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     36.6581139,
+     -1.2042932
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "Loading/Pump",
+    "category": "facility",
+    "kind": "point"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     36.6583208,
+     -1.2046176
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "Garage",
+    "category": "workshop",
+    "kind": "point"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     36.6578255,
+     -1.2045446
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "Generator Entrance",
+    "category": "gate",
+    "kind": "point"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     36.6572549,
+     -1.2050572
+    ]
+   }
+  }
+ ]
+}

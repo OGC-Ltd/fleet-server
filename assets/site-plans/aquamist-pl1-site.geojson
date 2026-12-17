@@ -1,0 +1,143 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "Aquamist PL1",
+    "category": "perimeter",
+    "kind": "boundary"
+   },
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       36.6571132,
+       -1.2063716
+      ],
+      [
+       36.6574594,
+       -1.2062222
+      ],
+      [
+       36.657352,
+       -1.2059626
+      ],
+      [
+       36.65736,
+       -1.2059614
+      ],
+      [
+       36.6573418,
+       -1.2059151
+      ],
+      [
+       36.6573993,
+       -1.2058908
+      ],
+      [
+       36.6573292,
+       -1.2057255
+      ],
+      [
+       36.6570351,
+       -1.2058531
+      ],
+      [
+       36.6570178,
+       -1.2058488
+      ],
+      [
+       36.6569207,
+       -1.2058985
+      ],
+      [
+       36.6570031,
+       -1.2060943
+      ],
+      [
+       36.6571132,
+       -1.2063716
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "PL1 Gate",
+    "category": "gate",
+    "kind": "point"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     36.6570057,
+     -1.2061006
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "Parking",
+    "category": "parking",
+    "kind": "point"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     36.6570564,
+     -1.2059463
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "Loading 1",
+    "category": "facility",
+    "kind": "point"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     36.6572019,
+     -1.2062619
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "Loading 2",
+    "category": "facility",
+    "kind": "point"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     36.6571364,
+     -1.2061125
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "Offloading 1",
+    "category": "facility",
+    "kind": "point"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     36.6571003,
+     -1.2060801
+    ]
+   }
+  }
+ ]
+}

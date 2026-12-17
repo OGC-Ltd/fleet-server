@@ -1,0 +1,208 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "Dumping Site",
+    "category": "facility",
+    "kind": "point"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     36.8478713,
+     -1.3105018
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "MDF_RS",
+    "category": "facility",
+    "kind": "point"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     36.848277,
+     -1.3093801
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "MDF_LS",
+    "category": "facility",
+    "kind": "point"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     36.8485437,
+     -1.3092495
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "Next to Sukari",
+    "category": "facility",
+    "kind": "point"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     36.8486341,
+     -1.3094444
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "Admin Block",
+    "category": "facility",
+    "kind": "point"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     36.8480459,
+     -1.3101853
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "Loading Zone",
+    "category": "facility",
+    "kind": "point"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     36.8482257,
+     -1.3104265
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "Timsales",
+    "category": "perimeter",
+    "kind": "boundary"
+   },
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       36.8471723,
+       -1.3101352
+      ],
+      [
+       36.8473252,
+       -1.3100507
+      ],
+      [
+       36.8473479,
+       -1.3100685
+      ],
+      [
+       36.8473873,
+       -1.3100346
+      ],
+      [
+       36.847447,
+       -1.3101284
+      ],
+      [
+       36.8474058,
+       -1.3101447
+      ],
+      [
+       36.8475538,
+       -1.3102924
+      ],
+      [
+       36.8480121,
+       -1.3106406
+      ],
+      [
+       36.8481865,
+       -1.3107074
+      ],
+      [
+       36.8488518,
+       -1.3109184
+      ],
+      [
+       36.8491291,
+       -1.3109404
+      ],
+      [
+       36.8497557,
+       -1.3106164
+      ],
+      [
+       36.8489896,
+       -1.3092379
+      ],
+      [
+       36.8488743,
+       -1.3088428
+      ],
+      [
+       36.8486065,
+       -1.3088369
+      ],
+      [
+       36.8467064,
+       -1.3097909
+      ],
+      [
+       36.8471723,
+       -1.3101352
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "Main Gate",
+    "category": "gate",
+    "kind": "point"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     36.8474752,
+     -1.3100719
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "Godown Entrance",
+    "category": "gate",
+    "kind": "point"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     36.8478206,
+     -1.3098943
+    ]
+   }
+  }
+ ]
+}
