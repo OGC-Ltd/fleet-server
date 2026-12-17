@@ -41,5 +41,11 @@ export function resetPrismaMock() {
     const delegate = model.charAt(0).toLowerCase() + model.slice(1)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     ;((prismaMock as any)[delegate].findMany as any).mockResolvedValue([])
+    // `groupBy` for the same reason: it is a SELECT with a GROUP BY and the
+    // real client always answers with an array. Unset, it came back undefined
+    // and a caller mapping over its rows failed in a test about something else
+    // (Unit Status's fuel probe column, 17 Dec 2026).
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ;((prismaMock as any)[delegate].groupBy as any).mockResolvedValue([])
   }
 }

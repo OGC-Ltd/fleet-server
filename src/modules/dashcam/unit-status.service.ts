@@ -46,6 +46,22 @@
  *   vssLastOnlineAt the nightly sweep's stored reading (vss-last-seen). NOT
  *                   live: `sweptAt` says how old it is, and the screen shows
  *                   that so nobody reads it as now.
+ *   probeFitted     a fuel-level sensor configured for the unit in Wialon
+ *                   (vehicle_sensors). Unlike the tracker, this genuinely
+ *                   varies: 1,487 of 1,743 units on 17 Dec 2026.
+ *   probeLastAt     the last frame that carried a fuel level — `last_level_at`
+ *                   from the daily rollup, which reaches back months, with
+ *                   today's frames read live on top.
+ *
+ * ## Why the probe column does not use `classifyProbe`
+ *
+ * It asks a different question. `classifyProbe` decides whether a probe is
+ * broken and tests `levelPings === 0` FIRST, returning NOT_FITTED — so a probe
+ * that stops sending for longer than its thirty-day window stops being a fault
+ * and becomes a unit with no probe. KCC 386Z (Menengai) is exactly that: fitted
+ * and calibrated, last level 28 Oct 2026, and its `fuel_probe_dead` episode was
+ * closed as recovered on 26 Nov because of it. This column reads the date and
+ * the sensor list, which cannot go quiet.
  */
 
 import { Prisma } from '../../../generated/prisma/client.js'
@@ -55,11 +71,36 @@ import { connectionStatus } from '../../lib/connection-state.js'
 import { devicesFetchedAt, listDevices, vssAvailable } from '../../providers/vss/index.js'
 import { matchDevice } from './vss-match.js'
 import { stampOnline } from './vss-last-seen.js'
+import { fleetDayStart } from '../../lib/provider-time.js'
 
 /** Over this with no VSS connection and the camera reads as long gone. */
 export const STALE_DAYS = 7
 
+/** Over this with no fuel level and the probe is no longer current. */
+export const DEAD_HOURS = 24
+
 export type Dot = 'online' | 'quiet' | 'stale' | 'never' | 'unknown'
+
+/**
+ * A fuel probe's state, from WHEN IT LAST SENT A LEVEL (operator, 17 Dec 2026).
+ *
+ * Not `classifyProbe`. That rule answers "is this probe broken", and it opens
+ * with `levelPings === 0 -> NOT_FITTED`, which is why KCC 386Z — fitted,
+ * calibrated, silent since 28 October — reads as a unit with no probe once its
+ * last reading falls out of the thirty-day window. This column answers the
+ * narrower question the page asks: a probe is FITTED if Wialon has a fuel-level
+ * sensor configured for the unit, and the date is the last frame that carried a
+ * level at all. Over a week with no level is red, as the camera column is.
+ */
+export function probeDotFor(fitted: boolean, lastAt: Date | null, now: number, staleDays = STALE_DAYS): Dot {
+  if (!fitted) return 'unknown'
+  if (lastAt == null) return 'never'
+  const age = now - lastAt.getTime()
+  if (age > staleDays * 86_400_000) return 'stale'
+  // Green only while it is CURRENT. A probe reports with every frame, so a day
+  // of silence is already a fault in the making, not a parked unit.
+  return age > DEAD_HOURS * 3_600_000 ? 'quiet' : 'online'
+}
 
 export interface UnitStatusRow {
   vehicleId:       string
@@ -76,6 +117,11 @@ export interface UnitStatusRow {
   vssOnline:       boolean | null
   vssLastOnlineAt: string | null
   vssDot:          Dot
+  /** A fuel-level sensor is configured for the unit in Wialon. */
+  probeFitted:     boolean
+  /** The last frame that carried a fuel level, at all, ever. */
+  probeLastAt:     string | null
+  probeDot:        Dot
 }
 
 export interface UnitStatusReport {
@@ -101,6 +147,19 @@ export interface UnitStatusReport {
     trackerOnline: number; trackerQuiet: number; trackerStale: number
     fitted: number; notFitted: number
     vssOnline: number; vssQuiet: number; vssStale: number; vssNever: number
+    probeFitted: number; probeOnline: number; probeQuiet: number
+    probeStale: number; probeNever: number
+    /**
+     * Units whose last message is over a week old, HOWEVER the tracker's
+     * connection flag reads.
+     *
+     * Not `trackerStale`, which is dot-driven and so counts none of these: the
+     * dot is green whenever Wialon says the box is connected. KCY 509U of West
+     * Kenya is connected and its newest frame is 13 Jan 2026 — the GPS stopped
+     * while the SIM kept talking, so the unit is dark and reads green. 68 of
+     * that organisation's 246 units are over a week on 17 Dec 2026.
+     */
+    trackerOverdue: number
   }
 }
 
@@ -141,7 +200,7 @@ export function dotFor(online: boolean | null, lastAt: Date | null, now: number,
   return now - lastAt.getTime() > staleDays * 86_400_000 ? 'stale' : 'quiet'
 }
 
-interface LastFix { vehicle_id: string; last_at: Date | null }
+interface LastFix { vehicle_id: string; last_at: Date | null; last_level_at: Date | null }
 
 /**
  * `vehicleIds` is the caller's vehicle scope (req.authz.vehicleIds, a Set): null
@@ -166,17 +225,57 @@ export async function unitStatus(
 
   // Newest telemetry per unit. The LATERAL-per-vehicle shape the live map's
   // snapshot already uses for a whole organisation (dashboard.repository).
+  //
+  // The second LATERAL is the fuel probe's last level TODAY, and it is bounded
+  // to today on purpose: without the bound a unit whose probe died weeks ago
+  // makes the index scan walk every frame it has before it can answer null.
+  // Everything older comes from the daily rollup below, which already stores
+  // the figure.
+  const todayStart = fleetDayStart(new Date(now))
   const fixes = vehicles.length
     ? await prisma.$queryRaw<LastFix[]>`
-        SELECT v.id AS vehicle_id, t.captured_at AS last_at
+        SELECT v.id AS vehicle_id, t.captured_at AS last_at, p.captured_at AS last_level_at
         FROM vehicles v
         LEFT JOIN LATERAL (
           SELECT tt.captured_at FROM vehicle_telemetries tt
           WHERE tt.vehicle_id = v.id ORDER BY tt.captured_at DESC LIMIT 1
         ) t ON true
+        LEFT JOIN LATERAL (
+          SELECT tt.captured_at FROM vehicle_telemetries tt
+          WHERE tt.vehicle_id = v.id
+            AND tt.captured_at >= ${todayStart}
+            AND tt.fuel_level_ml IS NOT NULL
+          ORDER BY tt.captured_at DESC LIMIT 1
+        ) p ON true
         WHERE v.id IN (${Prisma.join(vehicles.map((v) => v.id))})`
     : []
   const lastFix = new Map(fixes.map((r) => [r.vehicle_id, r.last_at]))
+  const levelToday = new Map(fixes.map((r) => [r.vehicle_id, r.last_level_at]))
+
+  /* The probe's history: `vehicle_daily_stats.last_level_at` is one row per unit
+     per complete day and reaches back months, where `vehicle_telemetries` is
+     held at about thirty days. Checked against KCC 386Z (Menengai) on 17 Dec
+     2026: the rollup answers 2026-10-28 19:12:20, the same instant the raw
+     frames give, seven weeks after the telemetry for it was aged out. */
+  const [levelDays, fuelSensors] = vehicles.length
+    ? await Promise.all([
+        prisma.vehicleDailyStat.groupBy({
+          by:    ['vehicleId'],
+          where: { vehicleId: { in: vehicles.map((v) => v.id) } },
+          _max:  { lastLevelAt: true },
+        }),
+        // Fitted means Wialon has a fuel-level sensor set up for the unit —
+        // 1,487 of the fleet's units on 17 Dec 2026. A unit with no sensor has
+        // no probe to be broken, and reads as a blank, not a fault.
+        prisma.vehicleSensor.findMany({
+          where:  { vehicleId: { in: vehicles.map((v) => v.id) }, type: 'fuel level' },
+          select: { vehicleId: true },
+          distinct: ['vehicleId'],
+        }),
+      ])
+    : [[], []]
+  const levelHistory = new Map(levelDays.map((r) => [r.vehicleId, r._max.lastLevelAt]))
+  const probeFitted = new Set(fuelSensors.map((s) => s.vehicleId))
 
   // One cached call for the whole account; a VSS outage must not fail the
   // report, it just leaves the camera columns unknown.
@@ -229,6 +328,12 @@ export async function unitStatus(
     const keep = device ? storedBy.get(device.deviceId) ?? null : null
     const vssOnline = device ? onlineFromAccessMode(device.accessMode) : null
     const vssLast = vssOnline ? new Date(now) : keep?.lastOnlineAt ?? null
+    // Today's live reading or the rollup's, whichever is later: the rollup has
+    // no row for the day that is still running.
+    const pDays = levelHistory.get(v.id) ?? null
+    const pToday = levelToday.get(v.id) ?? null
+    const pLast = pDays && pToday ? (pDays > pToday ? pDays : pToday) : pDays ?? pToday
+    const pFitted = probeFitted.has(v.id)
     return {
       vehicleId:       v.id,
       registration:    v.registrationPlate,
@@ -244,10 +349,15 @@ export async function unitStatus(
       vssLastOnlineAt: vssLast?.toISOString() ?? null,
       // Not fitted is not a state of a camera: it has none.
       vssDot:          device == null ? 'unknown' : dotFor(vssOnline, vssLast, now),
+      probeFitted:     pFitted,
+      probeLastAt:     pLast?.toISOString() ?? null,
+      probeDot:        probeDotFor(pFitted, pLast, now),
     }
   })
 
   const count = (p: (r: UnitStatusRow) => boolean) => rows.filter(p).length
+  const overdue = (iso: string | null): boolean =>
+    iso == null || now - Date.parse(iso) > STALE_DAYS * 86_400_000
   return {
     organisation: org,
     generatedAt:  new Date(now).toISOString(),
@@ -266,6 +376,12 @@ export async function unitStatus(
       vssQuiet:      count((r) => r.vssDot === 'quiet'),
       vssStale:      count((r) => r.vssDot === 'stale'),
       vssNever:      count((r) => r.vssDot === 'never'),
+      probeFitted:   count((r) => r.probeFitted),
+      probeOnline:   count((r) => r.probeDot === 'online'),
+      probeQuiet:    count((r) => r.probeDot === 'quiet'),
+      probeStale:    count((r) => r.probeDot === 'stale'),
+      probeNever:    count((r) => r.probeDot === 'never'),
+      trackerOverdue: count((r) => overdue(r.trackerLastAt)),
     },
   }
 }
