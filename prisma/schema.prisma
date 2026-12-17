@@ -3960,6 +3960,29 @@ model FleetListVersion {
   @@map("fleet_list_versions")
 }
 
+/// Menengai's parsed actual-fuel log. Each upload is retained; the newest is
+/// the source used by Fuel Consumption Rate reports.
+model FuelLogVersion {
+  id                  String   @id @default(cuid())
+  organisationId      String   @map("organisation_id")
+  fileName            String   @map("file_name")
+  rows                Json
+  readCount           Int      @map("read_count")
+  skipped             Json
+  sheets              Json
+  unmatchedPlateCount Int      @default(0) @map("unmatched_plate_count")
+  uploadedById        String?  @map("uploaded_by_id")
+  uploadedByName      String?  @map("uploaded_by_name")
+  fileKey             String?  @map("file_key")
+  fileSize            Int?     @map("file_size")
+  fileType            String?  @map("file_type")
+  fileSha256          String?  @map("file_sha256")
+  createdAt           DateTime @default(now()) @map("created_at")
+
+  @@index([organisationId, createdAt])
+  @@map("fuel_log_versions")
+}
+
 // ── FactorySuite Auto Workshop (migration 20261118120000_factorysuite_workshop) ──
 // What FactorySuite last said, keyed on its own ids. The repair workflow is
 // fed from these (src/modules/repairs/factorysuite-workshop.sync.ts); see

@@ -45,6 +45,7 @@ import workStateRoutes    from './modules/work-state/work-state.routes.js'
 import dashboardRoutes from './modules/dashboard/dashboard.routes.js'
 import plannerRoutes from './modules/planner/planner.routes.js'
 import fleetListRoutes from './modules/fleet-list/fleet-list.routes.js'
+import fuelLogRoutes from './modules/fuel-log/fuel-log.routes.js'
 import deliveriesRoutes from './modules/deliveries/deliveries.routes.js'
 import * as dashboard from './modules/dashboard/dashboard.service.js'
 import { notificationsOrgRouter } from './modules/notifications/notifications.router.js'
@@ -124,6 +125,8 @@ export function createApp() {
   app.use(/^\/api\/v1\/organisations\/[^/]+\/planner\/sheets(?:\/preview)?$/, express.json({ limit: '3mb' }))
   // A fleet list Excel, base64, kept in S3 as uploaded (fleet-list): up to 5 MB of file.
   app.use(/^\/api\/v1\/organisations\/[^/]+\/fleet-list$/, express.json({ limit: '8mb' }))
+  // A fuel log Excel and parsed rows, both retained for the organisation.
+  app.use(/^\/api\/v1\/organisations\/[^/]+\/fuel-log$/, express.json({ limit: '30mb' }))
   // A saved report draft (Monthly report 2): a month's figures, up to 3 MB of JSON (report-drafts.schema).
   app.use(/^\/api\/v1\/organisations\/[^/]+\/report-drafts(?:\/[^/]+)?$/, express.json({ limit: '4mb' }))
   // Work in progress (modules/work-state): a page's unsaved work, a built report among it, up to 4 MB of JSON.
@@ -355,6 +358,7 @@ export function createApp() {
   app.use(`${orgBase}/planner`, plannerRoutes)
   // The client's fleet list, one per organisation for every user (operator, 2026-11-13)
   app.use(`${orgBase}/fleet-list`, fleetListRoutes)
+  app.use(`${orgBase}/fuel-log`, fuelLogRoutes)
   app.use(`${orgBase}/deliveries`, deliveriesRoutes)
 
   // Org-wide dashboard SSE stream + push subscription management

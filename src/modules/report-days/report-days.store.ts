@@ -147,3 +147,14 @@ export async function keepWeek<T>(report: string, orgId: string, held: HeldWeek<
     logger.warn({ err, report, orgId }, 'report days: week write failed')
   }
 }
+
+/** Drop a held week when a report's source data changes outside the worker. */
+export async function dropWeek(report: string, orgId: string): Promise<void> {
+  const redis = getCacheRedis()
+  if (!redis) return
+  try {
+    await redis.del(weekKey(report, orgId))
+  } catch (err) {
+    logger.warn({ err, report, orgId }, 'report days: week invalidation failed')
+  }
+}

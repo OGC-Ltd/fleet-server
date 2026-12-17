@@ -25,6 +25,8 @@ import { getAlarms } from '../dashcam/dashcam.service.js'
 import { toIncident, type LoggedIncident } from './driver-conduct.service.js'
 import { targetFor, unitTarget, type FuelTarget } from './fuel-target-rates.js'
 import { morlTarget } from './morl-fuel-rates.js'
+import { normalisePlateKey, sumActualFills } from '../fuel-log/fuel-log.sums.js'
+import { fuelLogRowsSchema } from '../fuel-log/fuel-log.schema.js'
 
 const DAY_MS = 86_400_000
 
@@ -214,6 +216,10 @@ export interface FuelRateRow {
   /** Where the distance came from: the tracker's odometer, the GPS sum, or both over a range. Null with no fixes. */
   distanceSource: DistanceSource | 'mixed' | null
   startL: number | null; filledL: number; theftL: number; endL: number | null
+  /** Actual fills from Menengai's uploaded fuel log; null when no fill is recorded. */
+  actualFilledL: number | null
+  /** Actual less probe litres; null without an actual fill record. */
+  varianceL: number | null
   /** Null where it cannot be worked out, or cannot be believed (reportableConsumptionL). */
   consumedL: number | null
   kmPerL: number | null
@@ -236,7 +242,18 @@ export async function fuelConsumptionRate(orgId: string, scope: Set<string> | nu
      morl-fuel-rates). One small read for the code; no other organisation's
      report changes. */
   const org = await prisma.organisation.findUnique({ where: { id: orgId }, select: { code: true } })
-  const approved = org?.code === 'MENENGAI'
+  const approved = String(org?.code ?? '').toUpperCase() === 'MENENGAI'
+  const logVersion = approved ? await prisma.fuelLogVersion.findFirst({
+    where: { organisationId: orgId },
+    orderBy: { createdAt: 'desc' },
+    select: { rows: true },
+  }) : null
+  const actualByUnit = logVersion
+    ? sumActualFills(fuelLogRowsSchema.parse(logVersion.rows), fromDay, toDay, vehicles.map((v) => ({
+      id: v.id,
+      plateKey: normalisePlateKey(v.registrationPlate),
+    })))
+    : new Map<string, number>()
   const [{ total: km, sources }, edges, fillings, drains, faults] = await Promise.all([
     rangeKm(ids, days, now),
     edgeLevels(ids, from, to),
@@ -279,6 +296,7 @@ export async function fuelConsumptionRate(orgId: string, scope: Set<string> | nu
     // A probe the tracker (or the dead-probe sweep) recorded as faulty during the range: its fuel
     // figures cannot be believed, whatever they come to (operator, 2026-11-25)
     const fault = faults.get(v.id)
+    const actualFilledL = actualByUnit.get(v.id) ?? null
     const note = fault ? `PROBE ISSUE: ${fault}`
       : bal.startL == null
       ? (v.tankCapacityLitres == null ? 'No fuel probe' : 'No fuel readings')
@@ -287,6 +305,7 @@ export async function fuelConsumptionRate(orgId: string, scope: Set<string> | nu
     return {
       vehicleId: v.id, plate: v.registrationPlate, model: v.model,
       distanceKm, distanceSource: rangeSource(sources.get(v.id) ?? new Set()), startL: bal.startL, filledL: bal.filledL, theftL: bal.theftL, endL: bal.endL,
+      actualFilledL, varianceL: actualFilledL == null ? null : actualFilledL - bal.filledL,
       consumedL, kmPerL, target,
       belowTarget: kmPerL != null && target ? kmPerL < target.kmPerL : null,
       note,
