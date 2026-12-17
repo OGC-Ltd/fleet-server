@@ -24,6 +24,7 @@ import { balanceFrom, edgeLevelL, EDGE_READING_COUNT, reportableConsumptionL } f
 import { getAlarms } from '../dashcam/dashcam.service.js'
 import { toIncident, type LoggedIncident } from './driver-conduct.service.js'
 import { targetFor, unitTarget, type FuelTarget } from './fuel-target-rates.js'
+import { morlTarget } from './morl-fuel-rates.js'
 
 const DAY_MS = 86_400_000
 
@@ -231,6 +232,11 @@ export async function fuelConsumptionRate(orgId: string, scope: Set<string> | nu
     orderBy: { registrationPlate: 'asc' },
   })
   const ids = vehicles.map((v) => v.id)
+  /* Menengai alone holds its fleet to the approved operational rates (see
+     morl-fuel-rates). One small read for the code; no other organisation's
+     report changes. */
+  const org = await prisma.organisation.findUnique({ where: { id: orgId }, select: { code: true } })
+  const approved = org?.code === 'MENENGAI'
   const [{ total: km, sources }, edges, fillings, drains, faults] = await Promise.all([
     rangeKm(ids, days, now),
     edgeLevels(ids, from, to),
@@ -262,8 +268,14 @@ export async function fuelConsumptionRate(orgId: string, scope: Set<string> | nu
     })
     const consumedL = reportableConsumptionL(bal, distanceKm)
     const kmPerL = consumedL != null && consumedL > 0 && distanceKm >= 1 ? Math.round((distanceKm / consumedL) * 100) / 100 : null
-    // The unit's own standard first (operator, 2026-11-25: Menengai's per-unit standard consumption), else the old sheet
-    const target = unitTarget(v.standardKmPerL) ?? targetFor(v.registrationPlate, v.model ?? v.name)
+    /* Menengai is judged on its APPROVED OPERATIONAL RATES and nothing else
+       (operator, 17 Dec 2026). Where a unit's class has no agreed rate it shows
+       no target, rather than a per-unit standard nobody signed off - his choice.
+       Every other organisation is unchanged: its own standard first, then the
+       sheets. */
+    const target = approved
+      ? morlTarget(v.registrationPlate)
+      : unitTarget(v.standardKmPerL) ?? targetFor(v.registrationPlate, v.model ?? v.name)
     // A probe the tracker (or the dead-probe sweep) recorded as faulty during the range: its fuel
     // figures cannot be believed, whatever they come to (operator, 2026-11-25)
     const fault = faults.get(v.id)
