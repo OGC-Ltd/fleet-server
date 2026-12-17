@@ -1,6 +1,7 @@
-# Sensor jobs between Logistics and FactorySuite: `event.probe.accepted`
+# Sensor jobs between Logistics and FactorySuite: accepted, assessed, verified
 
-**Status:** built on `feat/probe-accepted-event`, 2026-12-17. Code is in `src/modules/integration-events/` and
+**Status:** built on `feat/probe-accepted-event`, 2026-12-17. Changed 2026-12-18 (`feat/probe-assessment-events`): the job card
+is opened on the assessment, not on acceptance, and the verification is sent too. Code is in `src/modules/integration-events/` and
 `src/modules/repairs/factorysuite-workshop.sync.ts`.
 
 ## The loop
@@ -9,15 +10,19 @@
 Operator ──flag──▶ Logistics            (a fuel probe / sensor fault: one ControlTech job, one RT- ticket)
 ControlTech technician ──accept──▶ Logistics   (claim from the queue, or accept an assignment)
 Logistics ──event.probe.accepted──▶ FactorySuite          push (signed POST) and/or pull (GET feed)
-FactorySuite ──event.probe.acknowledged {jobCardNumber}──▶ Logistics   links the card to our ticket
-FactorySuite opens the job card, runs its own processing
+FactorySuite ──event.probe.acknowledged {eventId}──▶ Logistics          received; no job card yet
+Technician decides remote or physical ──▶ Logistics
+Logistics ──event.probe.assessed {assessment.path}──▶ FactorySuite
+FactorySuite opens the job card ──event.probe.acknowledged {eventId, jobCardNumber}──▶ Logistics   links the card
 FactorySuite ──jobcard.* / event.sensor.job.card──▶ Logistics   the ticket follows the card
 Card RELEASED ──▶ ticket "completed" ──▶ Control Room verifies (accept = fixed, Fuel Audit closes)
+Logistics ──event.probe.verified {verification.result: passed | failed}──▶ FactorySuite
 ```
 
 What we send:
 - An event is published when a technician accepts a **ControlTech job with a fuel-probe or sensor fault**.
 - It is published once per technician. If the job is rejected and a different technician accepts it, it is published again.
+- `event.probe.assessed` is published each time the technician decides the path (remote, or physical, including "remote fix not possible"), and `event.probe.verified` each time the Control Room verifies. Both only for a ticket that had an `event.probe.accepted`, and both carry the same fields plus an `assessment` or `verification` section.
 - Each event is written to `integration_events` before anything is sent, so nothing is lost if FactorySuite is down.
 
 ## 1 · What FactorySuite receives
@@ -125,11 +130,12 @@ FactorySuite sends it on its existing webhook, `POST /webhook/rai`, signed or ca
 ```
 
 - **`eventId` or `ticketNumber`:** at least one is required.
-- **`jobCardNumber`:** this is what links FactorySuite's card to our ticket.
-- **Two acknowledgements are fine:** FactorySuite may acknowledge once on receipt and again with the card number once the card is open.
+- **`event.probe.accepted`:** acknowledge receipt only, with no card number. Do not open a job card yet.
+- **`event.probe.assessed`:** open the job card, then acknowledge this event with its **`jobCardNumber`**. That is what links FactorySuite's card to our ticket.
+- **`event.probe.verified`:** acknowledging it is optional.
 - **Card numbers:** both `…-JC-2026-0412` and `JC-2026-0412` are accepted.
 - **Fallback link:** a card that has our `RT-…` ticket number anywhere in it (fault, diagnosis, reference) is linked even without an acknowledgement.
-- **On the ticket:** the trail shows "FactorySuite acknowledged and opened job card JC-2026-0412".
+- **On the ticket:** the trail shows "FactorySuite acknowledged the accepted job", then "FactorySuite acknowledged the assessment and opened job card JC-2026-0412".
 
 ## 3 · The job card's progress on our ticket
 
@@ -144,7 +150,7 @@ FactorySuite sends it on its existing webhook, `POST /webhook/rai`, signed or ca
 | RELEASED / CLOSED | `completed`: "Resolved in FactorySuite, awaiting Control Room verification" |
 | CANCELLED | the ticket stays open, with a note, for the Control Room to decide |
 
-- **Verification:** the Control Room's verify accepts the job (fixed, Fuel Audit cases close) or rejects it (back to fixing).
+- **Verification:** the Control Room's verify accepts the job (fixed, Fuel Audit cases close) or rejects it (back to fixing). FactorySuite gets `event.probe.verified` with `result: "passed"` or `"failed"`; on failed, the card's further progress moves the ticket again.
 - **Duplicate job:** if a card is read before its acknowledgement, it may raise a job of its own. That duplicate is voided into our ticket once the card is linked.
 
 ## 4 · Settings

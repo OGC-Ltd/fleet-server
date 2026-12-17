@@ -33,7 +33,7 @@ import { repairSignedOff } from '../fuel/fuel-followup.service.js'
 import { humanKind, STAGE_LABEL } from './repairs.service.js'
 import { notifyWorkflow, rightHolderEmails, SECURITY_RIGHT, TICKET_PUSH, COMPLETED_PUSH, type JobRef, type WorkflowEvent } from './repairs.workflow.notify.js'
 import { holdersOf, userHolds } from '../../lib/authz/holders.js'
-import { publishProbeAccepted } from '../integration-events/integration-events.js'
+import { publishProbeAccepted, publishProbeAssessed, publishProbeVerified } from '../integration-events/integration-events.js'
 import { requestPush } from '../integration-events/integration-events.push.js'
 import {
   checklistFor, queueFor, type Assessment, type Booking, type Complete, type Damage,
@@ -537,9 +537,10 @@ export async function claim(orgId: string, itemId: string, userId: string) {
     key: 'claimed', severity: 'info', headline: 'Repair claimed by ControlTech',
     text: `claimed by ${job.byName ?? 'a ControlTech technician'}`, audience: ['control_room'],
   }, userId)
-  // A sensor job accepted: FactorySuite is told (event.probe.accepted), and
-  // its acknowledgement links the job card it opens to this ticket. Recorded
-  // after the claim commits; never fails the claim (integration-events).
+  // A sensor job accepted: FactorySuite is told (event.probe.accepted) and
+  // acknowledges receipt; it opens no job card until the technician decides
+  // remote or physical (decidePath). Recorded after the claim commits; never
+  // fails the claim (integration-events).
   if (await publishProbeAccepted(itemId)) requestPush()
   return findItemById(itemId, orgId)
 }
@@ -596,6 +597,9 @@ export async function decidePath(orgId: string, itemId: string, userId: string, 
       key: 'path-physical', severity: 'warning', headline: 'Physical inspection needed: assess the unit',
       text: `${job.note}. Book a physical inspection`, audience: ['control_room'],
     }, job), userId)
+  // The technician's assessment: FactorySuite opens its job card on this event
+  // (event.probe.assessed) and acknowledges with the card number.
+  if (await publishProbeAssessed(itemId, { path: dto.path, note: dto.note, by: userId })) requestPush()
   return findItemById(itemId, orgId)
 }
 
@@ -1161,6 +1165,8 @@ export async function verify(orgId: string, itemId: string, userId: string, dto:
   })
   // The existing sign-off chain: Fuel Audit cases close, "Probe reported" lifts.
   if (dto.decision === 'accept') await repairSignedOff(orgId, itemId)
+  // FactorySuite hears the verdict on a ticket it was told about (event.probe.verified).
+  if (await publishProbeVerified(itemId, { passed: dto.decision === 'accept', note: dto.note, by: userId })) requestPush()
   // The Control Room's answer goes to the technicians who did the work: their
   // feed and a push to each of them (operator, 2026-10-27).
   const technicians = [result.completedById, result.assignedToId, result.workshopTechnicianId]

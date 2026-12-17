@@ -2,13 +2,18 @@
  * Events we publish to partners: FactorySuite first.
  *
  *   operator flags ──▶ ControlTech technician accepts (claim)
- *        └─▶ event.probe.accepted   (this module records it; pushed to every
- *            partner subscription that wants it, and on the pull feed)
- *   FactorySuite ──▶ event.probe.acknowledged { eventId, jobCardNumber }
- *        └─▶ the card is linked to our ticket (integration-events.ack)
+ *        └─▶ event.probe.accepted   FactorySuite acknowledges receipt only
+ *   technician decides remote or physical (decidePath)
+ *        └─▶ event.probe.assessed   FactorySuite opens its job card and
+ *            acknowledges with { eventId, jobCardNumber }: the card is linked
+ *            to our ticket (integration-events.ack)
  *   FactorySuite jobcard.* ──▶ the workshop sync moves the linked ticket
- *        (repairs/factorysuite-workshop.sync), released ─▶ completed, and the
- *        Control Room verifies as for any other job.
+ *        (repairs/factorysuite-workshop.sync), released ─▶ completed
+ *   Control Room verifies (verify)
+ *        └─▶ event.probe.verified   passed (fixed) or failed (back to fixing)
+ *
+ * The assessed and verified events follow an accepted one: only a ticket
+ * FactorySuite was told about is followed up.
  *
  * Every event is a row in integration_events (an outbox) BEFORE anything is
  * sent, so a FactorySuite outage loses nothing: the push loop retries, and the
@@ -20,10 +25,10 @@
 import { Prisma } from '../../../generated/prisma/client.js'
 import { logger } from '../../lib/logger.js'
 import { prisma } from '../../lib/prisma.js'
-import { PROBE_ACCEPTED } from './event-types.js'
+import { PROBE_ACCEPTED, PROBE_ASSESSED, PROBE_VERIFIED } from './event-types.js'
 import { subscribersOf } from './subscriptions.js'
 
-export { PROBE_ACCEPTED, EVENT_TYPES } from './event-types.js'
+export { PROBE_ACCEPTED, PROBE_ASSESSED, PROBE_VERIFIED, EVENT_TYPES } from './event-types.js'
 export const CONTRACT_VERSION = 1
 
 /** Categories whose acceptance FactorySuite is told about. */
@@ -51,7 +56,7 @@ const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null)
  * (with FactorySuite's own machine reference where we hold it), the sensor as
  * Wialon describes it, the open sensor faults on the unit, and the technician.
  */
-export async function buildProbeAccepted(itemId: string, eventId: string, at: Date) {
+export async function buildProbeAccepted(itemId: string, eventId: string, at: Date, type: string = PROBE_ACCEPTED) {
   const job = await prisma.repairReportItem.findUnique({
     where: { id: itemId },
     select: {
@@ -90,7 +95,7 @@ export async function buildProbeAccepted(itemId: string, eventId: string, at: Da
   return {
     version: CONTRACT_VERSION,
     eventId,
-    event: PROBE_ACCEPTED,
+    event: type,
     occurredAt: at.toISOString(),
     organisation: job.organisation,
     ticket: {
@@ -200,4 +205,51 @@ export async function publishProbeAccepted(itemId: string): Promise<string | nul
     logger.error({ err, itemId }, 'event.probe.accepted could not be recorded')
     return null
   }
+}
+
+/** Who did it, as the payload names people: id and name. */
+async function person(userId: string) {
+  const u = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, fullName: true } })
+  return u ? { id: u.id, name: u.fullName } : { id: userId, name: null }
+}
+
+/**
+ * A follow-up on a ticket FactorySuite was told about: the same frozen picture
+ * of the job as event.probe.accepted, plus one section saying what happened.
+ * Never throws, like publishProbeAccepted: the workflow step has committed.
+ */
+async function publishFollowUp(itemId: string, type: string, section: Record<string, unknown>): Promise<string | null> {
+  try {
+    const accepted = await prisma.integrationEvent.findFirst({
+      where: { repairItemId: itemId, type: PROBE_ACCEPTED }, select: { id: true },
+    })
+    if (!accepted) return null
+    const job = await prisma.repairReportItem.findUnique({ where: { id: itemId }, select: { organisationId: true, ticketNo: true } })
+    if (!job) return null
+    const id = crypto.randomUUID()
+    const base = await buildProbeAccepted(itemId, id, new Date(), type)
+    if (!base) return null
+    await recordEvent({ id, organisationId: job.organisationId, type, repairItemId: itemId, ticketNo: job.ticketNo, payload: { ...base, ...section } })
+    logger.info({ eventId: id, itemId, ticketNo: job.ticketNo }, `${type} recorded`)
+    return id
+  } catch (err) {
+    logger.error({ err, itemId }, `${type} could not be recorded`)
+    return null
+  }
+}
+
+/** The technician's call, remote or physical: FactorySuite opens its job card on this. */
+export async function publishProbeAssessed(itemId: string, a: { path: 'remote' | 'physical'; note?: string | null | undefined; by: string; at?: Date }) {
+  const at = a.at ?? new Date()
+  return publishFollowUp(itemId, PROBE_ASSESSED, {
+    assessment: { path: a.path, note: a.note ?? null, decidedBy: await person(a.by), decidedAt: at.toISOString() },
+  })
+}
+
+/** The Control Room's verification: passed, the unit is fixed; failed, back to fixing. */
+export async function publishProbeVerified(itemId: string, v: { passed: boolean; note?: string | null | undefined; by: string; at?: Date }) {
+  const at = v.at ?? new Date()
+  return publishFollowUp(itemId, PROBE_VERIFIED, {
+    verification: { result: v.passed ? 'passed' : 'failed', note: v.note ?? null, verifiedBy: await person(v.by), verifiedAt: at.toISOString() },
+  })
 }

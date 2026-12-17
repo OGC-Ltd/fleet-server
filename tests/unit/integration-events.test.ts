@@ -10,7 +10,8 @@ vi.mock('../../src/modules/repairs/factorysuite-workshop.runner.js', async (orig
 
 import { prismaMock } from '../helpers/prisma.mock.js'
 import {
-  isSensorJob, publishProbeAccepted, technicianOf, PROBE_ACCEPTED,
+  isSensorJob, publishProbeAccepted, publishProbeAssessed, publishProbeVerified, technicianOf,
+  PROBE_ACCEPTED, PROBE_ASSESSED, PROBE_VERIFIED,
 } from '../../src/modules/integration-events/integration-events.js'
 import { backoffMs, pushDue, sign } from '../../src/modules/integration-events/integration-events.push.js'
 import { handleAck, isAckEvent, parseAck, shortCard } from '../../src/modules/integration-events/integration-events.ack.js'
@@ -127,6 +128,35 @@ describe('publishProbeAccepted', () => {
     await expect(publishProbeAccepted('item')).resolves.toBeNull()
   })
 
+  it('the assessment follows an accepted event, with the path and who decided', async () => {
+    p.integrationEvent.findFirst.mockResolvedValue({ id: 'acc' })
+    p.user.findUnique.mockResolvedValue({ id: 'tech1', fullName: 'Tech One' })
+    const id = await publishProbeAssessed('item', { path: 'physical', note: 'Probe head cracked', by: 'tech1' })
+    expect(id).toBeTruthy()
+    const data = p.integrationEvent.create.mock.calls[0][0].data
+    expect(data).toMatchObject({ type: PROBE_ASSESSED, repairItemId: 'item', ticketNo: 'RT-2026-00123' })
+    expect(data.payload).toMatchObject({
+      event: 'event.probe.assessed', ticket: { number: 'RT-2026-00123' }, vehicle: { plate: 'KDA 001A' },
+      assessment: { path: 'physical', note: 'Probe head cracked', decidedBy: { id: 'tech1', name: 'Tech One' } },
+    })
+  })
+
+  it('the verification says passed or failed', async () => {
+    p.integrationEvent.findFirst.mockResolvedValue({ id: 'acc' })
+    p.user.findUnique.mockResolvedValue({ id: 'cr', fullName: 'Control Room' })
+    await publishProbeVerified('item', { passed: false, note: 'Still reads zero', by: 'cr' })
+    const data = p.integrationEvent.create.mock.calls[0][0].data
+    expect(data.type).toBe(PROBE_VERIFIED)
+    expect(data.payload).toMatchObject({ event: 'event.probe.verified', verification: { result: 'failed', note: 'Still reads zero', verifiedBy: { name: 'Control Room' } } })
+  })
+
+  it('no follow-up for a ticket FactorySuite was never told about', async () => {
+    p.integrationEvent.findFirst.mockResolvedValue(null)
+    expect(await publishProbeAssessed('item', { path: 'remote', by: 'tech1' })).toBeNull()
+    expect(await publishProbeVerified('item', { passed: true, by: 'cr' })).toBeNull()
+    expect(p.integrationEvent.create).not.toHaveBeenCalled()
+  })
+
   it('technicianOf reads an earlier payload', () => {
     expect(technicianOf({ technician: { id: 'a' } })).toBe('a')
     expect(technicianOf(null)).toBeNull()
@@ -215,11 +245,21 @@ describe('the acknowledgement', () => {
     expect(shortCard('MUFINDI PAPER MILLS-JC-2026-0412')).toBe('JC-2026-0412')
   })
 
+  it('the accepted event is acknowledged as received: no card, no sync', async () => {
+    p.integrationEvent.findFirst.mockResolvedValue({ ...stored, type: 'event.probe.accepted' })
+    expect(await handleAck({ eventId: 'ev1' })).toBe('acknowledged')
+    expect(p.integrationEvent.update.mock.calls[0][0].data.ackCardNumber).toBeUndefined()
+    const history = p.repairReportItem.update.mock.calls[0][0].data.stageHistory
+    expect(history.at(-1)).toMatchObject({ note: 'FactorySuite acknowledged the accepted job' })
+    expect(requestWorkshopSync).not.toHaveBeenCalled()
+  })
+
   it('records the card, notes it on the ticket, and reads the feed now', async () => {
+    p.integrationEvent.findFirst.mockResolvedValue({ ...stored, type: 'event.probe.assessed' })
     expect(await handleAck({ eventId: 'ev1', jobCardNumber: 'MUF-JC-2026-0412' })).toBe('acknowledged')
     expect(p.integrationEvent.update.mock.calls[0][0].data).toMatchObject({ ackCardNumber: 'MUF-JC-2026-0412' })
     const history = p.repairReportItem.update.mock.calls[0][0].data.stageHistory
-    expect(history.at(-1)).toMatchObject({ stage: 'forwarded', byName: 'FactorySuite', note: 'FactorySuite acknowledged and opened job card JC-2026-0412' })
+    expect(history.at(-1)).toMatchObject({ stage: 'forwarded', byName: 'FactorySuite', note: 'FactorySuite acknowledged the assessment and opened job card JC-2026-0412' })
     expect(requestWorkshopSync).toHaveBeenCalled()
     expect(emitDashboardRepairChanged).toHaveBeenCalledWith('org')
   })

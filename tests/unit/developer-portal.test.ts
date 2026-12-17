@@ -194,7 +194,7 @@ describe('the data API is limited to the approved organisations', () => {
     expect(data(res)).toEqual({ result: 'acknowledged' })
     expect(p.integrationEvent.findFirst.mock.calls[0][0].where).toEqual({ id: 'ev1', organisationId: { in: ['org1'] } })
     const history = p.repairReportItem.update.mock.calls[0][0].data.stageHistory
-    expect(history[history.length - 1]).toMatchObject({ byName: 'Acme', note: 'Acme acknowledged and opened job card JC-2026-0001' })
+    expect(history[history.length - 1]).toMatchObject({ byName: 'Acme', note: 'Acme acknowledged the accepted job and opened job card JC-2026-0001' })
   })
 
   it('an event outside its organisations is not found', async () => {

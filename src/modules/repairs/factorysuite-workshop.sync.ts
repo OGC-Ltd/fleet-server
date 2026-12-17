@@ -40,7 +40,7 @@ import { appendStage, type StageEvent } from './repairs.repository.js'
 import { jobSelect, refOf, tell, type Job } from './repairs.workflow.js'
 import { COMPLETED_PUSH } from './repairs.workflow.notify.js'
 import type { Stage } from './repairs.schema.js'
-import { PROBE_ACCEPTED } from '../integration-events/integration-events.js'
+import { PROBE_ACCEPTED, PROBE_ASSESSED } from '../integration-events/integration-events.js'
 
 type Tx = Prisma.TransactionClient
 type Card = ReturnType<typeof jobCardColumns> & { id: string }
@@ -61,7 +61,8 @@ interface Context {
   vehicles: Map<string, Map<string, string>>
   /**
    * Cards FactorySuite opened for a sensor job we told it about
-   * (event.probe.accepted): by the card number its acknowledgement named, and
+   * (event.probe.assessed, or an accepted event before 2026-12-18): by the
+   * card number its acknowledgement named, and
    * by our ticket number, for a card that carries the ticket in its text.
    */
   links: { byCard: Map<string, Link>; byTicket: Map<string, Link> }
@@ -94,7 +95,8 @@ async function context(): Promise<Context> {
 
 async function links(): Promise<Context['links']> {
   const events = await prisma.integrationEvent.findMany({
-    where: { type: PROBE_ACCEPTED, repairItemId: { not: null } },
+    // The card is opened on the assessment; an older accepted event may carry one too.
+    where: { type: { in: [PROBE_ACCEPTED, PROBE_ASSESSED] }, repairItemId: { not: null } },
     select: { organisationId: true, repairItemId: true, ticketNo: true, ackCardNumber: true },
     orderBy: { seq: 'asc' },
   })
