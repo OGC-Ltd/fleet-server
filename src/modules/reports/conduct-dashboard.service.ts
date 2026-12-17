@@ -65,6 +65,7 @@ import { Prisma } from '../../../generated/prisma/client.js'
 import { NotFoundError } from '../../core/errors/errors.js'
 import { typeHeading, ROAD_PLATE, primeMoverTest, PRIME_MOVERS } from './vehicle-kind.js'
 import { pairedCameraCount } from '../dashcam/dashcam.service.js'
+import { cachedDayKmEvidence, pickDayKm } from './range-reports.service.js'
 import {
   unitsOf, fleetDayKey, DASHCAM_REACH_DAYS, KINDS, KIND_NAMES, type Kind,
 } from './conduct-incidents.js'
@@ -181,6 +182,22 @@ interface Window { from: Date; to: Date }
 
 /** Midnight in Nairobi at the start of a fleet day 'YYYY-MM-DD'. */
 const dayStart = (key: string) => new Date(Date.parse(`${key}T00:00:00.000Z`) - EAT_MS)
+
+/**
+ * The fleet days the windows cover, in order, each once: a window up to now
+ * ends on today. What the per-day distance cache is read by.
+ */
+export function windowDays (windows: Window[]): string[] {
+  const out: string[] = []
+  for (const w of windows) {
+    if (w.to.getTime() <= w.from.getTime()) continue
+    const last = fleetDay(new Date(w.to.getTime() - 1))
+    for (let d = fleetDay(w.from); d <= last; d = fleetDay(new Date(dayStart(d).getTime() + DAY_MS))) {
+      if (out[out.length - 1] !== d) out.push(d)
+    }
+  }
+  return out
+}
 
 /**
  * The period as windows. Separate days that touch are joined, so a run of
@@ -318,7 +335,7 @@ export interface ConductDashboard {
     lastAction: string | null; mostRecent: string
   }>
   /** untypedAlarms: dashcam alarms VSS gave no type for, which no kind counts (the report says so too). */
-  integrity: { casesWithoutDriver: number; casesOnOtherFleets: number; untypedAlarms: number }
+  integrity: { casesWithoutDriver: number; casesOnOtherFleets: number; untypedAlarms: number; kmPending: boolean }
 }
 
 interface ScopedCase {
@@ -406,6 +423,8 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
     groupById.set(v.id, g)
     activeByGroup.set(g, (activeByGroup.get(g) ?? 0) + 1)
   }
+  // The period's km, read beside everything below (see "km driven")
+  const kmRead = periodKm(vehicles.map((v) => v.id), windowDays(windows), now.getTime())
   // The Driver conduct report's units: the vehicles under one plate are one,
   // keyed as its follow-up cases are ("<unit key>|<day>")
   const units = unitsOf(vehicles)
@@ -548,19 +567,23 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
   const overdue = stillOpen.filter((c) => ageHours(c) > OVERDUE_HOURS)
 
   // ── km driven, for the rate per 1,000 km ─────────────────────────────────
-  const kmRows = await prisma.trip.groupBy({
-    by: ['vehicleId'],
-    where: { vehicle: { organisationId: orgId }, ...within('beganAt', windows) },
-    _sum: { mileageKm: true },
-  }).catch(() => [] as Array<{ vehicleId: string; _sum: { mileageKm: number | null } }>)
+  // Every unit's own distance, day by day, as the fuel consumption report reads
+  // it (range-reports rangeKm: the odometer where the tracker sends one, else the
+  // GPS track; cached per unit-day). It was the trips table, which only a closed
+  // weighbridge dispatch writes: West Kenya has none, so every group read blank
+  // (26 Nov – 16 Dec 2026: the trackers had ~159,000 km on 140 of its 246
+  // units alone), and Sukari counted only its dispatched hauls, so its rate per
+  // 1,000 km read high (operator, 17 Dec 2026: "why do we have the KM driven
+  // blanks?").
+  const kmByUnit = await withinBudget(kmRead, KM_BUDGET_MS)
+  // Out of time: the read goes on and fills the per-day cache, so a refresh has it
+  const kmPending = kmByUnit == null
+  if (kmPending) kmRead.catch(() => {})
   const kmByGroup = new Map<string, number>()
   let km = 0
-  for (const row of kmRows) {
-    const dist = row._sum.mileageKm ?? 0
+  for (const [vehicleId, dist] of kmByUnit ?? []) {
     km += dist
-    // A trip on a unit we cannot group still counts in the fleet total.
-    // Dropping it would quietly inflate every group's rate per 1,000 km.
-    const g = groupById.get(row.vehicleId)
+    const g = groupById.get(vehicleId)
     if (g) kmByGroup.set(g, (kmByGroup.get(g) ?? 0) + dist)
   }
 
@@ -659,8 +682,39 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
       casesOnOtherFleets,
       // The untyped-alarm count came from the dashcam feed, which is no longer read.
       untypedAlarms: 0,
+      kmPending,
     },
   }
+}
+
+/** How long a page load waits for the period's km before showing the rest without it. */
+export const KM_BUDGET_MS = 15_000
+/** Fleet days read at once: each is one query over the whole fleet's fixes that day. */
+const KM_DAYS_AT_ONCE = 2
+
+/** The promise's value, or null once `ms` have passed. */
+export async function withinBudget<T> (p: Promise<T>, ms: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), ms) })
+  try {
+    return await Promise.race([p.catch(() => null), late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * Each unit's km over these fleet days: the odometer where the tracker sends
+ * one, else the GPS track (range-reports pickDayKm), from the per-day cache the
+ * fuel consumption report shares, a few days at a time.
+ */
+async function periodKm (vehicleIds: string[], days: string[], now: number): Promise<Map<string, number>> {
+  const total = new Map<string, number>()
+  for (let i = 0; i < days.length; i += KM_DAYS_AT_ONCE) {
+    const read = await Promise.all(days.slice(i, i + KM_DAYS_AT_ONCE).map((d) => cachedDayKmEvidence(vehicleIds, d, now)))
+    for (const ev of read) for (const [id, e] of ev) total.set(id, (total.get(id) ?? 0) + pickDayKm(e).km)
+  }
+  return total
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────────
