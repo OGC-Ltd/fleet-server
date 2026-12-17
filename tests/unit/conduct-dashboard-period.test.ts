@@ -90,3 +90,19 @@ describe('the request', () => {
     expect(parse({ from: '2026-12-01', to: '2099-01-01' }).success).toBe(false)
   })
 })
+
+describe('windowDays', async () => {
+  const { windowDays, periodWindows } = await import('../../src/modules/reports/conduct-dashboard.service.js')
+  it('lists each fleet day of a range once, 26 Nov to 16 Dec being 21', () => {
+    const { windows } = periodWindows({ from: '2026-11-26', to: '2026-12-16' }, new Date('2026-12-17T06:00:00Z'))
+    const days = windowDays(windows)
+    expect(days).toHaveLength(21)
+    expect(days[0]).toBe('2026-11-26')
+    expect(days.at(-1)).toBe('2026-12-16')
+  })
+  it('covers separate days and a window up to now', () => {
+    const now = new Date('2026-12-17T06:00:00Z')
+    expect(windowDays(periodWindows({ dates: ['2026-12-01', '2026-12-03'] }, now).windows)).toEqual(['2026-12-01', '2026-12-03'])
+    expect(windowDays(periodWindows(7, now).windows)).toEqual(['2026-12-11', '2026-12-12', '2026-12-13', '2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17'])
+  })
+})

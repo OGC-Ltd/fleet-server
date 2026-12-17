@@ -21,10 +21,15 @@ import { vi } from 'vitest'
 vi.mock('../../src/lib/prisma.js')
 vi.mock('../../src/modules/dashcam/dashcam.service.js', () => ({ getAlarms: vi.fn(), pairedCameraCount: vi.fn() }))
 vi.mock('../../src/modules/reports/movement-events.service.js', () => ({ getMovementEvents: vi.fn() }))
+vi.mock('../../src/modules/reports/range-reports.service.js', () => ({
+  cachedDayKmEvidence: vi.fn(),
+  pickDayKm: (e: { km: number }) => ({ km: e.km, source: 'odometer' }),
+}))
 
 import { prismaMock } from '../helpers/prisma.mock.js'
 const dashcam = await import('../../src/modules/dashcam/dashcam.service.js')
 const movements = await import('../../src/modules/reports/movement-events.service.js')
+const ranges = await import('../../src/modules/reports/range-reports.service.js')
 const { getConductDashboard, OVERDUE_HOURS, OBSERVE_DAYS, TREND_DAYS } =
   await import('../../src/modules/reports/conduct-dashboard.service.js')
 
@@ -55,7 +60,8 @@ interface World {
   logged?: Array<{ vehicleId: string; at: Date; kind: string }>
   corners?: Array<{ vehicleId: string; at: Date }>
   cases?: Array<Record<string, unknown>>
-  trips?: Array<{ vehicleId: string; _sum: { mileageKm: number | null } }>
+  /** Each unit's km over the period, as range-reports rangeKm gives it. */
+  km?: Array<[string, number]>
 }
 
 /** Stand the whole world up: one organisation, its fleet, its events. */
@@ -81,7 +87,13 @@ function world (w: World) {
     notes: [],
   })
   ;(prismaMock.driverConductCase.findMany as any).mockResolvedValue(w.cases ?? [])
-  ;(prismaMock.trip.groupBy as any).mockResolvedValue(w.trips ?? [])
+  // The period's km all on its first day: the page sums the days, so where it lands is no matter
+  let firstDay = true
+  ;(ranges.cachedDayKmEvidence as any).mockReset().mockImplementation(async () => {
+    const out = new Map(firstDay ? (w.km ?? []).map(([id, km]) => [id, { km }]) : [])
+    firstDay = false
+    return out
+  })
 
   // Two raw queries in order: units reporting now, then units reporting before.
   ;(prismaMock.$queryRaw as any)
@@ -515,15 +527,51 @@ describe('the rate per 1,000 km', () => {
     world({
       vehicles: [vehicle('KDX 131Y')],
       cases: [openCase({ accel: 1 })],
-      trips: [{ vehicleId: 'v_KDX131Y', _sum: { mileageKm: 500 } }],
+      km: [['v_KDX131Y', 500]],
     })
     const driven = await getConductDashboard(ORG, 7)
     expect(driven.kpis.km).toBe(500)
     expect(driven.kpis.ratePer1000).toBe(2)
+    // Every active unit is asked for, over the period's days: not only units on a dispatch
+    const calls = (ranges.cachedDayKmEvidence as any).mock.calls
+    expect(calls).toHaveLength(7)
+    expect(calls.every(([ids]: [string[]]) => ids.length === 1 && ids[0] === 'v_KDX131Y')).toBe(true)
+    expect(driven.integrity.kmPending).toBe(false)
 
     world({ vehicles: [vehicle('KDX 131Y')] })
     const still = await getConductDashboard(ORG, 7)
     expect(still.kpis.ratePer1000).toBeNull()
+  })
+})
+
+describe('km by fleet group', () => {
+  it('counts each unit\'s own distance in its group, with no trips at all', async () => {
+    world({
+      vehicles: [vehicle('KDX 131Y'), vehicle('KTCA 123A', 'TRACTOR')],
+      cases: [openCase({ accel: 1 })],
+      km: [['v_KDX131Y', 800], ['v_KTCA123A', 200]],
+    })
+    const d = await getConductDashboard(ORG, 7)
+    expect(d.kpis.km).toBe(1000)
+    const byGroup = Object.fromEntries(d.groups.map((g: any) => [g.group, g.km]))
+    expect(byGroup.Tractors).toBe(200)
+    expect(Object.values(byGroup).reduce((a: number, b: any) => a + (b ?? 0), 0)).toBe(1000)
+  })
+
+  it('leaves the km blank, not zero, when the distances cannot be read', async () => {
+    world({ vehicles: [vehicle('KDX 131Y')], cases: [openCase({ accel: 1 })] })
+    ;(ranges.cachedDayKmEvidence as any).mockRejectedValue(new Error('timeout'))
+    const d = await getConductDashboard(ORG, 7)
+    expect(d.kpis.ratePer1000).toBeNull()
+    expect(d.groups.every((g: any) => g.km == null)).toBe(true)
+    expect(d.integrity.kmPending).toBe(true)
+  })
+
+  it('gives up waiting once the budget is spent', async () => {
+    const { withinBudget } = await import('../../src/modules/reports/conduct-dashboard.service.js')
+    expect(await withinBudget(new Promise(() => {}), 10)).toBeNull()
+    expect(await withinBudget(Promise.resolve(5), 1000)).toBe(5)
+    expect(await withinBudget(Promise.reject(new Error('x')), 1000)).toBeNull()
   })
 })
 
