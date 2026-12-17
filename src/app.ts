@@ -30,6 +30,7 @@ import fuelRoutes from './modules/fuel/fuel.routes.js'
 import reportRoutes from './modules/reports/report.routes.js'
 import ingestRoutes from './modules/ingest/ingest.routes.js'
 import webhookRoutes from './modules/webhooks/webhooks.routes.js'
+import { developerPortalRoutes, integrationApiRoutes, developerAdminRoutes } from './modules/developers/developer.routes.js'
 import telemetryRoutes from './modules/telemetry/telemetry.routes.js'
 import usageReviewRoutes from './modules/usage-review/usage-review.routes.js'
 import routeRoutes from './modules/routes/route.routes.js'
@@ -318,6 +319,11 @@ export function createApp() {
   // middleware/webhookAuth. Both FactorySuite webhooks (alerts and the work
   // plan one, WORK_PLANNER_HOOK) post here.
   app.use('/webhook', webhookRoutes)
+  // The developer portal (its own accounts, not fleet users), the API those
+  // developers call with a key, and approving them (platform admin).
+  app.use(`${v1}/developers`, developerPortalRoutes)
+  app.use(`${v1}/integrations`, integrationApiRoutes)
+  app.use(`${v1}/developer-accounts`, developerAdminRoutes)
   // The camera relay reporting its new address (token, no user session).
   app.use(`${v1}/site-camera-relay`, relayAddressRoutes)
 

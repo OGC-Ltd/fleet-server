@@ -32,6 +32,7 @@ import { startFuelRateDigest } from './lib/queues/fuel-rate-digest.js'
 import { startTripBuild } from './lib/queues/trips.js'
 import { startWialonRegistrySync } from './lib/queues/wialon-registry.js'
 import { startOutboundWorker } from './lib/queues/outbound.js'
+import { startIntegrationEventPush } from './modules/integration-events/integration-events.push.js'
 import { disconnectRedis } from './lib/redis.js'
 import { closeReportPool } from './lib/offload/report-jobs.js'
 import { flushAllMovementWindows } from './lib/notifications/movement-window.js'
@@ -195,6 +196,9 @@ async function main() {
   // REDIS_URL the publishers send inline exactly as they did before, so a
   // password reset still leaves the building. See lib/queues/outbound.
   const outbound = await startOutboundWorker()
+  // Events we publish to partners (event.probe.accepted), pushed to each
+  // partner's own subscription with retries; the pull feed serves them regardless.
+  const stopIntegrationPush = jobs ? startIntegrationEventPush() : () => {}
   // API-only instances re-emit live positions + feed off the shared DB
   // (read-only) so a dev dashboard still gets a live map — see lib/db-follower.
   const stopDbFollower = !env.POLL_ENABLED && env.FOLLOW_DB ? startDbFollower() : () => {}
@@ -217,6 +221,7 @@ async function main() {
     await outbound.stop().catch((err) => logger.warn({ err }, 'Outbound worker shutdown failed'))
     // Freeze the simulation exactly where it is so the next start resumes it.
     await poller.flush().catch((err) => logger.warn({ err }, 'Simulation flush failed on shutdown'))
+    stopIntegrationPush()
     stopDbFollower()
     stopTelemetryWorker()
     stopNotificationWorker()

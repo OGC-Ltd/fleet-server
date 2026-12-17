@@ -1,0 +1,203 @@
+/**
+ * Events we publish to partners: FactorySuite first.
+ *
+ *   operator flags ──▶ ControlTech technician accepts (claim)
+ *        └─▶ event.probe.accepted   (this module records it; pushed to every
+ *            partner subscription that wants it, and on the pull feed)
+ *   FactorySuite ──▶ event.probe.acknowledged { eventId, jobCardNumber }
+ *        └─▶ the card is linked to our ticket (integration-events.ack)
+ *   FactorySuite jobcard.* ──▶ the workshop sync moves the linked ticket
+ *        (repairs/factorysuite-workshop.sync), released ─▶ completed, and the
+ *        Control Room verifies as for any other job.
+ *
+ * Every event is a row in integration_events (an outbox) BEFORE anything is
+ * sent, so a FactorySuite outage loses nothing: the push loop retries, and the
+ * pull feed serves whatever is recorded. The payload is frozen at the moment of
+ * the event, so a later edit to the job never rewrites what was published.
+ * See docs/factorysuite-probe-events.md for the contract.
+ */
+
+import { Prisma } from '../../../generated/prisma/client.js'
+import { logger } from '../../lib/logger.js'
+import { prisma } from '../../lib/prisma.js'
+import { PROBE_ACCEPTED } from './event-types.js'
+import { subscribersOf } from './subscriptions.js'
+
+export { PROBE_ACCEPTED, EVENT_TYPES } from './event-types.js'
+export const CONTRACT_VERSION = 1
+
+/** Categories whose acceptance FactorySuite is told about. */
+const SENSOR_CATEGORIES = ['fuel_probe', 'sensor'] as const
+
+export interface ProbeJob {
+  targetKind: string
+  queue: string | null
+  faultCategory: string | null
+  faultCategories: string[]
+}
+
+/** A ControlTech job about a sensor (a fuel probe, or another sensor). */
+export function isSensorJob(job: ProbeJob): boolean {
+  if (job.queue !== 'controltech') return false
+  if (job.targetKind === 'probe') return true
+  const cats = new Set([...(job.faultCategories ?? []), ...(job.faultCategory ? [job.faultCategory] : [])])
+  return SENSOR_CATEGORIES.some((c) => cats.has(c))
+}
+
+const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null)
+
+/**
+ * Everything FactorySuite needs about the accepted job: our ticket, the unit
+ * (with FactorySuite's own machine reference where we hold it), the sensor as
+ * Wialon describes it, the open sensor faults on the unit, and the technician.
+ */
+export async function buildProbeAccepted(itemId: string, eventId: string, at: Date) {
+  const job = await prisma.repairReportItem.findUnique({
+    where: { id: itemId },
+    select: {
+      id: true, organisationId: true, ticketNo: true, ticketIssuedAt: true, stage: true,
+      targetKind: true, queue: true, faultCategory: true, faultCategories: true,
+      suspectedFault: true, problemNote: true, createdAt: true, forwardedAt: true, assignedAt: true,
+      organisation: { select: { id: true, code: true, name: true } },
+      report: { select: { reportedAt: true, reportedBy: { select: { id: true, fullName: true } } } },
+      assignedTo: { select: { id: true, fullName: true, email: true, phone: true, employeeId: true } },
+      faultEpisode: { select: { id: true, kind: true, severity: true, startedAt: true, lastSeenAt: true, detail: true, lastPlace: true } },
+      vehicle: {
+        select: {
+          id: true, name: true, registrationPlate: true, externalId: true, vehicleType: true, model: true,
+          tankCapacityLitres: true, machineId: true, equipmentReference: true, machineName: true,
+        },
+      },
+    },
+  })
+  if (!job) return null
+  const vehicleId = job.vehicle.id
+  const [sensors, lastLevel, openFaults] = await Promise.all([
+    prisma.vehicleSensor.findMany({
+      where: { vehicleId },
+      select: { externalId: true, name: true, type: true, parameter: true, calibrationPoints: true, calibratedMax: true },
+      orderBy: [{ type: 'asc' }, { calibrationPoints: 'desc' }],
+    }),
+    prisma.vehicleDailyStat.aggregate({ where: { vehicleId }, _max: { lastLevelAt: true } }),
+    prisma.sensorFaultEpisode.findMany({
+      where: { vehicleId, recoveredAt: null },
+      select: { id: true, kind: true, severity: true, startedAt: true, lastSeenAt: true, detail: true },
+      orderBy: { startedAt: 'desc' },
+      take: 20,
+    }),
+  ])
+  const v = job.vehicle
+  return {
+    version: CONTRACT_VERSION,
+    eventId,
+    event: PROBE_ACCEPTED,
+    occurredAt: at.toISOString(),
+    organisation: job.organisation,
+    ticket: {
+      number: job.ticketNo,
+      issuedAt: iso(job.ticketIssuedAt),
+      jobId: job.id,
+      stage: job.stage,
+      faultCategories: job.faultCategories.length ? job.faultCategories : job.faultCategory ? [job.faultCategory] : [],
+      suspectedFault: job.suspectedFault ?? job.problemNote,
+      flaggedAt: iso(job.report.reportedAt ?? job.createdAt),
+      flaggedBy: job.report.reportedBy ? { id: job.report.reportedBy.id, name: job.report.reportedBy.fullName } : null,
+      forwardedAt: iso(job.forwardedAt),
+    },
+    vehicle: {
+      id: v.id,
+      plate: v.registrationPlate,
+      name: v.name,
+      type: v.vehicleType,
+      model: v.model,
+      trackerUnitId: v.externalId,
+      tankCapacityLitres: v.tankCapacityLitres,
+      // FactorySuite's own register, where the unit is on it (Mufindi today).
+      machine: v.machineId || v.equipmentReference
+        ? { id: v.machineId, reference: v.equipmentReference, name: v.machineName }
+        : null,
+    },
+    sensor: {
+      // The fuel-level sensor first; every other sensor Wialon lists after it.
+      sensors: sensors.map((s) => ({
+        id: s.externalId, name: s.name, type: s.type, parameter: s.parameter,
+        calibrationPoints: s.calibrationPoints, calibratedMaxLitres: s.calibratedMax,
+      })),
+      lastFuelLevelAt: iso(lastLevel._max.lastLevelAt),
+      fault: job.faultEpisode
+        ? { ...job.faultEpisode, startedAt: iso(job.faultEpisode.startedAt), lastSeenAt: iso(job.faultEpisode.lastSeenAt) }
+        : null,
+      openFaults: openFaults.map((f) => ({ ...f, startedAt: iso(f.startedAt), lastSeenAt: iso(f.lastSeenAt) })),
+    },
+    technician: job.assignedTo
+      ? {
+        id: job.assignedTo.id, name: job.assignedTo.fullName, email: job.assignedTo.email,
+        phone: job.assignedTo.phone, employeeId: job.assignedTo.employeeId,
+        acceptedAt: iso(job.assignedAt ?? at),
+      }
+      : null,
+  }
+}
+
+/** The technician id an earlier event named. */
+export function technicianOf(payload: unknown): string | null {
+  const t = (payload as { technician?: { id?: unknown } } | null)?.technician
+  return typeof t?.id === 'string' ? t.id : null
+}
+
+/**
+ * Write an event to the outbox, with a delivery due now for every active
+ * subscription that wants its type (subscriptions). One transaction: an event
+ * is never recorded without the deliveries it was owed.
+ */
+export async function recordEvent(e: {
+  id: string; organisationId: string; type: string; repairItemId?: string | null; ticketNo?: string | null; payload: unknown
+}) {
+  const subs = await subscribersOf(e.type, e.organisationId)
+  const now = new Date()
+  const [event] = await prisma.$transaction([
+    prisma.integrationEvent.create({
+      data: {
+        id: e.id, organisationId: e.organisationId, type: e.type,
+        repairItemId: e.repairItemId ?? null, ticketNo: e.ticketNo ?? null,
+        payload: e.payload as Prisma.InputJsonValue,
+      },
+      select: { id: true, seq: true },
+    }),
+    ...(subs.length
+      ? [prisma.eventDelivery.createMany({ data: subs.map((subscriptionId) => ({ eventId: e.id, subscriptionId, nextAttemptAt: now })) })]
+      : []),
+  ])
+  return { ...event!, deliveries: subs.length }
+}
+
+/**
+ * After a ControlTech technician accepts a job: publish event.probe.accepted
+ * when the job is about a sensor. Never throws: the claim has committed, and a
+ * failure to record the event is logged, not turned into a failed accept.
+ */
+export async function publishProbeAccepted(itemId: string): Promise<string | null> {
+  try {
+    const job = await prisma.repairReportItem.findUnique({
+      where: { id: itemId },
+      select: { organisationId: true, ticketNo: true, targetKind: true, queue: true, faultCategory: true, faultCategories: true, assignedToId: true },
+    })
+    if (!job || !isSensorJob(job)) return null
+    // Once per technician: a repeat accept (a claim answered again) is not news.
+    // A job rejected and accepted by someone else is published again.
+    const prior = await prisma.integrationEvent.findFirst({
+      where: { repairItemId: itemId, type: PROBE_ACCEPTED }, orderBy: { seq: 'desc' }, select: { payload: true },
+    })
+    if (prior && technicianOf(prior.payload) === job.assignedToId) return null
+    const id = crypto.randomUUID()
+    const at = new Date()
+    const payload = await buildProbeAccepted(itemId, id, at)
+    if (!payload) return null
+    await recordEvent({ id, organisationId: job.organisationId, type: PROBE_ACCEPTED, repairItemId: itemId, ticketNo: job.ticketNo, payload })
+    logger.info({ eventId: id, itemId, ticketNo: job.ticketNo }, 'event.probe.accepted recorded')
+    return id
+  } catch (err) {
+    logger.error({ err, itemId }, 'event.probe.accepted could not be recorded')
+    return null
+  }
+}

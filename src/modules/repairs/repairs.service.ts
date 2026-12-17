@@ -1,4 +1,6 @@
 import { env } from '../../config/env.js'
+import { publishProbeAccepted } from '../integration-events/integration-events.js'
+import { requestPush } from '../integration-events/integration-events.push.js'
 import { logger } from '../../lib/logger.js'
 import { publishNotificationDurable } from '../../lib/notifications/notification.store.js'
 import { pushService } from '../notifications/notifications.service.js'
@@ -329,7 +331,11 @@ export async function assignItemToTechnician(itemId: string, orgId: string, user
 export async function respondToAssignment(
   itemId: string, orgId: string, userId: string, dto: RespondToAssignment,
 ) {
-  return repo.respondToAssignment(itemId, orgId, userId, dto.status)
+  const result = await repo.respondToAssignment(itemId, orgId, userId, dto.status)
+  // A technician accepting a sensor job they were given tells FactorySuite,
+  // as a claim from the ControlTech queue does (integration-events).
+  if (dto.status === 'accepted' && result && await publishProbeAccepted(itemId)) requestPush()
+  return result
 }
 
 /**

@@ -11,6 +11,7 @@ import { isWorkshopEvent, requestWorkshopSync } from '../repairs/factorysuite-wo
 import { webhookSourceOf } from '../../middleware/webhookAuth.js'
 import { deliveryKey, firstDelivery, newShape } from './delivery-repeats.js'
 import { isMachineRegisterEvent, isUnusedEvent } from './hook-events.js'
+import { handleAck, isAckEvent } from '../integration-events/integration-events.ack.js'
 import { requestMachineRegisterSync } from '../../providers/raifactorysuite/raifactorysuite.machine-sync.js'
 import {
   raiFactorySuiteAlertSchema,
@@ -43,6 +44,10 @@ import {
  *                      → the Auto Workshop changed: the workshop feeds are
  *                        re-read and fed into the repair workflow at once
  *                        (repairs/factorysuite-workshop.runner)
+ *   event.probe.acknowledged
+ *                      → FactorySuite received an event we published and names
+ *                        the job card it opened; the card is linked to our
+ *                        ticket (integration-events.ack)
  *   machine.created / machine.updated
  *                      → the machine register is re-read on the next cycle
  *   every other event on FactorySuite's list (field, gate, visitor, driver,
@@ -80,6 +85,7 @@ export async function providerWebhook(req: Request, res: Response, next: NextFun
     let workshop   = 0
     let register   = 0
     let unused     = 0
+    let acks       = 0
     let repeats    = 0
     // Work that only refreshes (telling open pages a plan changed). FactorySuite
     // asks for a 2xx straight away and the work afterwards, so it runs once the
@@ -117,6 +123,13 @@ export async function providerWebhook(req: Request, res: Response, next: NextFun
         // A pump fuelling: keep it now (planner/fuel-issues), not at the next pass.
         if (kind.startsWith('fuel.issue.')) requestFuelIssueKeep(kind)
         workPlans++
+        continue
+      }
+
+      // FactorySuite acknowledging an event we published (event.probe.accepted),
+      // with the job card it opened for it. By NAME, before any shape.
+      if (isAckEvent(kind)) {
+        if ((await handleAck(item)) === 'acknowledged') acks++
         continue
       }
 
@@ -249,6 +262,7 @@ export async function providerWebhook(req: Request, res: Response, next: NextFun
       workPlans,
       workshop,
       register,
+      acks,
       repeats,
       wialonNotifications: wialon?.created ?? 0,
       ignored:  unmapped.length + unused,
@@ -265,9 +279,9 @@ export async function providerWebhook(req: Request, res: Response, next: NextFun
     }
 
     const source = webhookSourceOf(req)
-    if (result || dispatches || movements || sales || weighments || workPlans || workshop || register || wialon) {
+    if (result || dispatches || movements || sales || weighments || workPlans || workshop || register || acks || wialon) {
       logger.info(
-        { event, source, dispatches, movements, sales, weighments, workPlans, workPlanOrgs, workshop, register, repeats, wialon, ...(result ?? {}) },
+        { event, source, dispatches, movements, sales, weighments, workPlans, workPlanOrgs, workshop, register, acks, repeats, wialon, ...(result ?? {}) },
         'Provider webhook processed',
       )
     } else if (repeats) {

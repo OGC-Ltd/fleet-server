@@ -33,6 +33,8 @@ import { repairSignedOff } from '../fuel/fuel-followup.service.js'
 import { humanKind, STAGE_LABEL } from './repairs.service.js'
 import { notifyWorkflow, rightHolderEmails, SECURITY_RIGHT, TICKET_PUSH, COMPLETED_PUSH, type JobRef, type WorkflowEvent } from './repairs.workflow.notify.js'
 import { holdersOf, userHolds } from '../../lib/authz/holders.js'
+import { publishProbeAccepted } from '../integration-events/integration-events.js'
+import { requestPush } from '../integration-events/integration-events.push.js'
 import {
   checklistFor, queueFor, type Assessment, type Booking, type Complete, type Damage,
   type FaultCategory, type FlagUnits, type InvestigationUpdate, type PathBody, type SpotFix, type Verify,
@@ -535,6 +537,10 @@ export async function claim(orgId: string, itemId: string, userId: string) {
     key: 'claimed', severity: 'info', headline: 'Repair claimed by ControlTech',
     text: `claimed by ${job.byName ?? 'a ControlTech technician'}`, audience: ['control_room'],
   }, userId)
+  // A sensor job accepted: FactorySuite is told (event.probe.accepted), and
+  // its acknowledgement links the job card it opens to this ticket. Recorded
+  // after the claim commits; never fails the claim (integration-events).
+  if (await publishProbeAccepted(itemId)) requestPush()
   return findItemById(itemId, orgId)
 }
 
