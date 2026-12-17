@@ -24,6 +24,7 @@ vi.mock('../../src/lib/report-db.js', () => ({ reportDb: () => pool }))
 const org = { code: 'SUKARI' }
 const prisma = {
   organisation: { findUnique: vi.fn(async () => org) },
+  fuelLogVersion: { findFirst: vi.fn(async (): Promise<{ rows: unknown } | null> => null) },
   // Probe fault episodes (2026-11-25): KCX 001A's tracker reported lost tubes during the range
   sensorFaultEpisode: { findMany: vi.fn(async () => [{ vehicleId: 'v2', detail: 'Fuel probe: Lost Contact with Tubes Error - Needs Replacement', startedAt: new Date(0) }]) },
   vehicle: { findMany: vi.fn(async () => [
@@ -107,6 +108,27 @@ describe('fuel consumption rate', () => {
     const out = await fuelConsumptionRate('o', null, '2026-11-06', '2026-11-07', T0 + 30 * 86_400_000)
     expect(out.rows.map((r) => r.target)).toEqual([null, null, null])
     expect(out.rows.every((r) => r.belowTarget === null)).toBe(true)
+    expect(out.rows.every((r) => r.actualFilledL === null && r.varianceL === null)).toBe(true)
+  })
+
+  it('sums actual fills on both selected fleet days and subtracts probe litres', async () => {
+    org.code = 'MENENGAI'
+    prisma.fuelLogVersion.findFirst.mockResolvedValueOnce({ rows: [
+      { day: '2026-11-05', plateKey: 'KDA258J', litres: 99 },
+      { day: '2026-11-06', plateKey: 'KDA258J', litres: 12 },
+      { day: '2026-11-07', plateKey: 'KDA258J', litres: 2.5 },
+      { day: '2026-11-07', plateKey: 'KZZ999Z', litres: 70 },
+    ] })
+    const out = await fuelConsumptionRate('o', null, '2026-11-06', '2026-11-07', T0 + 30 * 86_400_000)
+    const kda = out.rows.find((row) => row.vehicleId === 'v1')!
+    const kcx = out.rows.find((row) => row.vehicleId === 'v2')!
+
+    expect(kda).toMatchObject({ actualFilledL: 14.5, varianceL: 4 })
+    expect(kcx).toMatchObject({ actualFilledL: null, varianceL: null })
+    expect(prisma.fuelLogVersion.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: { organisationId: 'o' },
+      orderBy: { createdAt: 'desc' },
+    }))
   })
 
   it('keeps a finished day, so a second run reads only the database edges', async () => {
