@@ -134,6 +134,12 @@ const schema = z.object({
   // weighments included. Either secret is accepted on /webhook/rai.
   WORK_PLANNER_HOOK:          z.string().optional().default(''),
 
+  // Events WE publish to partners (modules/integration-events), starting with
+  // event.probe.accepted. Nothing to configure per partner: FactorySuite
+  // registers its own URL (POST /webhook/subscriptions) and gets the signing
+  // secret back, or pulls GET /webhook/events. This only paces the push loop.
+  INTEGRATION_EVENTS_PUSH_MS: z.coerce.number().optional().default(30_000),
+
   // Fleet AI Insight (dashboard/ai-insight.ts). Unset key = the endpoint
   // reports { configured: false } and clients fall back to the local summary.
   OPENAI_API_KEY: z.string().optional(),

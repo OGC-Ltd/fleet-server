@@ -92,8 +92,14 @@ export function requestWorkshopSync(event: string) {
   timer.unref?.()
 }
 
-/** Webhook event names that belong to the workshop. */
+/**
+ * Webhook event names that belong to the workshop. The sensor job card names
+ * (event.sensor.job.card, sensor.job.card.*, sensorjobcard.*) are the job
+ * cards FactorySuite opens for our event.probe.accepted: the same feed, read
+ * the same way (integration-events).
+ */
 export function isWorkshopEvent(kind: string) {
   return kind.startsWith('jobcard.') || kind.startsWith('breakdown.') || kind.startsWith('requisition.') || kind.startsWith('part.')
     || kind.startsWith('purchaseorder.')
+    || /^(event\.)?sensor\.?job\.?card/.test(kind)
 }

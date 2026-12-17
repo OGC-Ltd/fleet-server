@@ -40,6 +40,7 @@ import { appendStage, type StageEvent } from './repairs.repository.js'
 import { jobSelect, refOf, tell, type Job } from './repairs.workflow.js'
 import { COMPLETED_PUSH } from './repairs.workflow.notify.js'
 import type { Stage } from './repairs.schema.js'
+import { PROBE_ACCEPTED } from '../integration-events/integration-events.js'
 
 type Tx = Prisma.TransactionClient
 type Card = ReturnType<typeof jobCardColumns> & { id: string }
@@ -58,7 +59,16 @@ interface Context {
   orgs: Map<string, string>
   /** orgId → (machine reference, folded) → vehicle id */
   vehicles: Map<string, Map<string, string>>
+  /**
+   * Cards FactorySuite opened for a sensor job we told it about
+   * (event.probe.accepted): by the card number its acknowledgement named, and
+   * by our ticket number, for a card that carries the ticket in its text.
+   */
+  links: { byCard: Map<string, Link>; byTicket: Map<string, Link> }
 }
+
+/** A FactorySuite card worked under one of our tickets: the job it moves. */
+interface Link { orgId: string; repairItemId: string; vehicleId: string }
 
 const fold = (ref: string) => ref.trim().toUpperCase().replace(/\s+/g, '')
 
@@ -79,7 +89,47 @@ async function context(): Promise<Context> {
     for (const v of rows) if (!byRef.has(fold(v.equipmentReference!))) byRef.set(fold(v.equipmentReference!), v.id)
     vehicles.set(org.id, byRef)
   }
-  return { orgs, vehicles }
+  return { orgs, vehicles, links: await links() }
+}
+
+async function links(): Promise<Context['links']> {
+  const events = await prisma.integrationEvent.findMany({
+    where: { type: PROBE_ACCEPTED, repairItemId: { not: null } },
+    select: { organisationId: true, repairItemId: true, ticketNo: true, ackCardNumber: true },
+    orderBy: { seq: 'asc' },
+  })
+  const jobs = new Map((await prisma.repairReportItem.findMany({
+    where: { id: { in: [...new Set(events.map((e) => e.repairItemId!))] } },
+    select: { id: true, vehicleId: true },
+  })).map((j) => [j.id, j.vehicleId]))
+  const byCard = new Map<string, Link>()
+  const byTicket = new Map<string, Link>()
+  for (const e of events) {
+    const vehicleId = jobs.get(e.repairItemId!)
+    if (!vehicleId) continue
+    const link = { orgId: e.organisationId, repairItemId: e.repairItemId!, vehicleId }
+    if (e.ackCardNumber) byCard.set(short(e.ackCardNumber), link)
+    if (e.ticketNo) byTicket.set(e.ticketNo, link)
+  }
+  return { byCard, byTicket }
+}
+
+/** Our tickets as they are written: RT-2026-00123. */
+const TICKET_RE = /RT-\d{4}-\d{5}/g
+
+/**
+ * The ticket a card is worked under: the card FactorySuite's acknowledgement
+ * named, else a card that quotes one of our sensor tickets anywhere in it
+ * (its fault, diagnosis or reference).
+ */
+export function linkFor(ctx: Pick<Context, 'links'>, row: RaiFactorySuiteJobCardRow): Link | null {
+  const byCard = row.cardNumber ? ctx.links.byCard.get(short(row.cardNumber)) : undefined
+  if (byCard) return byCard
+  for (const t of JSON.stringify(row).match(TICKET_RE) ?? []) {
+    const l = ctx.links.byTicket.get(t)
+    if (l) return l
+  }
+  return null
 }
 
 function vehicleFor(ctx: Context, orgId: string, machine: string) {
@@ -202,11 +252,13 @@ async function createJob(tx: Tx, card: Card, orgId: string, vehicleId: string, s
 }
 
 /** Move an open job forward to the card's stage, guarded on the stage it was read at. */
-async function advance(tx: Tx, job: Job, card: Card, to: CardStage, adopting: boolean) {
+async function advance(tx: Tx, job: Job, card: Card, to: CardStage, adopting: boolean, linked = false) {
   const n = short(card.cardNumber)
   const data: Prisma.RepairReportItemUncheckedUpdateManyInput = {}
   if (!job.diagnosis && card.diagnosis) data.diagnosis = card.diagnosis
-  if (adopting || (AWAITING_ARRIVAL as readonly string[]).includes(job.stage)) {
+  // A card opened for one of our sensor tickets works under OUR ticket and
+  // stays ControlTech's job: no queue, path or ticket change.
+  if (!linked && (adopting || (AWAITING_ARRIVAL as readonly string[]).includes(job.stage))) {
     data.queue = 'workshop'
     data.path = 'physical'
     // The card's number replaces ours; a job another card already named keeps that card's.
@@ -253,43 +305,78 @@ async function advance(tx: Tx, job: Job, card: Card, to: CardStage, adopting: bo
       : to === 'spare_outsourced' ? (card.partsRequestedAt ?? new Date())
         : (card.checkedInAt ?? new Date())
   const note = {
-    in_workshop: `Checked into the workshop in FactorySuite (${n})`,
+    in_workshop: linked ? `Job card ${n} opened in FactorySuite` : `Checked into the workshop in FactorySuite (${n})`,
     fixing: card.partsReceivedAt && job.stage === 'spare_outsourced' ? `Parts received (${n})` : `Repair started (${n})`,
     spare_outsourced: `Waiting on parts in FactorySuite (${n})`,
-    completed: `Released from the workshop in FactorySuite (${n})`,
+    completed: linked ? `Resolved in FactorySuite (${n}): awaiting Control Room verification` : `Released from the workshop in FactorySuite (${n})`,
   }[to]
   const event = { stage: to, at: at.toISOString(), by: null, byName: BY, note }
   // Released closes the job: no one in the app verifies (view-only Workshop).
+  // A linked sensor ticket stops at completed: the Control Room verifies it,
+  // as any job ControlTech completes (operator, 2026-12-17).
+  const closes = to === 'completed' && !linked
   const { count } = await tx.repairReportItem.updateMany({
     where: { id: job.id, resolvedAt: null, stage: job.stage },
-    data: to === 'completed'
+    data: closes
       ? {
         ...data, ...release(card), stage: 'fixed', stageChangedAt: new Date(),
         stageHistory: appendStage(appendStage(job.stageHistory, event),
           { stage: 'fixed', at: at.toISOString(), by: null, byName: BY, note: 'Released in FactorySuite: fixed and available' }),
       }
       : {
-        ...data, stage: to, stageChangedAt: new Date(),
+        ...data, ...(to === 'completed' ? completion(card) : {}), stage: to, stageChangedAt: new Date(),
         stageHistory: appendStage(job.stageHistory, event),
       },
   })
   return count ? to : null
 }
 
-interface Outcome { orgId: string; job: Job; event: 'created' | 'adopted' | 'moved' | 'history' | 'void'; to: string }
+const n = (cardNumber: string) => short(cardNumber)
+
+/**
+ * The card was read before FactorySuite's acknowledgement linked it, and
+ * raised a job of its own. That job is our ticket's duplicate: void it, saying
+ * where the card went. A job the Control Room raised is never voided here.
+ */
+async function mergeInto(tx: Tx, fromId: string, toId: string, card: string) {
+  if (fromId === toId) return
+  const dup = await tx.repairReportItem.findFirst({
+    where: { id: fromId, resolvedAt: null, report: { source: 'factorysuite' } },
+    select: { stage: true, stageHistory: true },
+  })
+  const into = await tx.repairReportItem.findUnique({ where: { id: toId }, select: { ticketNo: true } })
+  if (!dup) return
+  const at = new Date()
+  const note = `FactorySuite card ${card} belongs to ticket ${into?.ticketNo ?? toId}: merged there`
+  await tx.repairReportItem.updateMany({
+    where: { id: fromId, resolvedAt: null, stage: dup.stage },
+    data: {
+      stage: 'void', stageChangedAt: at, voidReason: note, resolvedAt: at,
+      stageHistory: appendStage(dup.stageHistory, { stage: 'void', at: at.toISOString(), by: null, byName: BY, note }) as unknown as Prisma.InputJsonValue,
+    },
+  })
+}
+
+interface Outcome { orgId: string; job: Job; event: 'created' | 'adopted' | 'moved' | 'history' | 'void'; to: string; linked?: boolean }
 
 async function syncCard(
   row: RaiFactorySuiteJobCardRow, ctx: Context, now: Date, report: WorkshopSyncReport, backlog: boolean,
   stored: StoredCard | undefined,
 ): Promise<Outcome | 'unchanged' | null> {
-  const orgId = ctx.orgs.get(row.factoryCode)
-  if (!orgId || !row.id || !row.cardNumber || !row.machine) return null
-  const vehicleId = vehicleFor(ctx, orgId, row.machine)
+  if (!row.id || !row.cardNumber) return null
+  // A card for one of our sensor tickets belongs to that ticket's unit and
+  // organisation, whichever factory or machine it is filed under.
+  const link = linkFor(ctx, row)
+  const orgId = link?.orgId ?? ctx.orgs.get(row.factoryCode)
+  if (!orgId || (!link && !row.machine)) return null
+  const vehicleId = link?.vehicleId ?? vehicleFor(ctx, orgId, row.machine)
   const stage = cardStage(row)
   report.cards++
   if (!vehicleId) report.noVehicle.push(row.machine)
   const cols = jobCardColumns(row, orgId, vehicleId)
-  if (cardUnchanged(stored, row, cols, stage)) return 'unchanged'
+  // A card stored before its acknowledgement linked it is not "unchanged".
+  const relink = !!link && stored?.repairItemId !== link.repairItemId
+  if (!relink && cardUnchanged(stored, row, cols, stage)) return 'unchanged'
   const card: Card = { id: row.id, ...cols }
 
   return prisma.$transaction(async (tx) => {
@@ -300,10 +387,17 @@ async function syncCard(
       update: { ...cols, raw: row as unknown as Prisma.InputJsonValue, syncedAt: now },
     })
     if (!vehicleId) return null
-    if (prev?.repairItemId && prev.appliedStage === stage) return null
+    if (prev?.repairItemId && prev.appliedStage === stage && (!link || prev.repairItemId === link.repairItemId)) return null
 
     let outcome: Outcome | null = null
-    if (prev?.repairItemId) {
+    if (link) {
+      const job = await tx.repairReportItem.findFirst({ where: { id: link.repairItemId, resolvedAt: null }, select: jobSelect })
+      const first = prev?.repairItemId !== link.repairItemId
+      if (first && prev?.repairItemId) await mergeInto(tx, prev.repairItemId, link.repairItemId, n(row.cardNumber))
+      if (first) await tx.factorySuiteJobCard.update({ where: { id: row.id }, data: { repairItemId: link.repairItemId } })
+      const moved = job ? await advance(tx, job, card, stage, first, true) : null
+      if (job && (moved || first)) outcome = { orgId, job, event: moved === 'void' ? 'void' : first ? 'adopted' : 'moved', to: moved ?? stage, linked: true }
+    } else if (prev?.repairItemId) {
       const job = await tx.repairReportItem.findFirst({ where: { id: prev.repairItemId, resolvedAt: null }, select: jobSelect })
       const moved = job ? await advance(tx, job, card, stage, false) : null
       if (job && moved) outcome = { orgId, job, event: moved === 'void' ? 'void' : 'moved', to: moved }
@@ -332,6 +426,7 @@ async function syncCard(
 
 async function announce(o: Outcome, card: RaiFactorySuiteJobCardRow) {
   const n = short(card.cardNumber)
+  if (o.linked) return announceLinked(o, card, n)
   const closed = o.to === 'completed' || o.to === 'fixed'
   const ref = refOf(o.job, closed ? 'fixed' : o.to)
   if (closed) {
@@ -360,6 +455,39 @@ async function announce(o: Outcome, card: RaiFactorySuiteJobCardRow) {
   }
 }
 
+/** A sensor ticket FactorySuite is working: its progress, to the ticket's people. */
+async function announceLinked(o: Outcome, card: RaiFactorySuiteJobCardRow, n: string) {
+  const ref = refOf(o.job, o.to)
+  const lines = [
+    { label: 'Job card', value: card.cardNumber },
+    ...(card.status ? [{ label: 'FactorySuite status', value: card.status }] : []),
+    ...(card.diagnosis ? [{ label: 'Diagnosis', value: card.diagnosis }] : []),
+  ]
+  if (o.to === 'completed') {
+    await tell(ref, {
+      key: `fs-completed-${n}`, severity: 'warning', headline: 'Sensor job resolved in FactorySuite: verify it',
+      text: `resolved in FactorySuite (${n}), awaiting the Control Room${card.diagnosis ? `: ${card.diagnosis}` : ''}`,
+      lines, audience: ['channel'], source: 'repair_ticket', push: COMPLETED_PUSH,
+    })
+  } else if (o.event === 'void') {
+    await tell(ref, {
+      key: `fs-void-${n}`, severity: 'warning', headline: 'FactorySuite job card cancelled',
+      text: `FactorySuite card ${n} cancelled; the ticket stays open`, lines, audience: ['control_room', 'assignee'],
+    })
+  } else {
+    await tell(ref, {
+      key: `fs-${o.to}-${n}`, severity: 'info',
+      headline: o.event === 'adopted' ? 'FactorySuite opened a job card' : 'FactorySuite job card progress',
+      text: `${o.event === 'adopted' ? 'job card opened' : 'now'} ${STAGE_TEXT[o.to] ?? o.to} in FactorySuite (${n})`,
+      lines, audience: ['control_room', 'assignee'],
+    })
+  }
+}
+
+const STAGE_TEXT: Record<string, string> = {
+  in_workshop: 'with the card open', fixing: 'being repaired', spare_outsourced: 'waiting on parts',
+}
+
 export async function syncJobCards(rows: RaiFactorySuiteJobCardRow[], opts: { silent: boolean; now?: Date }, report = empty()) {
   const now = opts.now ?? new Date()
   const ctx = await context()
@@ -380,7 +508,7 @@ export async function syncJobCards(rows: RaiFactorySuiteJobCardRow[], opts: { si
       // Written, so something on the card moved (a diagnosis, a parts time, a
       // status inside one stage): open Auto Workshop pages read it again even
       // when no job changed stage.
-      const org = ctx.orgs.get(row.factoryCode)
+      const org = linkFor(ctx, row)?.orgId ?? ctx.orgs.get(row.factoryCode)
       if (org) touched.add(org)
       if (!o) continue
       if (o.event === 'created') report.created++
@@ -390,7 +518,9 @@ export async function syncJobCards(rows: RaiFactorySuiteJobCardRow[], opts: { si
       else report.moved++
       // A release closes the job, so the sign-off chain runs as on a verify:
       // Fuel Audit cases close and "Probe reported" lifts.
-      if (o.event !== 'history' && (o.to === 'completed' || o.to === 'fixed')) await repairSignedOff(o.orgId, o.job.id)
+      // Not for a linked sensor ticket: it waits on the Control Room's verify,
+      // which runs the same chain when it accepts.
+      if (o.event !== 'history' && !o.linked && (o.to === 'completed' || o.to === 'fixed')) await repairSignedOff(o.orgId, o.job.id)
       if (!opts.silent && o.event !== 'history') await announce(o, row)
     } catch (err) {
       logger.warn({ err, card: row.cardNumber }, 'FactorySuite workshop: could not sync a job card')

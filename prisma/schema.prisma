@@ -4419,3 +4419,188 @@ model ConductSupervisor {
   @@index([organisationId, active])
   @@map("conduct_supervisors")
 }
+
+/// Events we publish to partners (FactorySuite first), kept as an outbox.
+/// One row per event: `id` is the eventId subscribers see and acknowledge;
+/// `seq` is the cursor for the pull feed (GET /webhook/events?after=<seq>).
+/// Push goes per subscription (EventDelivery). The partner's acknowledgement
+/// (event.probe.acknowledged) names its job card, which links that card to our
+/// ticket. Migration 20261217180000_integration_events.
+model IntegrationEvent {
+  id             String    @id @default(uuid())
+  seq            BigInt    @unique @default(autoincrement())
+  organisationId String    @map("organisation_id")
+  /// e.g. 'event.probe.accepted'
+  type           String
+  repairItemId   String?   @map("repair_item_id")
+  ticketNo       String?   @map("ticket_no")
+  payload        Json
+  createdAt      DateTime  @default(now()) @map("created_at")
+  /// Pull delivery: the first time a partner read it off the feed.
+  firstPulledAt  DateTime? @map("first_pulled_at")
+  /// The partner's acknowledgement, and the job card it opened for it.
+  ackedAt        DateTime? @map("acked_at")
+  ackCardNumber  String?   @map("ack_card_number")
+  ackPayload     Json?     @map("ack_payload")
+
+  deliveries EventDelivery[]
+
+  @@index([ackCardNumber])
+  @@index([ticketNo])
+  @@index([repairItemId])
+  @@index([organisationId, createdAt])
+  @@map("integration_events")
+}
+
+/// A partner's push subscription, made by the partner itself
+/// (POST /webhook/subscriptions). We generate `secret`, return it once, and
+/// sign every push to `url` with it. It is kept as given because signing needs
+/// it; it is never returned again.
+model EventSubscription {
+  id        String    @id @default(uuid())
+  /// Who subscribed: the FactorySuite webhook whose secret authenticated the call.
+  owner     String
+  name      String?
+  url       String
+  secret    String
+  /// Event types delivered; '*' = every type.
+  events    String[]
+  active    Boolean   @default(true)
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  deletedAt DateTime? @map("deleted_at")
+  /// Set when a developer-portal account made it: delivered only for that
+  /// account's organisations, and only while the account is approved. NULL =
+  /// a FactorySuite subscription made with its webhook secret (every org).
+  developerId String? @map("developer_id")
+
+  developer  DeveloperAccount? @relation(fields: [developerId], references: [id], onDelete: Cascade)
+  deliveries EventDelivery[]
+  attempts   DeliveryAttempt[]
+
+  @@index([active])
+  @@index([developerId])
+  @@map("event_subscriptions")
+}
+
+/// One event's push to one subscription: retried with backoff until a 2xx.
+/// nextAttemptAt NULL = nothing left to do (delivered, given up, or the
+/// subscription went away).
+model EventDelivery {
+  id             String    @id @default(uuid())
+  eventId        String    @map("event_id")
+  subscriptionId String    @map("subscription_id")
+  attempts       Int       @default(0)
+  nextAttemptAt  DateTime? @map("next_attempt_at")
+  deliveredAt    DateTime? @map("delivered_at")
+  status         Int?
+  lastError      String?   @map("last_error")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  event        IntegrationEvent  @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  subscription EventSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  log          DeliveryAttempt[]
+
+  @@unique([eventId, subscriptionId])
+  @@index([nextAttemptAt])
+  @@index([subscriptionId, createdAt])
+  @@map("event_deliveries")
+}
+
+/// Every push attempt, kept so a developer can see exactly what failed, when,
+/// and what their endpoint answered. Pruned after 30 days.
+model DeliveryAttempt {
+  id             String   @id @default(uuid())
+  deliveryId     String   @map("delivery_id")
+  subscriptionId String   @map("subscription_id")
+  eventId        String   @map("event_id")
+  eventType      String   @map("event_type")
+  attempt        Int
+  at             DateTime @default(now())
+  ok             Boolean
+  /// HTTP status the endpoint answered; NULL when it did not answer.
+  status         Int?
+  durationMs     Int      @map("duration_ms")
+  error          String?
+  /// true when the developer pressed Retry rather than the schedule.
+  manual         Boolean  @default(false)
+
+  delivery     EventDelivery     @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+  subscription EventSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+
+  @@index([subscriptionId, at])
+  @@index([deliveryId])
+  @@index([at])
+  @@map("delivery_attempts")
+}
+
+/// Someone outside the company building against our events
+/// (the /developers portal). Signs up on their own; nothing works until a
+/// platform administrator approves the account and names its organisations.
+model DeveloperAccount {
+  id              String    @id @default(uuid())
+  email           String    @unique
+  name            String
+  company         String?
+  passwordHash    String    @map("password_hash")
+  /// pending → approved → suspended (and back). Only approved accounts get data.
+  status          String    @default("pending")
+  /// How they take events: 'hooks' (we push) or 'api' (they pull). Display
+  /// only — both work once approved.
+  mode            String    @default("api")
+  /// What they told us they are building, for whoever approves them.
+  intendedUse     String?   @map("intended_use")
+  /// The organisations whose events this account may see. Set on approval.
+  organisationIds String[]  @map("organisation_ids")
+  approvedById    String?   @map("approved_by_id")
+  approvedAt      DateTime? @map("approved_at")
+  statusNote      String?   @map("status_note")
+  lastLoginAt     DateTime? @map("last_login_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  keys          DeveloperApiKey[]
+  subscriptions EventSubscription[]
+  requests      DeveloperRequest[]
+
+  @@index([status])
+  @@map("developer_accounts")
+}
+
+/// An API key for the pull API. Only the SHA-256 is stored; the key is shown
+/// once. `prefix` is the first characters, so the developer can tell keys apart.
+model DeveloperApiKey {
+  id          String    @id @default(uuid())
+  developerId String    @map("developer_id")
+  label       String
+  prefix      String
+  keyHash     String    @unique @map("key_hash")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  lastUsedAt  DateTime? @map("last_used_at")
+  revokedAt   DateTime? @map("revoked_at")
+
+  developer DeveloperAccount @relation(fields: [developerId], references: [id], onDelete: Cascade)
+
+  @@index([developerId])
+  @@map("developer_api_keys")
+}
+
+/// Calls a developer made to the API with a key, failures included, so the
+/// portal can show what was refused and why. Pruned after 30 days.
+model DeveloperRequest {
+  id          String   @id @default(uuid())
+  developerId String   @map("developer_id")
+  keyId       String?  @map("key_id")
+  method      String
+  path        String
+  status      Int
+  durationMs  Int      @map("duration_ms")
+  error       String?
+  at          DateTime @default(now())
+
+  developer DeveloperAccount @relation(fields: [developerId], references: [id], onDelete: Cascade)
+
+  @@index([developerId, at])
+  @@index([at])
+  @@map("developer_requests")
+}
