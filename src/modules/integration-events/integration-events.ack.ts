@@ -7,10 +7,12 @@
  *               "jobCardNumber": "MUF-JC-2026-0412", "receivedAt": "…" } }
  *
  * `eventId` finds the event; without it, our ticket number does (the latest
- * event for that ticket). The job card number links FactorySuite's card to
- * our ticket: from then on its jobcard.* events move the ticket
- * (repairs/factorysuite-workshop.sync). An acknowledgement may come before the
- * card is opened and again once it is; each new card number is recorded.
+ * event for that ticket). event.probe.accepted is acknowledged as received,
+ * with no card; event.probe.assessed is acknowledged with the job card number
+ * FactorySuite opened for it. The card number links that card to our ticket:
+ * from then on its jobcard.* events move the ticket
+ * (repairs/factorysuite-workshop.sync). Each new card number is recorded,
+ * whichever event the acknowledgement names.
  */
 
 import { Prisma } from '../../../generated/prisma/client.js'
@@ -87,9 +89,11 @@ export async function handleAck(
     const job = await tx.repairReportItem.findUnique({ where: { id: found.repairItemId }, select: { stage: true, stageHistory: true } })
     if (!job) return
     const who = scope?.by ?? 'FactorySuite'
+    const what = found.type === 'event.probe.assessed' ? 'the assessment'
+      : found.type === 'event.probe.verified' ? 'the verification' : 'the accepted job'
     const note = newCard
-      ? `${who} acknowledged and opened job card ${shortCard(newCard)}`
-      : `${who} acknowledged the accepted job`
+      ? `${who} acknowledged ${what} and opened job card ${shortCard(newCard)}`
+      : `${who} acknowledged ${what}`
     await tx.repairReportItem.update({
       where: { id: found.repairItemId },
       data: {
