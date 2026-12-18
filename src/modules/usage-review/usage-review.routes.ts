@@ -5,7 +5,8 @@ import { requirePermission, requireVehicleInScope } from '../../middleware/autho
 import { validateBody, validateQuery } from '../../middleware/validate.js'
 import { sendSuccess } from '../../core/response/response.js'
 import { ConflictError } from '../../core/errors/errors.js'
-import { getUsageReview, peekUsageReview, pointsOf, renderReport, reviewForDownload, type ReadyReview, type RenderOptions } from './usage-review.service.js'
+import { getUsageReview, pdfDraft, peekUsageReview, pointsOf, renderReport, reviewForDownload, type ReadyReview, type RenderOptions } from './usage-review.service.js'
+import { pdfEditsSchema, tidyEdits, type PdfEdits } from './usage-review.edits.js'
 import { aiActivities, aiStatus, cachedActivity, nameKey } from './usage-review.activity-ai.js'
 
 /**
@@ -16,6 +17,12 @@ import { aiActivities, aiStatus, cachedActivity, nameKey } from './usage-review.
  *       202 + progress while it builds, 200 + the review when ready.
  *   GET …/vehicles/:vehicleId/usage-review/xlsx?from&to[&kmpl][&names]
  *   GET …/vehicles/:vehicleId/usage-review/pdf?from&to[&kmpl][&names][&driver]
+ *   POST …/vehicles/:vehicleId/usage-review/pdf  { from, to, kmpl?, names?, driver?, edits? }
+ *       the same PDF with the operator's edits (usage-review.edits); a body,
+ *       because edits and names together outgrow a URL.
+ *   POST …/vehicles/:vehicleId/usage-review/pdf-draft  { from, to, names?, driver? }
+ *       what the edit step starts from: { cover, findings, places } as the
+ *       PDF would print them.
  *   POST …/vehicles/:vehicleId/usage-review/activities  { places: [{ name, hint? }] }
  *       what each named place is, read by OpenAI from its exact name (and
  *       Google's type as a hint): { activities: { [name]: group | null },
@@ -44,6 +51,13 @@ const reviewQuery = z.object({
 })
 type ReviewQuery = z.infer<typeof reviewQuery>
 const dayQuery = reviewQuery.extend({ date: day })
+// `names` as the query's JSON string, or the object itself in a body.
+const namesField = z.union([z.string().max(8000), z.record(z.string(), z.unknown())]).optional()
+const draftBody = z.object({ from: day, to: day, names: namesField, driver: z.string().max(120).optional() })
+const pdfBody = draftBody.extend({
+  kmpl: z.coerce.number().positive().max(100).optional(),
+  edits: pdfEditsSchema.optional(),
+})
 const activitiesBody = z.object({
   places: z.array(z.object({ name: z.string().min(1).max(120), hint: z.string().max(60).nullish() })).max(60),
 })
@@ -74,8 +88,8 @@ const rate = (rv: ReadyReview, kmpl: number | undefined) => kmpl ?? rv.vehicle.k
 const rateNote = (rv: ReadyReview, kmpl: number | undefined) =>
   kmpl != null ? 'rate entered for this report' : rv.vehicle.kmplSource === 'vehicle' ? 'rate on the vehicle record' : 'rate in the Wialon unit name'
 
-async function held(req: Parameters<RequestHandler>[0]) {
-  const { from, to } = q(req)
+async function held(req: Parameters<RequestHandler>[0], range: { from: string; to: string } = q(req)) {
+  const { from, to } = range
   const rv = await reviewForDownload(p(req, 'orgId'), p(req, 'vehicleId'), from, to)
   if (!rv) throw new ConflictError('The review is still being built. Try the download again in a moment.')
   return rv
@@ -86,10 +100,11 @@ async function held(req: Parameters<RequestHandler>[0]) {
  *  out here, where the activity cache lives, and handed to the renderer as
  *  overrides by place id. A malformed `names` is ignored: the download falls
  *  back to OpenStreetMap. */
-function nameOverrides(rv: ReadyReview, raw: string | undefined): RenderOptions['overrides'] {
+function nameOverrides(rv: ReadyReview, raw: string | Record<string, unknown> | undefined): RenderOptions['overrides'] {
   const out: RenderOptions['overrides'] = {}
   let names: Record<string, unknown> = {}
-  if (raw) {
+  if (raw && typeof raw === 'object') names = raw
+  else if (raw) {
     try {
       const parsed: unknown = JSON.parse(raw)
       if (parsed && typeof parsed === 'object') names = parsed as Record<string, unknown>
@@ -116,13 +131,18 @@ function nameOverrides(rv: ReadyReview, raw: string | undefined): RenderOptions[
 }
 
 /** The download's file, from the worker (or made here), kept for the next. */
-async function download(req: Parameters<RequestHandler>[0], format: 'pdf' | 'xlsx') {
-  const { from, to, kmpl, names, driver } = q(req)
-  const rv = await held(req)
+type DownloadArgs = { from: string; to: string; kmpl?: number; names?: string | Record<string, unknown>; driver?: string; edits?: PdfEdits }
+async function download(req: Parameters<RequestHandler>[0], format: 'pdf' | 'xlsx', args: DownloadArgs = q(req)) {
+  const { from, to, kmpl, names, driver } = args
+  const rv = await held(req, { from, to })
+  const edits = format === 'pdf' ? tidyEdits(args.edits) : null
   const options: RenderOptions = {
     format, kmpl: rate(rv, kmpl), rateNote: rateNote(rv, kmpl),
     driver: format === 'pdf' ? driver ?? null : null,
     overrides: nameOverrides(rv, names),
+    // Left out when there are none, so an unedited download keeps the key
+    // (and the kept file) it always had.
+    ...(edits ? { edits } : {}),
   }
   return { rv, buf: await renderReport(p(req, 'orgId'), p(req, 'vehicleId'), from, to, rv, options) }
 }
@@ -136,12 +156,22 @@ const getXlsx: RequestHandler = async (req, res, next) => {
   } catch (err) { next(err) }
 }
 
-const getPdf: RequestHandler = async (req, res, next) => {
+const sendPdf = (body: boolean): RequestHandler => async (req, res, next) => {
   try {
-    const { rv, buf } = await download(req, 'pdf')
+    const { rv, buf } = await download(req, 'pdf', body ? req.body as z.infer<typeof pdfBody> : q(req))
     res.setHeader('Content-Type', 'application/pdf')
     res.setHeader('Content-Disposition', `attachment; filename="${fileName(rv, 'pdf')}"`)
     res.send(buf)
+  } catch (err) { next(err) }
+}
+const getPdf = sendPdf(false)
+const postPdf = sendPdf(true)
+
+const postPdfDraft: RequestHandler = async (req, res, next) => {
+  try {
+    const { from, to, names, driver } = req.body as z.infer<typeof draftBody>
+    const rv = await held(req, { from, to })
+    sendSuccess(res, await pdfDraft(rv, p(req, 'orgId'), nameOverrides(rv, names), driver?.trim() || null))
   } catch (err) { next(err) }
 }
 
@@ -175,6 +205,9 @@ const guard = [requirePermission('telemetry:read'), requirePermission('logbook:r
 router.get('/vehicles/:vehicleId/usage-review', ...guard, getReview)
 router.get('/vehicles/:vehicleId/usage-review/xlsx', ...guard, getXlsx)
 router.get('/vehicles/:vehicleId/usage-review/pdf', ...guard, getPdf)
+const bodyGuard = [requirePermission('telemetry:read'), requirePermission('logbook:read'), requireVehicleInScope]
+router.post('/vehicles/:vehicleId/usage-review/pdf', ...bodyGuard, validateBody(pdfBody), postPdf)
+router.post('/vehicles/:vehicleId/usage-review/pdf-draft', ...bodyGuard, validateBody(draftBody), postPdfDraft)
 router.post('/vehicles/:vehicleId/usage-review/activities', requirePermission('telemetry:read'), requirePermission('logbook:read'), requireVehicleInScope, validateBody(activitiesBody), postActivities)
 router.get('/vehicles/:vehicleId/usage-review/day', requirePermission('telemetry:read'), requirePermission('logbook:read'), requireVehicleInScope, validateQuery(dayQuery), getDay)
 

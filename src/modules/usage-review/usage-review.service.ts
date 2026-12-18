@@ -29,6 +29,8 @@ import { buildUsageReview, dayStartMs, daysBetween, eatDay, type ReviewPoint, ty
 import { loadAllPoints, loadPoints, loadReview, reviewKey, saveFile, saveReview, savedFile, dropReview } from './usage-review.saved.js'
 import { buildUsageReviewXlsx } from './usage-review.xlsx.js'
 import { renderUsageReviewPdf } from './usage-review.pdf.js'
+import { COVER_DEFAULTS, renamePlaces, type PdfEdits } from './usage-review.edits.js'
+import { reportFigures, shortPlaceName, type Finding } from './usage-review.report.js'
 import { loadUnitHistory, type UnitHistory } from './usage-review.wialon.js'
 import { heldDays, loadDbHistory } from './usage-review.db.js'
 import { namePlaces } from './usage-review.geocode.js'
@@ -454,6 +456,9 @@ export interface RenderOptions {
   driver: string | null
   /** Names and activities from the page (Google), by place id: see nameOverrides. */
   overrides: Record<string, { exactName: string; activity: string | null }>
+  /** The operator's changes to the PDF (usage-review.edits); absent or null
+   *  for the report as computed. Part of the kept file's key, like the rest. */
+  edits?: PdfEdits | null
 }
 
 /** The page's names onto a copy of the review's places. */
@@ -480,9 +485,37 @@ async function withAreas(rv: ReadyReview, orgId: string): Promise<ReadyReview> {
 /** Renders a PDF or workbook from a review (with its fixes, for a workbook). */
 export async function renderFile(rv: ReadyReview, orgId: string, o: RenderOptions): Promise<Buffer> {
   const named = await withAreas(withOverrides(rv, o.overrides), orgId)
-  return o.format === 'pdf'
-    ? renderUsageReviewPdf(named, o.kmpl, o.driver)
-    : buildUsageReviewXlsx(named, o.kmpl, o.rateNote)
+  if (o.format !== 'pdf') return buildUsageReviewXlsx(named, o.kmpl, o.rateNote)
+  const edits = o.edits ?? null
+  return renderUsageReviewPdf({ ...named, places: renamePlaces(named.places, edits?.places) }, o.kmpl, o.driver, edits)
+}
+
+/** What the Logbook's edit step starts from: the PDF's words as it would print them. */
+export interface PdfDraft {
+  cover: { title: string; subject: string; driver: string; preparedBy: string }
+  findings: Finding[]
+  /** The places the report names, most hours first, as the PDF names them. */
+  places: Array<{ id: number; name: string; hours: number; kind: 'work' | 'home' | 'elsewhere' }>
+}
+
+/**
+ * The draft for a held review, with the page's Google names applied exactly
+ * as a download would (so the findings read the same names), before any of
+ * the operator's edits.
+ */
+export async function pdfDraft(rv: ReadyReview, orgId: string, overrides: RenderOptions['overrides'], driver: string | null): Promise<PdfDraft> {
+  const named = await withAreas(withOverrides(rv, overrides), orgId)
+  const fig = reportFigures(named, named.areas ?? null)
+  return {
+    cover: { ...COVER_DEFAULTS, driver: driver ?? '' },
+    findings: fig.findings,
+    places: [...named.places].sort((a, b) => b.hours - a.hours).slice(0, 30).map(p => ({
+      id: p.id,
+      name: shortPlaceName(p),
+      hours: p.hours,
+      kind: p.kind ?? 'elsewhere',
+    })),
+  }
 }
 
 /** The kept file's name: the options decide what is in it. */
