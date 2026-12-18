@@ -4,6 +4,7 @@
  *   GET  /api/v1/integrations/me                       who the key belongs to and what it may read
  *   GET  /api/v1/integrations/events?after=&limit=&type=   the pull feed, their organisations only
  *   POST /api/v1/integrations/acknowledgements         { eventId?, ticketNumber?, jobCardNumber? }
+ *   GET  /api/v1/integrations/vehicles?organisationId=  the active fleet register, their organisations only
  *
  * The feed and acknowledgement are the same as FactorySuite's
  * (/webhook/events, event.probe.acknowledged), limited to the organisations
@@ -45,5 +46,34 @@ export async function acknowledge(req: Request, res: Response, next: NextFunctio
     const result = await handleAck(item, new Date(), { orgIds: dev.organisationIds, by: dev.company || dev.name })
     if (result === 'unknown') return failed(res, 404, 'No event of yours matches that eventId or ticketNumber')
     sendSuccess(res, { result })
+  } catch (err) { next(err) }
+}
+
+/**
+ * The active fleet register, for systems that need to know which vehicles exist
+ * (a control room logging events against a registration). Identity only: no
+ * positions, fuel or drivers. Decommissioned vehicles are left out.
+ */
+export async function vehicles(req: Request, res: Response, next: NextFunction) {
+  try {
+    const allowed = developerOf(res).organisationIds
+    const asked = typeof req.query['organisationId'] === 'string' ? req.query['organisationId'] : undefined
+    if (asked && !allowed.includes(asked)) return failed(res, 404, 'No organisation of yours has that id')
+    const orgIds = asked ? [asked] : allowed
+    const [organisations, rows] = await Promise.all([
+      prisma.organisation.findMany({ where: { id: { in: orgIds } }, select: { id: true, name: true, code: true }, orderBy: { name: 'asc' } }),
+      prisma.vehicle.findMany({
+        where: { organisationId: { in: orgIds }, isActive: true },
+        select: {
+          id: true, organisationId: true, registrationPlate: true, name: true, vehicleType: true, model: true, status: true,
+          vehicleGroup: { select: { name: true } },
+        },
+        orderBy: { registrationPlate: 'asc' },
+      }),
+    ])
+    sendSuccess(res, {
+      organisations,
+      vehicles: rows.map(({ vehicleGroup, ...v }) => ({ ...v, group: vehicleGroup?.name ?? null })),
+    })
   } catch (err) { next(err) }
 }

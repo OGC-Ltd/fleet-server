@@ -32,6 +32,7 @@ integrationApiRoutes.use(ingestLimiter, apiKeyAuth)
 integrationApiRoutes.get('/me', api.whoami)
 integrationApiRoutes.get('/events', api.events)
 integrationApiRoutes.post('/acknowledgements', api.acknowledge)
+integrationApiRoutes.get('/vehicles', api.vehicles)
 
 /** Approving accounts, for the platform administrator: /api/v1/developer-accounts */
 export const developerAdminRoutes = Router()
