@@ -4578,8 +4578,8 @@ model DeveloperAccount {
   passwordHash    String    @map("password_hash")
   /// pending → approved → suspended (and back). Only approved accounts get data.
   status          String    @default("pending")
-  /// How they take events: 'hooks' (we push) or 'api' (they pull). Display
-  /// only — both work once approved.
+  /// How they take events: 'hooks' (we push), 'api' (they pull) or 'both'.
+  /// Display only — both work once approved.
   mode            String    @default("api")
   /// What they told us they are building, for whoever approves them.
   intendedUse     String?   @map("intended_use")

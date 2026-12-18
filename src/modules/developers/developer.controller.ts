@@ -4,7 +4,7 @@
  *   POST  /api/v1/developers/signup        { email, password, name?, company?, intendedUse?, mode? }
  *   POST  /api/v1/developers/login         { email, password }
  *   GET   /api/v1/developers/me            account, organisations, keys, hooks, delivery health
- *   PATCH /api/v1/developers/me            { name?, company?, mode? }
+ *   PATCH /api/v1/developers/me            { name?, company?, mode? }   mode: api | hooks | both
  *   POST  /api/v1/developers/me/password   { currentPassword, newPassword }
  *
  *   POST   /api/v1/developers/keys              { label }  → key, once
@@ -42,7 +42,8 @@ const dummy = () => (dummyHash ??= bcrypt.hash('not-a-real-password', BCRYPT_ROU
 
 const email = z.string().trim().toLowerCase().email().max(254)
 const password = z.string().min(10, 'Password must be at least 10 characters').max(200)
-const mode = z.enum(['hooks', 'api'])
+// 'both': they pull the feed and take hooks. Display only, like the other two: both work once approved
+const mode = z.enum(['hooks', 'api', 'both'])
 
 const signupSchema = z.object({
   email, password,
