@@ -32,6 +32,7 @@ import { sendError, sendSuccess } from '../../core/response/response.js'
 import { developerOf, signDeveloperSession, mintApiKey } from './developer.auth.js'
 import { eventsSchema, isTestHook, newSecret, stopDeliveries, urlProblem } from '../integration-events/subscriptions.js'
 import { retryDelivery, sign } from '../integration-events/integration-events.push.js'
+import { fetchErrorText } from '../../lib/fetch-error.js'
 
 const MAX_KEYS = 10
 const MAX_HOOKS = 5
@@ -340,7 +341,7 @@ export async function testHook(req: Request, res: Response, next: NextFunction) 
       if (!r.ok) error = `HTTP ${r.status}: ${(await r.text().catch(() => '')).slice(0, 300)}`
       }
     } catch (err) {
-      error = err instanceof Error ? err.message : String(err)
+      error = fetchErrorText(err, 10_000)
     }
     sendSuccess(res, { ok: !error, status, error, durationMs: Date.now() - started })
   } catch (err) { next(err) }

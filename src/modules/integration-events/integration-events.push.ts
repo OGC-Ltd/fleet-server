@@ -28,6 +28,7 @@ import { env } from '../../config/env.js'
 import { logger } from '../../lib/logger.js'
 import { prisma } from '../../lib/prisma.js'
 import { isTestHook } from './subscriptions.js'
+import { fetchErrorText } from '../../lib/fetch-error.js'
 
 const TIMEOUT_MS = 10_000
 const BATCH = 25
@@ -105,7 +106,7 @@ async function sendOne(row: Row, now: Date, manual = false): Promise<'sent' | 'r
     if (!res.ok) error = `HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 300)}`
     }
   } catch (err) {
-    error = err instanceof Error ? err.message : String(err)
+    error = fetchErrorText(err, TIMEOUT_MS)
   }
   await prisma.deliveryAttempt.create({
     data: {
