@@ -41,6 +41,7 @@ import type { PlaceKind } from './usage-review.areas.js'
 import type { ReadyReview } from './usage-review.service.js'
 import type { SiteVisit } from './usage-review.siteplans.js'
 import { reportFigures, shortPlaceName, WEEKDAYS } from './usage-review.report.js'
+import { COVER_DEFAULTS, editFindings, type PdfEdits } from './usage-review.edits.js'
 
 /* Hallmark · component: report charts (PDF) · genre: editorial · theme: custom
  * vibe: "black-and-white report, green for work, amber to look at"
@@ -77,8 +78,6 @@ const C = {
 const F = { reg: 'Helvetica', bold: 'Helvetica-Bold' }
 const M = 36
 const W = 595.28 - 2 * M
-/** Who prepares the report — the deck's own byline. */
-const PREPARED_BY = 'Off-Grid Consulting Ltd.'
 
 // ── logos ────────────────────────────────────────────────────────────────────
 
@@ -227,17 +226,21 @@ const kindOf = (p: ReviewPlace): PlaceKind => p.kind ?? 'elsewhere'
 
 /**
  * @param subject the driver on the vehicle, as the page knows it; null when
- *   none is assigned. The cover's subject is always "Highlights", the page
+ *   none is assigned. The cover's subject is "Highlights", the page
  *   the report comes from.
  */
-export async function renderUsageReviewPdf(rv: ReadyReview, kmpl: number | null, subject: string | null = null): Promise<Buffer> {
+export async function renderUsageReviewPdf(rv: ReadyReview, kmpl: number | null, subject: string | null = null, edits: PdfEdits | null = null): Promise<Buffer> {
+  // The operator's words, where they changed any (usage-review.edits). Place
+  // names were changed on the review before it came here.
+  const PREPARED_BY = edits?.preparedBy || COVER_DEFAULTS.preparedBy
+  const kicker = edits?.title || COVER_DEFAULTS.title
   const s = rv.summary, q = rv.quality, veh = rv.vehicle
   const fuelTot = fuelOf(s.km, kmpl)
   const areas = rv.areas ?? null
   const fig = reportFigures(rv, areas)
   const PAGE_H = 841.89, BOTTOM = PAGE_H - M - 18
 
-  const doc = new PDFDocument({ size: 'A4', margin: M, bufferPages: true, info: { Title: `${veh.plate} vehicle tracking report`, Author: PREPARED_BY } })
+  const doc = new PDFDocument({ size: 'A4', margin: M, bufferPages: true, info: { Title: `${veh.plate} ${kicker.toLowerCase()}`, Author: PREPARED_BY } })
   const chunks: Buffer[] = []
   doc.on('data', (c: Buffer) => chunks.push(c))
   const done = new Promise<Buffer>(res => doc.on('end', () => res(Buffer.concat(chunks))))
@@ -413,7 +416,7 @@ export async function renderUsageReviewPdf(rv: ReadyReview, kmpl: number | null,
     const rai = logo('rai-group-logo.jpeg'), ogc = logo('ogc-logo.png')
     if (rai) try { doc.image(rai, M, M - 6, { fit: [64, 64] }) } catch { /* no logo */ }
     if (ogc) try { doc.image(ogc, M + W - 50, M + 10, { fit: [50, 36], align: 'right', valign: 'center' }) } catch { /* no logo */ }
-    line('VEHICLE TRACKING REPORT', M + 76, M + 4, W - 170, { font: F.bold, size: 9, color: C.sub })
+    line(kicker.toUpperCase(), M + 76, M + 4, W - 170, { font: F.bold, size: 9, color: C.sub })
     line(veh.plate, M + 76, M + 16, W - 170, { font: F.bold, size: 30 })
     line([veh.organisation, veh.wialonName && veh.wialonName !== veh.plate ? veh.wialonName : null].filter(Boolean).join('  ·  '), M + 76, M + 48, W - 170, { size: 8.5, color: C.sub })
   }
@@ -423,9 +426,9 @@ export async function renderUsageReviewPdf(rv: ReadyReview, kmpl: number | null,
     // 2026-10-09); the driver, when the page knows one, beside it. Each
     // column as wide as its value needs — the period was cut short at a
     // quarter of the width.
-    const driver = subject?.trim()
+    const driver = edits?.driver || subject?.trim()
     const meta: [string, string][] = [
-      ['SUBJECT', 'Highlights'], ...(driver ? [['DRIVER', driver] as [string, string]] : []),
+      ['SUBJECT', edits?.subject || COVER_DEFAULTS.subject], ...(driver ? [['DRIVER', driver] as [string, string]] : []),
       ['REVIEW PERIOD', period], ['PREPARED', prepared], ['PREPARED BY', PREPARED_BY],
     ]
     // The values' own widths, the room left shared out evenly; the type a
@@ -475,7 +478,7 @@ export async function renderUsageReviewPdf(rv: ReadyReview, kmpl: number | null,
   y = sub('KEY FINDINGS', y)
   {
     const rh = 50
-    fig.findings.forEach((f, i) => {
+    editFindings(fig.findings, edits?.findings).forEach((f, i) => {
       const yy = y + i * rh
       if (i) doc.moveTo(M, yy - 4).lineTo(M + W, yy - 4).lineWidth(0.5).stroke(C.line)
       doc.circle(M + 11, yy + 12, 11).fill(C.ink)
@@ -1098,6 +1101,16 @@ export async function renderUsageReviewPdf(rv: ReadyReview, kmpl: number | null,
       line(`${p.id}. ${shortPlaceName(p)}${p.activity ? ` · ${p.activity}` : ''}`, x + 12, yy, cw - 20, { size: 7.2 })
     })
     y += half * 11 + 14
+  }
+
+  // Notes: the operator's own words, last, when they wrote any.
+  if (edits?.notes) {
+    doc.font(F.reg).fontSize(9)
+    const h = doc.heightOfString(edits.notes, { width: W, lineGap: 2 })
+    y = section(y, 40 + h + 10, 'Notes')
+    y = title('Notes', null, y)
+    doc.font(F.reg).fontSize(9).fillColor(C.ink).text(edits.notes, M, y, { width: W, lineGap: 2 })
+    y += h + 10
   }
 
   // ── footers ──
