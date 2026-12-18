@@ -68,3 +68,17 @@ function toFleetDay(v: unknown): unknown {
   const at = new Date(v)
   return Number.isNaN(at.getTime()) ? v : fleetDayKey(at).toISOString().slice(0, 10)
 }
+
+/** The yard at every midnight from `from` to `to`, both fleet days, inclusive. */
+export const yardQuerySchema = z.object({
+  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'from must be YYYY-MM-DD'),
+  to:   z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'to must be YYYY-MM-DD'),
+})
+
+/** A counted opening: the cane on a centre's yard at 00:00 on `day`, in tonnes. */
+export const yardOpeningSchema = z.object({
+  centre: z.coerce.number().int().positive(),
+  day:    z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'day must be YYYY-MM-DD'),
+  tonnes: z.coerce.number().min(0).max(100_000),
+  note:   z.string().trim().max(200).optional().nullable(),
+})

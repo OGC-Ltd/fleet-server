@@ -1,8 +1,8 @@
 import { Router } from 'express'
 import { authenticate, requireOrgAccess } from '../../middleware/auth.js'
 import { requirePermission } from '../../middleware/authorize.js'
-import { validateQuery } from '../../middleware/validate.js'
-import { weighmentQuerySchema, weighmentAnalyticsQuerySchema } from './weighment.schema.js'
+import { validateQuery, validateBody } from '../../middleware/validate.js'
+import { weighmentQuerySchema, weighmentAnalyticsQuerySchema, yardQuerySchema, yardOpeningSchema } from './weighment.schema.js'
 import * as ctrl from './weighment.controller.js'
 import { recentWeighings } from './weighment.recent.js'
 
@@ -43,5 +43,12 @@ router.get(
 // permission: it is the same board, and the runs are the lorries the tickets
 // will weigh.
 router.get('/dispatched', requirePermission('weighbridge:read'), ctrl.listDispatched)
+
+// Each centre's cane yard at every midnight (operator, 18 Dec 2026). Reading
+// it is reading the tickets; counting an opening amends the record, so it
+// takes the right that amends a weighbridge entry.
+router.get('/yard', requirePermission('weighbridge:read'), validateQuery(yardQuerySchema), ctrl.listYard)
+router.put('/yard', requirePermission('weighbridge:update'), validateBody(yardOpeningSchema), ctrl.putYardOpening)
+router.delete('/yard/:centre/:day', requirePermission('weighbridge:update'), ctrl.removeYardOpening)
 
 export default router
