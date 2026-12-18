@@ -204,6 +204,32 @@ describe('the data API is limited to the approved organisations', () => {
   })
 })
 
+describe('the vehicle register', () => {
+  const dev = { developer: approved }
+  it('lists active vehicles of the approved organisations, identity only', async () => {
+    p.organisation.findMany.mockResolvedValue([{ id: 'org1', name: 'MENENGAI', code: 'MENENGAI' }])
+    p.vehicle.findMany.mockResolvedValue([
+      { id: 'v1', organisationId: 'org1', registrationPlate: 'KCK 433M', name: 'KCK 433M', vehicleType: 'TRUCK', model: null, status: 'AVAILABLE', vehicleGroup: { name: 'Tankers' } },
+    ])
+    const { res } = await call(api.vehicles, {}, dev)
+    const where = p.vehicle.findMany.mock.calls.at(-1)[0].where
+    expect(where).toEqual({ organisationId: { in: ['org1'] }, isActive: true })
+    expect(data(res)['vehicles']).toEqual([
+      { id: 'v1', organisationId: 'org1', registrationPlate: 'KCK 433M', name: 'KCK 433M', vehicleType: 'TRUCK', model: null, status: 'AVAILABLE', group: 'Tankers' },
+    ])
+  })
+  it('narrows to one approved organisation, and refuses another', async () => {
+    p.organisation.findMany.mockResolvedValue([])
+    p.vehicle.findMany.mockResolvedValue([])
+    await call(api.vehicles, { query: { organisationId: 'org1' } }, dev)
+    expect(p.vehicle.findMany.mock.calls.at(-1)[0].where.organisationId).toEqual({ in: ['org1'] })
+    const before = p.vehicle.findMany.mock.calls.length
+    const { res } = await call(api.vehicles, { query: { organisationId: 'org2' } }, dev)
+    expect(res.statusCode).toBe(404)
+    expect(p.vehicle.findMany.mock.calls.length).toBe(before)
+  })
+})
+
 describe('hooks', () => {
   it('creates a hook owned by the developer and returns its secret once', async () => {
     p.eventSubscription.count.mockResolvedValue(0)
