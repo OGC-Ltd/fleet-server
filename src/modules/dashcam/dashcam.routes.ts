@@ -4,6 +4,7 @@
  *   GET /api/v1/vss/cameras?org=<orgId>
  *   GET /api/v1/vss/unit-status?org=<orgId>
  *   GET /api/v1/vss/alarms?org=<orgId>&since=<ISO>
+ *   GET /api/v1/vss/alarms/excluded?org=<orgId>             alarm ids marked false_alarm, for a report to leave out
  *   GET /api/v1/vss/file?org=<orgId>&k=<key>[&download=1]
  *   GET  /api/v1/vss/alarms/:alarmId/feedback?org=<orgId>
  *   POST /api/v1/vss/alarms/:alarmId/feedback?org=<orgId>   { verdict, note, vehicleId, plate, alarmAt }
@@ -23,7 +24,7 @@ import { BadRequestError, ForbiddenError } from '../../core/errors/errors.js'
 import { logger } from '../../lib/logger.js'
 import { fetchVssFile, VssError, VSS_TOO_FREQUENT, VSS_LOGIN_LIMITED } from '../../providers/vss/index.js'
 import { pairedCameraCount, getAlarms, fileFor } from './dashcam.service.js'
-import { ALARM_ID, feedbackBodySchema, feedbackFor, addFeedback } from './dashcam-feedback.js'
+import { ALARM_ID, feedbackBodySchema, feedbackFor, addFeedback, excludedAlarmIds } from './dashcam-feedback.js'
 import { unitStatus } from './unit-status.service.js'
 
 const orgFromQuery: RequestHandler = (req, _res, next) => {
@@ -68,6 +69,16 @@ router.get('/alarms', ...guard, noStore, async (req, res, next) => {
     if (msg) return sendError(res, 502, msg)
     next(err)
   }
+})
+
+// The alarms marked false_alarm, for a report to leave out of its counts
+// (operator, 18 Dec 2026). Unlike /alarms this never reads VSS: the Dashcam
+// Alarms page still needs every alarm, marked ones included, so the review
+// page keeps reading /alarms unfiltered.
+router.get('/alarms/excluded', ...guard, noStore, async (req, res, next) => {
+  try {
+    sendSuccess(res, { alarmIds: await excludedAlarmIds(req.params['orgId'] as string) })
+  } catch (err) { next(err) }
 })
 
 /** An alarm's id from the path, checked. */
