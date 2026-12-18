@@ -2,8 +2,12 @@
  * Feedback on a dashcam alarm (modules/dashcam/dashcam-feedback): what the
  * route accepts before anything is written (operator, 7 Nov 2026).
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { ALARM_ID, VERDICTS, feedbackBodySchema } from '../../src/modules/dashcam/dashcam-feedback.js'
+
+vi.mock('../../src/lib/prisma.js')
+import { prismaMock } from '../helpers/prisma.mock.js'
+const { excludedAlarmIds } = await import('../../src/modules/dashcam/dashcam-feedback.js')
 
 describe('dashcam alarm feedback: the body', () => {
   it('takes a verdict, a note trimmed, and the alarm unit and time', () => {
@@ -26,5 +30,20 @@ describe('dashcam alarm feedback: the body', () => {
     expect(ALARM_ID.test('../file')).toBe(false)
     expect(ALARM_ID.test('a/b')).toBe(false)
     expect(ALARM_ID.test('')).toBe(false)
+  })
+})
+
+describe('excludedAlarmIds: only the newest verdict decides', () => {
+  it('leaves out an alarm whose latest entry is false_alarm, keeps one whose latest is not', async () => {
+    prismaMock.$queryRaw.mockResolvedValueOnce([
+      { alarm_id: 'a1', verdict: 'false_alarm' },
+      { alarm_id: 'a2', verdict: 'genuine' },
+    ] as never)
+    expect(await excludedAlarmIds('org_1')).toEqual(['a1'])
+  })
+
+  it('answers nothing for an organisation with no feedback at all', async () => {
+    prismaMock.$queryRaw.mockResolvedValueOnce([] as never)
+    expect(await excludedAlarmIds('org_1')).toEqual([])
   })
 })

@@ -48,6 +48,27 @@ export async function feedbackFor(orgId: string, alarmId: string): Promise<Feedb
   return rows.map(toEntry)
 }
 
+/**
+ * Every alarm in the organisation whose NEWEST feedback entry says it was a
+ * false alarm — so a report can leave these out of its counts without ever
+ * touching the alarms themselves (fleet-server dashcam.service getAlarms
+ * keeps answering every alarm, unfiltered: the Dashcam Alarms page still has
+ * to show a marked one so its verdict can be changed back).
+ *
+ * One alarm can carry more than one feedback entry over time (a verdict
+ * changed later); only the latest decides, so this reads the newest row per
+ * alarm id, not "any row ever marked false_alarm".
+ */
+export async function excludedAlarmIds(orgId: string): Promise<string[]> {
+  const rows = await prisma.$queryRaw<Array<{ alarm_id: string; verdict: string }>>`
+    SELECT DISTINCT ON (alarm_id) alarm_id, verdict
+      FROM dashcam_alarm_feedback
+     WHERE organisation_id = ${orgId}
+     ORDER BY alarm_id, created_at DESC
+     LIMIT 20000`
+  return rows.filter((r) => r.verdict === 'false_alarm').map((r) => r.alarm_id)
+}
+
 /** One more entry on an alarm, by the user signed in. */
 export async function addFeedback(
   orgId: string, alarmId: string, body: FeedbackBody, author: { id: string | null; name: string },
