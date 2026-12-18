@@ -324,6 +324,7 @@ model Organisation {
   dispatches           Dispatch[]
   dispatchDestinations DispatchDestination[]
   weighments           Weighment[]
+  weighbridgeYardOpenings WeighbridgeYardOpening[]
   repairReports        RepairReport[]
   repairReportItems    RepairReportItem[]
   workshops            Workshop[]
@@ -3511,6 +3512,38 @@ model Weighment {
   /// between weighments are computed from.
   @@index([organisationId, vehiclePlate, tokenAt])
   @@map("weighments")
+}
+
+/// A centre's cane yard at 00:00 on a fleet day, as somebody counted or agreed
+/// it (operator, 18 Dec 2026: "on the 17th it started with an opening yard of
+/// 19 ... keep track at every midnight what is the yard opening balance").
+///
+/// Only the counted openings are stored. Every other midnight is worked out
+/// from the latest one before it: that opening, plus the centre's deliveries,
+/// less its transfers to the Factory (at the centre's own weight), ticket by
+/// ticket up to the midnight asked about (weighment.yard). A later opening, a
+/// recount, takes over from its day on, so a correction never rewrites the
+/// days before it.
+model WeighbridgeYardOpening {
+  id             String   @id @default(uuid())
+  organisationId String   @map("organisation_id")
+  /// The site code, as on the tickets (weighments.center_code).
+  centerCode     Int      @map("center_code")
+  /// The fleet day whose 00:00 (Africa/Nairobi) this opening is.
+  day            DateTime @db.Date
+  /// Cane on the yard at that midnight, kg.
+  netKg          Float    @map("net_kg")
+  note           String?
+  /// Who set it, as they were named when they did.
+  setById        String?  @map("set_by_id")
+  setByName      String?  @map("set_by_name")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  organisation Organisation @relation(fields: [organisationId], references: [id])
+
+  @@unique([organisationId, centerCode, day])
+  @@map("weighbridge_yard_openings")
 }
 
 /// Which weighbridge flow a ticket came from — the provider's own `category`.

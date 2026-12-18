@@ -4,6 +4,7 @@ import { getWeighmentDay } from './weighment.service.js'
 import { getWeighmentAnalytics } from './weighment.analytics.js'
 import { getWeighbridges } from './weighbridge.service.js'
 import { getDispatchedUnits } from './weighment.dispatched.js'
+import { getYard, setYardOpening, deleteYardOpening } from './weighment.yard.js'
 import type { WeighmentQuery, WeighmentAnalyticsQuery } from './weighment.schema.js'
 
 const p = (req: Parameters<RequestHandler>[0], key: string) => req.params[key] as string
@@ -67,5 +68,27 @@ export const listBridges: RequestHandler = async (req, res, next) => {
 export const listDispatched: RequestHandler = async (req, res, next) => {
   try {
     sendSuccess(res, await getDispatchedUnits(p(req, 'orgId')))
+  } catch (err) { next(err) }
+}
+
+/** Each centre's yard at every midnight of a range (weighment.yard). */
+export const listYard: RequestHandler = async (req, res, next) => {
+  try {
+    const q = req.query as unknown as { from: string; to: string }
+    sendSuccess(res, await getYard(p(req, 'orgId'), q))
+  } catch (err) { next(err) }
+}
+
+/** Count a centre's yard at 00:00 on a day. */
+export const putYardOpening: RequestHandler = async (req, res, next) => {
+  try {
+    sendSuccess(res, await setYardOpening(p(req, 'orgId'), req.body, { id: req.user?.id, name: req.user?.fullName }))
+  } catch (err) { next(err) }
+}
+
+/** Take a counted opening away. */
+export const removeYardOpening: RequestHandler = async (req, res, next) => {
+  try {
+    sendSuccess(res, await deleteYardOpening(p(req, 'orgId'), Number(p(req, 'centre')), p(req, 'day')))
   } catch (err) { next(err) }
 }
