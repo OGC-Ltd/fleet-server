@@ -736,8 +736,39 @@ describe('Shared on WhatsApp, and Action taken as a share of it (21 Dec 2026)', 
     expect(d.kpis.shared).toBe(3)
     expect(d.kpis.acted).toBe(1)
     expect(d.kpis.sharedActionRate).toBe(33)
-    // The share of all cases is still there, for the groups and the rest
+    // Every case here has a dashcam incident: 3 of 5 shared
+    expect([d.kpis.dashcamCases, d.kpis.systemOnlyCases, d.kpis.sharedActed, d.kpis.sharedRate]).toEqual([5, 0, 1, 60])
+    // The share of all cases is still there, for the rest
     expect(d.kpis.actionRate).toBe(20)
+    // Each group card reads the same way (21 Dec 2026): the groups add up to the fleet
+    const withCases = d.groups.filter((g) => g.cases > 0)
+    const sum = (k: 'shared' | 'cases' | 'dashcamCases' | 'sharedActed') => withCases.reduce((n, g) => n + g[k], 0)
+    expect([sum('shared'), sum('cases'), sum('dashcamCases'), sum('sharedActed')]).toEqual([3, 5, 5, 1])
+  })
+
+  it('gives a group with cases but none shared no shared action rate', async () => {
+    world({ vehicles: [vehicle('KDX 131Y')], cases: [openCase({ seatbelt: 1, sharedAt: null })] })
+    const d = await getConductDashboard(ORG, 7)
+    const g = d.groups.find((x) => x.cases > 0)!
+    expect([g.dashcamCases, g.shared, g.sharedRate, g.sharedActionRate]).toEqual([1, 0, 0, null])
+  })
+
+  it('reads sharing over dashcam cases only: a system-only case is neither shared nor counted', async () => {
+    world({
+      vehicles: [vehicle('KDX 131Y'), vehicle('KDX 132Y'), vehicle('KDX 133Y')],
+      cases: [
+        openCase({ plate: 'KDX 131Y', seatbelt: 1, sharedAt: hoursAgo(1), feedbackBy: 'Philip', status: 'done', action: 'Driver called', actedAt: hoursAgo(1) }),
+        openCase({ plate: 'KDX 132Y', phone: 2, sharedAt: null }),
+        // Harsh only, answered by email: not a WhatsApp case, though it has feedback
+        openCase({ plate: 'KDX 133Y', seatbelt: 0, phone: 0, covered: 0, corner: 3, sharedAt: null, feedbackBy: 'Jane', status: 'done', action: 'Driver called', actedAt: hoursAgo(1) }),
+      ],
+    })
+    const d = await getConductDashboard(ORG, 7)
+    expect(d.kpis.cases).toBe(3)
+    expect([d.kpis.dashcamCases, d.kpis.systemOnlyCases]).toEqual([2, 1])
+    expect([d.kpis.shared, d.kpis.sharedActed, d.kpis.sharedRate, d.kpis.sharedActionRate]).toEqual([1, 1, 50, 100])
+    // Action taken overall still counts the harsh case's feedback
+    expect(d.kpis.acted).toBe(2)
   })
 
   it('has no rate with nothing shared', async () => {
