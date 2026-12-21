@@ -246,7 +246,8 @@ async function ticketsOf(orgId: string, days: string[], inScope: (id: string | n
   for (const day of days) {
     const res = await getWeighmentDay(orgId, { day })
     centres = Math.max(centres, res.centres?.length ?? 0)
-    rows.push(...res.rows)
+    // Cane tickets only: other weighments (sugar, diesel …) stay on the page
+    rows.push(...res.rows.filter((r) => r.category !== 'OTHER_WEIGHMENT'))
   }
   // A fleet with no bridge of its own gets no weighbridge section.
   if (!bridges.length && !centres && !rows.length) return null

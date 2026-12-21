@@ -17,6 +17,11 @@
 
 import { prisma } from '../../lib/prisma.js'
 import { Prisma, WeighmentCategory } from '../../../generated/prisma/client.js'
+import { CANE_CATEGORIES } from './weighment.categories.js'
+
+/** Cane tickets only: an OTHER_WEIGHMENT (sugar, diesel …) is listed by
+ *  `findDay` and counted by nothing else. */
+const CANE = { category: { in: CANE_CATEGORIES } } satisfies Prisma.WeighmentWhereInput
 
 /** Columns the page needs. `select` rather than the whole row: the table is
  *  wide and nothing on screen wants `receivedAt` or `source`. */
@@ -84,7 +89,7 @@ export type WeighmentAggRow = Prisma.WeighmentGetPayload<{ select: typeof AGG_SE
  */
 export async function findRange(organisationId: string, from: Date, to: Date): Promise<WeighmentAggRow[]> {
   return prisma.weighment.findMany({
-    where:   { organisationId, tokenAt: { gte: from, lt: to } },
+    where:   { organisationId, tokenAt: { gte: from, lt: to }, ...CANE },
     orderBy: { tokenAt: 'asc' },
     select:  AGG_SELECT,
   })
@@ -100,7 +105,7 @@ export async function findRange(organisationId: string, from: Date, to: Date): P
  */
 export async function findCapturedRange(organisationId: string): Promise<{ first: Date; last: Date } | null> {
   const span = await prisma.weighment.aggregate({
-    where: { organisationId },
+    where: { organisationId, ...CANE },
     _min:  { tokenAt: true },
     _max:  { tokenAt: true },
   })
@@ -129,7 +134,7 @@ export async function findCapturedRange(organisationId: string): Promise<{ first
 export async function findOrgCentres(organisationId: string): Promise<{ code: number; name: string }[]> {
   const rows = await prisma.weighment.groupBy({
     by:      ['centerCode', 'centerName'],
-    where:   { organisationId },
+    where:   { organisationId, ...CANE },
     orderBy: { centerCode: 'asc' },
   })
   // A centre RENAMED upstream appears twice — same code, two names. Keep the
@@ -151,7 +156,7 @@ export async function countByCategory(organisationId: string): Promise<Record<We
     where: { organisationId },
     _count: { _all: true },
   })
-  const out = { CANE_DELIVERY: 0, CANE_TRANSFER: 0 } as Record<WeighmentCategory, number>
+  const out = { CANE_DELIVERY: 0, CANE_TRANSFER: 0, OTHER_WEIGHMENT: 0 } as Record<WeighmentCategory, number>
   for (const r of rows) out[r.category] = r._count._all
   return out
 }

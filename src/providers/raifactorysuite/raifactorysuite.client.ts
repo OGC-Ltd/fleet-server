@@ -104,6 +104,19 @@ export interface RaiFactorySuiteCaneDeliveryRow {
 }
 
 /**
+ * Anything else the factory weighs: sugar and molasses going out, filter mud,
+ * diesel, lime, hardcore coming in. `GET /weighment/other`, category
+ * `OTHER_WEIGHMENT`, measured 2026-12-21: 293 tickets across 1-20 Dec, all
+ * NDHIWA, each one pair (tare, gross, net) at the factory's own scale, shaped
+ * like a delivery. `productCode` arrives as a NUMBER here (2 is SUGAR), so it
+ * is stringified on the way in.
+ */
+export interface RaiFactorySuiteOtherWeighmentRow extends Omit<RaiFactorySuiteCaneDeliveryRow, 'category' | 'productCode'> {
+  category:     'OTHER_WEIGHMENT'
+  productCode?: number | string | null
+}
+
+/**
  * A cane-transfer ticket: weighed at an outstation, carried in, weighed again
  * at the factory. Four weighings on one token.
  *
@@ -566,6 +579,13 @@ export class RaiFactorySuiteClient {
   async listCaneTransfers(from: string, to: string): Promise<RaiFactorySuiteCaneTransferRow[]> {
     return this.get<RaiFactorySuiteCaneTransferRow>(
       `/weighment/cane-transfer?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
+    )
+  }
+
+  /** Non-cane tickets — see RaiFactorySuiteOtherWeighmentRow. Same window rules as the cane feeds. */
+  async listOtherWeighments(from: string, to: string): Promise<RaiFactorySuiteOtherWeighmentRow[]> {
+    return this.get<RaiFactorySuiteOtherWeighmentRow>(
+      `/weighment/other?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
     )
   }
 

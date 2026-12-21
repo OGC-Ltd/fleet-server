@@ -550,3 +550,72 @@ describe('normaliseWeighment: one feed, three factories', () => {
     expect(siteCodeOf('KABRAS', 101)).toBe(1101)                       // Kabras' own yard untouched
   })
 })
+
+describe('other weighments: listed with the tickets, kept out of every figure (21 Dec 2026)', () => {
+  // A sugar lorry at the Factory, as FactorySuite's /weighment/other served it
+  const sugar = (over: Record<string, unknown> = {}) => ticket({
+    category: 'OTHER_WEIGHMENT', tokenNumber: BigInt(108094), vehicleNo: 'KBR 037P', vehiclePlate: 'KBR037P',
+    grossWeightKg: 49430, tareWeightKg: 19350, netWeightKg: 30080, productName: 'SUGAR', ...over,
+  })
+
+  it('lists the ticket but leaves the stats and the bridge cards as cane alone made them', async () => {
+    const cane = [
+      ticket({ centerCode: 101, centerName: 'FACTORY', netWeightKg: 6160 }),
+      ticket({ centerCode: 102, centerName: 'OPAPO', vehicleNo: 'KDL 224X', vehiclePlate: 'KDL224X', netWeightKg: 26080 }),
+    ]
+    vi.mocked(findDay).mockResolvedValue(cane as never)
+    const before = await getWeighmentDay(ORG, { day: DAY })
+
+    vi.mocked(findDay).mockResolvedValue([...cane, sugar()] as never)
+    const after = await getWeighmentDay(ORG, { day: DAY })
+
+    expect(after.stats).toEqual(before.stats)
+    expect(after.centres).toEqual(before.centres)
+    expect(after.rows).toHaveLength(3)
+    const row = after.rows.find(r => r.category === 'OTHER_WEIGHMENT')!
+    expect(row.productName).toBe('SUGAR')
+    expect(row.netWeightKg).toBe(30080)
+  })
+
+  it('does not change a cane ticket s sequence when the same lorry also weighed something else', async () => {
+    const plate = { vehicleNo: 'KTCC 849B', vehiclePlate: 'KTCC849B' }
+    vi.mocked(findDay).mockResolvedValue([
+      ticket({ ...plate, tokenAt: new Date('2026-09-09T05:00:00+03:00') }),
+      sugar({ ...plate, tokenAt: new Date('2026-09-09T07:00:00+03:00') }),
+      ticket({ ...plate, tokenAt: new Date('2026-09-09T09:00:00+03:00') }),
+    ] as never)
+    const res = await getWeighmentDay(ORG, { day: DAY })
+    const cane = res.rows.filter(r => r.category !== 'OTHER_WEIGHMENT')
+    expect(cane.map(r => [r.seq, r.vehicleTickets])).toEqual([[2, 2], [1, 2]])
+    expect(cane[0]!.sincePreviousMs).toBe(4 * 3_600_000)
+    const other = res.rows.find(r => r.category === 'OTHER_WEIGHMENT')!
+    expect([other.seq, other.vehicleTickets, other.sincePreviousMs]).toEqual([1, 1, null])
+  })
+
+  it('finds an other weighment by search, and still leaves it out of the figures', async () => {
+    vi.mocked(findDay).mockResolvedValue([ticket(), sugar()] as never)
+    const res = await getWeighmentDay(ORG, { day: DAY, q: 'KBR 037P' })
+    expect(res.rows.map(r => r.token)).toEqual(['108094'])
+    expect(res.stats.weighments).toBe(0)
+    expect(res.stats.totalNetKg).toBe(0)
+  })
+
+  it('stores the provider s payload as a one-pair ticket with its product', () => {
+    const f = normaliseWeighment({
+      category: 'OTHER_WEIGHMENT', factoryCode: 'NDHIWA', tokenNumber: 108094,
+      tokenDate: '2026-12-20T00:00:00', tokenTime: 800, vehicleNo: 'KBR 037P', driverName: 'SAMUEL NJENGA',
+      grossDate: '2026-12-20T00:00:00', grossTime: 1047, grossOperator: 'CAS', grossWeight: 49430.0, grossWeighbridgeNo: 1,
+      tareDate: '2026-12-20T00:00:00', tareTime: 800, tareOperator: 'CAS', tareWeight: 19350.0, tareWeighbridgeNo: 1,
+      netWeight: 30080.0, centerCode: 101, centerName: 'FACTORY', productCode: 2, productName: 'SUGAR',
+    } as never, ORG, null)
+    expect(f.category).toBe('OTHER_WEIGHMENT')
+    expect(f.tokenNumber).toBe(BigInt(108094))
+    expect(f.centerCode).toBe(101)
+    expect(f.netWeightKg).toBe(30080)
+    expect(f.productCode).toBe('2')
+    expect(f.productName).toBe('SUGAR')
+    expect((f.tokenAt as Date).toISOString()).toBe('2026-12-20T05:00:00.000Z')
+    expect((f.grossAt as Date).toISOString()).toBe('2026-12-20T07:47:00.000Z')
+    expect(f.factoryNetWeightKg ?? null).toBeNull()
+  })
+})

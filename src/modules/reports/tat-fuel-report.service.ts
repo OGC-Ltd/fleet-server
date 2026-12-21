@@ -19,6 +19,7 @@
  *                  2026): type those times in there and the two read the same.
  */
 import { prisma } from '../../lib/prisma.js'
+import { CANE_CATEGORIES } from '../weighments/weighment.categories.js'
 import { LIVE_FENCE } from '../../lib/fence-archive.js'
 import { reportDb } from '../../lib/report-db.js'
 import { logger } from '../../lib/logger.js'
@@ -467,7 +468,7 @@ async function buildReport(orgId: string, day: string, allowed: Set<string> | nu
       select: { id: true, name: true, registrationPlate: true, vehicleType: true, tankCapacityLitres: true },
     }),
     db.weighment.findMany({
-      where: { organisationId: orgId, vehicleId: { not: null }, tokenAt: { gte: new Date(from - ROSTER_MS), lt: bounds.to } },
+      where: { organisationId: orgId, vehicleId: { not: null }, tokenAt: { gte: new Date(from - ROSTER_MS), lt: bounds.to }, category: { in: CANE_CATEGORIES } },
       select: { vehicleId: true }, distinct: ['vehicleId'],
     }),
   ])

@@ -144,6 +144,7 @@ export async function getYard(organisationId: string, q: { from: string; to: str
       FROM weighments
      WHERE organisation_id = ${organisationId}
        AND token_at >= ${since} AND token_at < ${until}
+       AND category IN ('CANE_DELIVERY', 'CANE_TRANSFER')
      GROUP BY 1, 2, 3`
 
   const names = await findOrgCentres(organisationId)

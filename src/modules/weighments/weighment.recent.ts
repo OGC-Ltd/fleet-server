@@ -14,6 +14,7 @@
 
 import type { Request, Response } from 'express'
 import { prisma } from '../../lib/prisma.js'
+import { CANE_CATEGORIES } from './weighment.categories.js'
 import { fleetDayStart } from '../../lib/provider-time.js'
 import { sendError, sendSuccess } from '../../core/response/response.js'
 import { logger } from '../../lib/logger.js'
@@ -94,7 +95,7 @@ export async function recentWeighings(req: Request, res: Response) {
     const now = new Date()
     const dayStart = fleetDayStart(now)
     const tickets = await prisma.weighment.findMany({
-      where: { organisationId: orgId, tokenAt: { gte: new Date(dayStart.getTime() - LOOK_BACK_MS) } },
+      where: { organisationId: orgId, tokenAt: { gte: new Date(dayStart.getTime() - LOOK_BACK_MS) }, category: { in: CANE_CATEGORIES } },
       orderBy: { tokenAt: 'desc' },
       take: MAX_TICKETS,
       select: {

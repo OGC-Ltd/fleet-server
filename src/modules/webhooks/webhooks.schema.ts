@@ -174,7 +174,7 @@ export function looksLikeSale(item: unknown): boolean {
  * because the provider reuses `dispatch.created` for them.
  */
 export const raiFactorySuiteWeighmentSchema = z.object({
-  category:    z.enum(['CANE_DELIVERY', 'CANE_TRANSFER']),
+  category:    z.enum(['CANE_DELIVERY', 'CANE_TRANSFER', 'OTHER_WEIGHMENT']),
   tokenNumber: z.number(),
   tokenDate:   z.string().min(1),
   tokenTime:   z.number().nullish(),
@@ -193,7 +193,7 @@ export const raiFactorySuiteWeighmentSchema = z.object({
 export function looksLikeWeighment(item: unknown): boolean {
   if (!item || typeof item !== 'object') return false
   const o = item as Record<string, unknown>
-  return 'tokenNumber' in o && (o['category'] === 'CANE_DELIVERY' || o['category'] === 'CANE_TRANSFER')
+  return 'tokenNumber' in o && (o['category'] === 'CANE_DELIVERY' || o['category'] === 'CANE_TRANSFER' || o['category'] === 'OTHER_WEIGHMENT')
 }
 
 /** A gate movement — a unit crossing the factory gate. Carries NO coordinates:

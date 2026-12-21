@@ -19,7 +19,11 @@ import { normalisePlate } from '../../providers/wialon/wialon.unit-name.js'
 import type {
   RaiFactorySuiteCaneDeliveryRow,
   RaiFactorySuiteCaneTransferRow,
+  RaiFactorySuiteOtherWeighmentRow,
 } from '../../providers/raifactorysuite/raifactorysuite.client.js'
+
+/** A ticket from any of the three feeds. */
+export type WeighmentFeedRow = RaiFactorySuiteCaneDeliveryRow | RaiFactorySuiteCaneTransferRow | RaiFactorySuiteOtherWeighmentRow
 
 /**
  * The factories whose scale software feeds us, and whose tickets they are.
@@ -182,13 +186,24 @@ export type WeighmentFields = Omit<Prisma.WeighmentUncheckedCreateInput, 'id' | 
  * plausible when read wrongly.
  */
 export function normaliseWeighment(
-  row: RaiFactorySuiteCaneDeliveryRow | RaiFactorySuiteCaneTransferRow,
+  row: WeighmentFeedRow,
   organisationId: string,
   vehicleId: string | null,
 ): WeighmentFields {
-  return row.category === 'CANE_TRANSFER'
-    ? normaliseTransfer(row, organisationId, vehicleId)
-    : normaliseDelivery(row, organisationId, vehicleId)
+  if (row.category === 'CANE_TRANSFER') return normaliseTransfer(row, organisationId, vehicleId)
+  if (row.category === 'OTHER_WEIGHMENT') return normaliseOther(row, organisationId, vehicleId)
+  return normaliseDelivery(row, organisationId, vehicleId)
+}
+
+/** An other weighment is shaped like a delivery — one pair at one scale —
+ *  with its product named and its product code sent as a number. */
+function normaliseOther(row: RaiFactorySuiteOtherWeighmentRow, organisationId: string, vehicleId: string | null): WeighmentFields {
+  const fields = normaliseDelivery({ ...row, category: 'CANE_DELIVERY', productCode: null }, organisationId, vehicleId)
+  return {
+    ...fields,
+    category:    WeighmentCategory.OTHER_WEIGHMENT,
+    productCode: row.productCode == null ? null : String(row.productCode),
+  }
 }
 
 function normaliseDelivery(row: RaiFactorySuiteCaneDeliveryRow, organisationId: string, vehicleId: string | null): WeighmentFields {
@@ -340,7 +355,7 @@ export interface IngestOptions {
  * reconcile passes) is one row that ends up carrying the latest of each field.
  */
 export async function handleWeighment(
-  row: RaiFactorySuiteCaneDeliveryRow | RaiFactorySuiteCaneTransferRow,
+  row: WeighmentFeedRow,
   opts: IngestOptions = {},
 ): Promise<boolean> {
   const source = opts.source ?? 'reconciler'
