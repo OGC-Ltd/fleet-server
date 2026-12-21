@@ -66,7 +66,7 @@ import { NotFoundError } from '../../core/errors/errors.js'
 import { typeHeading, ROAD_PLATE, primeMoverTest, PRIME_MOVERS } from './vehicle-kind.js'
 import { pairedCameraCount } from '../dashcam/dashcam.service.js'
 import {
-  unitsOf, fleetDayKey, DASHCAM_REACH_DAYS, KINDS, KIND_NAMES, type Kind,
+  unitsOf, unitFinder, keyOf, fleetDayKey, DASHCAM_REACH_DAYS, KINDS, KIND_NAMES, type Kind,
 } from './conduct-incidents.js'
 
 /** Nairobi is UTC+3 all year; a fleet day runs midnight to midnight there. */
@@ -116,6 +116,22 @@ const ACTIONED = (c: { feedbackBy: string }) => c.feedbackBy.length > 0
  * slices of the same test instead of two different ones side by side.
  */
 const CLOSED = ACTIONED
+
+/**
+ * A case is SHARED on WhatsApp (operator, 21 Dec 2026) when any of:
+ *   - someone marked it shared (`sharedAt`, the site's Mark as shared);
+ *   - an operator logged On phone, No seatbelt or Camera covered for its
+ *     plate on its day: they reported it already (`logged`);
+ *   - it has feedback: "as long as it has a feedback provided by value then
+ *     it means it was shared on whatsapp".
+ * So every actioned case is a shared one, and Action taken as a share of the
+ * shared cases never passes 100%.
+ */
+const SHARED = (c: { feedbackBy: string; sharedAt: Date | null; logged: boolean }) =>
+  ACTIONED(c) || c.sharedAt != null || c.logged
+
+/** The logged kinds that share a case; "other" counts nothing and shares nothing. */
+const SHARING_KINDS = ['phone', 'seatbelt', 'covered']
 
 /** Hours before an open case counts as overdue. Not a policy anyone has set. */
 export const OVERDUE_HOURS = 48
@@ -252,6 +268,10 @@ export interface ConductDashboard {
     logged: number
     cases: number
     acted: number
+    /** Cases shared on WhatsApp (SHARED): marked, logged by an operator, or with feedback. */
+    shared: number
+    /** Action taken as a share of the shared cases, the Supervisor Action card's percentage. */
+    sharedActionRate: number | null
     dismissed: number
     stillOpen: number
     overdue: number
@@ -337,6 +357,10 @@ interface ScopedCase {
   actedAt: Date | null
   note: string
   feedbackBy: string
+  /** When someone marked it shared on WhatsApp, else null. */
+  sharedAt: Date | null
+  /** An operator logged a sharing kind for its plate on its day. */
+  logged: boolean
 }
 
 /**
@@ -478,10 +502,24 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
     where: { organisationId: orgId, day: { gte: fleetDay(ninetyFrom), lte: lastDay } },
     select: {
       day: true, unitKey: true, plate: true, driver: true, openedAt: true, status: true,
-      action: true, actedAt: true, note: true, feedbackBy: true,
+      action: true, actedAt: true, note: true, feedbackBy: true, sharedAt: true,
       accel: true, brake: true, corner: true, seatbelt: true, phone: true, covered: true,
     },
   })
+  // What operators logged that shares a case: "<unit key>|<fleet day>", the
+  // unit found as the report finds it (vehicle, else plate), else the plate's
+  // own key. The same ninety days as the cases, a day either side for the
+  // Nairobi offset.
+  const sharingLogs = await prisma.operatorIncident.findMany({
+    where: {
+      organisationId: orgId, kind: { in: SHARING_KINDS },
+      at: { gte: new Date(ninetyFrom.getTime() - DAY_MS), lt: new Date(to.getTime() + DAY_MS) },
+    },
+    select: { vehicleId: true, plate: true, at: true },
+  })
+  const findUnit = unitFinder(units)
+  const loggedOn = new Set(sharingLogs.map((e) =>
+    `${findUnit(e)?.u.key ?? keyOf(e.plate)}|${fleetDay(e.at)}`))
   const casesOnOtherFleets = rawCases.filter((c) => dayInPeriod(c.day) && !ours(c)).length
   // Every case, handled or not, with the unhandled ones marked rather than
   // dropped (operator, 15 Dec 2026: "keep every case and mark the unhandled
@@ -505,6 +543,8 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
       actedAt: c.actedAt,
       note: (c.note ?? '').trim(),
       feedbackBy: (c.feedbackBy ?? '').trim(),
+      sharedAt: c.sharedAt,
+      logged: loggedOn.has(`${c.unitKey}|${c.day}`),
     }))
   const cases30 = cases90.filter((c) => c.day >= fleetDay(thirtyFrom))
   // The report covers the cases somebody closed, and nothing else: the
@@ -541,6 +581,7 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
   // "No action needed" and a name in feedback is in both. They are reported
   // side by side, never added together.
   const acted = cases.filter(ACTIONED)
+  const shared = cases.filter(SHARED)
   const stillOpen = cases.filter((c) => !CLOSED(c))
   // Overdue is about today: a case still open is late by now, whenever the
   // period it was raised in ended.
@@ -622,6 +663,8 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
       logged: 0,
       cases: cases.length,
       acted: acted.length,
+      shared: shared.length,
+      sharedActionRate: pct(acted.length, shared.length),
       dismissed: dismissed.length,
       stillOpen: stillOpen.length,
       overdue: overdue.length,

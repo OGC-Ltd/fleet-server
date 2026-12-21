@@ -137,7 +137,10 @@ describe('incidents, counted from the cases and nothing else', () => {
     expect(dashcam.getAlarms).not.toHaveBeenCalled()
     expect(movements.getMovementEvents).not.toHaveBeenCalled()
     expect(prismaMock.notification.findMany).not.toHaveBeenCalled()
-    expect(prismaMock.operatorIncident.findMany).not.toHaveBeenCalled()
+    // The operator log is read since 21 Dec 2026, but only to tell which cases
+    // were shared: never for an incident count (that comes from the cases)
+    expect(prismaMock.operatorIncident.findMany).toHaveBeenCalledTimes(1)
+    expect((prismaMock.operatorIncident.findMany as any).mock.calls[0][0].where.kind).toEqual({ in: ['phone', 'seatbelt', 'covered'] })
   })
 
   it('splits the kinds into the two families the cards count, which add back to the total', async () => {
@@ -708,5 +711,39 @@ describe('a period reads its own range', () => {
     world({ vehicles: trucks, reporting: ['v_KDX131Y'], cameras: 0 })
     await getConductDashboard(ORG, 30)
     expect((prismaMock.$queryRaw as any).mock.calls).toHaveLength(2)
+  })
+})
+
+describe('Shared on WhatsApp, and Action taken as a share of it (21 Dec 2026)', () => {
+  it('counts a case shared when marked, logged by an operator that day, or with feedback', async () => {
+    world({
+      vehicles: [vehicle('KDX 131Y'), vehicle('KDX 132Y'), vehicle('KDX 133Y'), vehicle('KDX 134Y'), vehicle('KDX 135Y')],
+      // An operator logged KDX 132Y on its case's day; and KDX 135Y two days back, not its case's day
+      logged: [
+        { vehicleId: 'v_KDX132Y', at: hoursAgo(1), kind: 'seatbelt' },
+        { vehicleId: 'v_KDX135Y', at: dayAt(2), kind: 'phone' },
+      ],
+      cases: [
+        openCase({ plate: 'KDX 131Y', seatbelt: 1, sharedAt: hoursAgo(1) }),
+        openCase({ plate: 'KDX 132Y', seatbelt: 1, sharedAt: null }),
+        openCase({ plate: 'KDX 133Y', phone: 1, sharedAt: null, feedbackBy: 'Philip', status: 'done', action: 'Driver called', actedAt: hoursAgo(1) }),
+        openCase({ plate: 'KDX 134Y', phone: 1, sharedAt: null }),
+        openCase({ plate: 'KDX 135Y', phone: 1, sharedAt: null }),
+      ],
+    })
+    const d = await getConductDashboard(ORG, 7)
+    expect(d.kpis.cases).toBe(5)
+    expect(d.kpis.shared).toBe(3)
+    expect(d.kpis.acted).toBe(1)
+    expect(d.kpis.sharedActionRate).toBe(33)
+    // The share of all cases is still there, for the groups and the rest
+    expect(d.kpis.actionRate).toBe(20)
+  })
+
+  it('has no rate with nothing shared', async () => {
+    world({ vehicles: [vehicle('KDX 131Y')], cases: [openCase({ seatbelt: 1, sharedAt: null })] })
+    const d = await getConductDashboard(ORG, 7)
+    expect(d.kpis.shared).toBe(0)
+    expect(d.kpis.sharedActionRate).toBeNull()
   })
 })
