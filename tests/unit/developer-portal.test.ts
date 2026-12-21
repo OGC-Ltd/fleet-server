@@ -230,6 +230,42 @@ describe('the vehicle register', () => {
   })
 })
 
+describe('the user groups', () => {
+  const dev = { developer: approved }
+  it('lists groups of the approved organisations with their active members, contact identity only', async () => {
+    p.organisation.findMany.mockResolvedValue([{ id: 'org1', name: 'SUKARI', code: 'SUKARI' }])
+    p.userGroup.findMany.mockResolvedValue([
+      {
+        id: 'g1', slug: 'sukari-industries', name: 'Sukari Industries', description: null,
+        organisations: [{ organisationId: 'org1' }, { organisationId: 'org9' }],
+        users: [
+          { user: { id: 'u2', fullName: 'Peter Ouma', phone: '+254700000002', email: null } },
+          { user: { id: 'u1', fullName: 'Agnes Akinyi', phone: null, email: 'agnes@example.com' } },
+        ],
+      },
+    ])
+    const { res } = await call(api.userGroups, {}, dev)
+    const q = p.userGroup.findMany.mock.calls.at(-1)[0]
+    expect(q.where).toEqual({ organisations: { some: { organisationId: { in: ['org1'] } } } })
+    expect(q.select.users.where).toEqual({ user: { deletedAt: null, status: 'ACTIVE' } })
+    expect(data(res)['groups']).toEqual([
+      {
+        id: 'g1', slug: 'sukari-industries', name: 'Sukari Industries', description: null, organisationIds: ['org1'],
+        members: [
+          { id: 'u1', fullName: 'Agnes Akinyi', phone: null, email: 'agnes@example.com' },
+          { id: 'u2', fullName: 'Peter Ouma', phone: '+254700000002', email: null },
+        ],
+      },
+    ])
+  })
+  it('refuses an organisation the key was not approved for', async () => {
+    const before = p.userGroup.findMany.mock.calls.length
+    const { res } = await call(api.userGroups, { query: { organisationId: 'org2' } }, dev)
+    expect(res.statusCode).toBe(404)
+    expect(p.userGroup.findMany.mock.calls.length).toBe(before)
+  })
+})
+
 describe('hooks', () => {
   it('creates a hook owned by the developer and returns its secret once', async () => {
     p.eventSubscription.count.mockResolvedValue(0)
