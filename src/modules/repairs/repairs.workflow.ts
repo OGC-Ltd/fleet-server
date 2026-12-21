@@ -36,6 +36,7 @@ import { holdersOf, userHolds } from '../../lib/authz/holders.js'
 import { publishProbeAccepted, publishProbeAssessed, publishProbeVerified, publishTechnicianAssigned } from '../integration-events/integration-events.js'
 import { factorySuiteTechnician } from './factorysuite-technicians.js'
 import { requestPush } from '../integration-events/integration-events.push.js'
+import { mailAssignedTechnician } from './technician-assigned-mail.js'
 import {
   checklistFor, queueFor, type Assessment, type Booking, type Complete, type Damage,
   type FaultCategory, type FlagUnits, type InvestigationUpdate, type PathBody, type SpotFix, type Verify,
@@ -639,10 +640,10 @@ export async function assess(orgId: string, itemId: string, userId: string, dto:
         data: { stageHistory: appendStage(job.stageHistory, { stage: to, at: at.toISOString(), by: userId, ...(byName ? { byName } : {}), note }) },
       })
     }
-    if (tech) await setTechnician(tx, job, userId, tech)
-    return { ...job, to, note, ticketNo, intervention: dto.intervention, reason: dto.reason, issued: ticketNo !== job.ticketNo }
+    const changed = tech ? await setTechnician(tx, job, userId, tech) : false
+    return { ...job, changed, to, note, ticketNo, intervention: dto.intervention, reason: dto.reason, issued: ticketNo !== job.ticketNo }
   })
-  if (tech) await afterTechnician(job, userId, tech)
+  if (tech) await afterTechnician({ ...job, stage: job.to }, userId, tech, job.changed)
   const ref = refOf(job, job.to, job.ticketNo)
   await tell(ref, withTicket(job.intervention === 'workshop'
     ? { key: 'assessed', severity: 'info', headline: 'Assessed roadworthy', text: job.note, audience: ['control_room'] }
@@ -848,10 +849,10 @@ export async function workshopAssign(orgId: string, itemId: string, userId: stri
   const tech = await resolveTechnician(orgId, dto)
   const job = await prisma.$transaction(async (tx) => {
     const job = await openJob(tx, itemId, orgId)
-    await setTechnician(tx, job, userId, tech)
-    return job
+    const changed = await setTechnician(tx, job, userId, tech)
+    return { job, changed }
   })
-  await afterTechnician(job, userId, tech)
+  await afterTechnician(job.job, userId, tech, job.changed)
   return findItemById(itemId, orgId)
 }
 
@@ -885,7 +886,9 @@ export async function resolveTechnician(orgId: string, pick: TechnicianPick): Pr
   return { technicianId: null, name: pick.name?.trim() || null, email: null, fsId: null }
 }
 
-async function setTechnician(tx: Tx, job: Job, userId: string, t: ResolvedTechnician) {
+/** Write the pick. True when it names someone new (another email), so they are mailed once, not on every re-save. */
+async function setTechnician(tx: Tx, job: Job, userId: string, t: ResolvedTechnician): Promise<boolean> {
+  const prior = await tx.repairReportItem.findUnique({ where: { id: job.id }, select: { workshopTechnicianEmail: true } })
   await tx.repairReportItem.update({
     where: { id: job.id },
     data: {
@@ -894,10 +897,11 @@ async function setTechnician(tx: Tx, job: Job, userId: string, t: ResolvedTechni
     },
   })
   await workEntry(tx, job, userId, 'note', `Workshop technician: ${t.name ?? 'unnamed'}${t.fsId ? ' (FactorySuite)' : ''}`)
+  return (t.email ?? '').trim().toLowerCase() !== (prior?.workshopTechnicianEmail ?? '').trim().toLowerCase()
 }
 
-/** After the write: tell the account holder, and tell FactorySuite who its card goes to. */
-async function afterTechnician(job: Job, userId: string, t: ResolvedTechnician) {
+/** After the write: tell the account holder, tell FactorySuite who its card goes to, and email the technician. */
+async function afterTechnician(job: Job, userId: string, t: ResolvedTechnician, changed: boolean) {
   if (t.technicianId) {
     await tell(refOf({ ...job, workshopTechnicianId: t.technicianId }), {
       key: `ws-assign-${t.technicianId}`, severity: 'info', headline: 'Workshop repair assigned to you',
@@ -905,6 +909,15 @@ async function afterTechnician(job: Job, userId: string, t: ResolvedTechnician) 
     }, userId)
   }
   if (await publishTechnicianAssigned(job.id, { by: userId })) requestPush()
+  if (changed) {
+    const ref = refOf(job)
+    const out = await mailAssignedTechnician({
+      orgId: job.organisationId, assignedById: userId,
+      plate: ref.plate, ticketNo: ref.ticketNo ?? null, label: ref.label, stage: ref.stage,
+      technician: { name: t.name, email: t.email, accountId: t.technicianId },
+    })
+    logger.info({ itemId: job.id, out }, 'technician assigned: email')
+  }
 }
 
 // ── 4 / 4.2 · Damage, security investigation, warranty void ─────────────────

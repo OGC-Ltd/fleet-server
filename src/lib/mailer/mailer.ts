@@ -52,7 +52,8 @@ export type MailResult =
   | { sent: false; reason: 'unconfigured' | 'send-failed' | 'not-allowed'; retryAfterMs?: number }
 
 /**
- * The only mail that may leave: account access (operator, 2026-10-28).
+ * The only mail that may leave: account access (operator, 2026-10-28), and
+ * the technician picked for a repair job (2026-12-21).
  * Repair notices, escalations included, and faulty-sensor notices go by Web
  * Push instead. A
  * template outside this set is refused here, the one choke point, so a new
@@ -60,6 +61,9 @@ export type MailResult =
  */
 export const ALLOWED_MAIL_CATEGORIES: ReadonlySet<string> = new Set([
   'invite', 'password-reset', 'password-changed',
+  // One mail per technician picked for a job (operator, 2026-12-21). It
+  // queues behind account mail (outbound mailPriority), so invites still go first.
+  'technician-assigned',
 ])
 
 export function isMailAllowed(category: string): boolean {

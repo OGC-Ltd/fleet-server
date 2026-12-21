@@ -381,6 +381,60 @@ export function repairAssignmentEmail(opts: {
   }
 }
 
+/**
+ * The technician picked at the assessment, or under Assign a technician
+ * (operator, 2026-12-21: "share the info of the technician picked to
+ * factorysuite but also send them an email"). Most are on FactorySuite's
+ * register with no account here, so the link is only given to one who can
+ * sign in; the mail itself carries everything they need to find the unit.
+ */
+export function technicianAssignedEmail(opts: {
+  technicianName: string
+  assignerName:   string
+  orgName:        string
+  plate:          string
+  ticketNo?:      string | null | undefined
+  label:          string
+  stage:          string
+  /** APP_BASE_URL, only when the technician holds an account here. */
+  link?:          string | undefined
+}): RenderedMail {
+  const ref = opts.ticketNo ? `${opts.plate} · ${opts.ticketNo}` : opts.plate
+  const why = 'You are getting this because you were assigned this repair job.'
+  return {
+    category: 'technician-assigned',
+    subject: `Repair job assigned to you: ${ref}`,
+    text: [
+      `Hello ${opts.technicianName},`,
+      '',
+      `${opts.assignerName} has assigned you a repair job at ${opts.orgName}.`,
+      '',
+      `Unit: ${opts.plate}`,
+      ...(opts.ticketNo ? [`Ticket: ${opts.ticketNo}`] : []),
+      `Fault: ${opts.label}`,
+      `Stage: ${opts.stage}`,
+      '',
+      ...(opts.link ? [`Open the job: ${opts.link}`] : []),
+    ].join('\n') + '\n' + textFooter(why),
+    html: shell({
+      heading: 'Repair job assigned to you',
+      preheader: `${ref} · ${opts.label}, from ${opts.assignerName}.`,
+      org: opts.orgName,
+      body:
+        para(`Hello ${esc(opts.technicianName)},`) +
+        para(`${strong(opts.assignerName)} has assigned you a repair job.`) +
+        docket([
+          ['Unit', code(opts.plate)],
+          opts.ticketNo ? ['Ticket', code(opts.ticketNo)] : null,
+          kv('Fault', opts.label),
+          kv('Stage', opts.stage),
+        ]),
+      action: opts.link ? { href: opts.link, label: 'Open the job' } : undefined,
+      reason: why,
+    }),
+  }
+}
+
 export function repairReportEmail(opts: {
   orgName:        string
   technicianName: string
