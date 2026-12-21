@@ -1,7 +1,8 @@
 # Sensor and tracker jobs between Logistics and FactorySuite: accepted, assessed, verified
 
 **Status:** built on `feat/probe-accepted-event`, 2026-12-17. Changed 2026-12-18 (`feat/probe-assessment-events`): the job card
-is opened on the assessment, not on acceptance, and the verification is sent too. Code is in `src/modules/integration-events/` and
+is opened on the assessment, not on acceptance, and the verification is sent too. Changed 2026-12-21
+(`feat/assessment-technician`): the technician our support team assigns is `technician`, and the assignment is its own event. Code is in `src/modules/integration-events/` and
 `src/modules/repairs/factorysuite-workshop.sync.ts`.
 
 ## The loop
@@ -15,6 +16,8 @@ Technician decides remote or physical ──▶ Logistics
 Logistics ──event.probe.assessed {assessment.path}──▶ FactorySuite
 FactorySuite opens the job card ──event.probe.acknowledged {eventId, jobCardNumber}──▶ Logistics   links the card
 FactorySuite ──jobcard.* / event.sensor.job.card──▶ Logistics   the ticket follows the card
+Support team assigns a technician (at the assessment, or Assign a technician) ──▶ Logistics
+Logistics ──event.probe.technician_assigned {technician.email}──▶ FactorySuite   the card goes to that person
 Card RELEASED ──▶ ticket "completed" ──▶ Control Room verifies (accept = fixed, Fuel Audit closes)
 Logistics ──event.probe.verified {verification.result: passed | failed}──▶ FactorySuite
 ```
@@ -23,6 +26,10 @@ What we send:
 - An event is published when a technician accepts a **ControlTech job with a fuel-probe, sensor, tracker or GPS fault**. Ignition and mechanical faults publish nothing.
 - It is published once per technician. If the job is rejected and a different technician accepts it, it is published again.
 - `event.probe.assessed` is published each time the technician decides the path (remote, or physical, including "remote fix not possible"), and `event.probe.verified` each time the Control Room verifies. Both only for a ticket that had an `event.probe.accepted`, and both carry the same fields plus an `assessment` or `verification` section.
+- `event.probe.technician_assigned` is published each time a technician is assigned or changed, for a ticket that had an `event.probe.accepted`. It carries the same fields plus an `assignment` section (`assignedBy`, `assignedAt`).
+- **`technician`** (FactorySuite's request, 2026-12-21) is the technician assigned to the job, once one is, so `technician.email` is who the job card goes to. It is usually one of FactorySuite's own sensor technicians, read from `GET /sensor-technicians?factoryCode=…`; then `technician.id` is FactorySuite's id and `source` is `factorysuite`. It can also be one of our accounts (`account`), or a typed name with no email (`named`). Until someone is assigned, it names whoever accepted the job, with `assigned: false`.
+- **`supportTechnician`** always names whoever on our support team accepted the job.
+- A subscription that lists its events by name must add `event.probe.technician_assigned` to receive it; `["*"]` already does.
 - Each event is written to `integration_events` before anything is sent, so nothing is lost if FactorySuite is down.
 
 ## 1 · What FactorySuite receives
@@ -113,7 +120,9 @@ The response looks like this:
     "fault": { "id": "…", "kind": "…", "severity": "…", "startedAt": "…", "lastSeenAt": "…", "detail": "…" },
     "openFaults": [ … ]
   },
-  "technician": { "id": "…", "name": "…", "email": "…", "phone": "…", "employeeId": "…", "acceptedAt": "…" }
+  "technician": { "id": "…", "name": "…", "email": "…", "phone": "…", "employeeId": "…", "acceptedAt": "…",
+                  "source": "factorysuite | account | named", "assigned": true },
+  "supportTechnician": { "id": "…", "name": "…", "email": "…", "phone": "…", "employeeId": "…", "acceptedAt": "…" }
 }
 ```
 

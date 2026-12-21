@@ -9,6 +9,9 @@
  *            to our ticket (integration-events.ack)
  *   FactorySuite jobcard.* ──▶ the workshop sync moves the linked ticket
  *        (repairs/factorysuite-workshop.sync), released ─▶ completed
+ *   a technician is assigned (assessment, or Assign a technician)
+ *        └─▶ event.probe.technician_assigned   technician.email is the person
+ *            FactorySuite's job card goes to
  *   Control Room verifies (verify)
  *        └─▶ event.probe.verified   passed (fixed) or failed (back to fixing)
  *
@@ -25,10 +28,10 @@
 import { Prisma } from '../../../generated/prisma/client.js'
 import { logger } from '../../lib/logger.js'
 import { prisma } from '../../lib/prisma.js'
-import { PROBE_ACCEPTED, PROBE_ASSESSED, PROBE_VERIFIED } from './event-types.js'
+import { PROBE_ACCEPTED, PROBE_ASSESSED, PROBE_TECHNICIAN_ASSIGNED, PROBE_VERIFIED } from './event-types.js'
 import { subscribersOf } from './subscriptions.js'
 
-export { PROBE_ACCEPTED, PROBE_ASSESSED, PROBE_VERIFIED, EVENT_TYPES } from './event-types.js'
+export { PROBE_ACCEPTED, PROBE_ASSESSED, PROBE_TECHNICIAN_ASSIGNED, PROBE_VERIFIED, EVENT_TYPES } from './event-types.js'
 export const CONTRACT_VERSION = 1
 
 /** Categories whose acceptance FactorySuite is told about: the probe, other
@@ -68,6 +71,8 @@ export async function buildProbeAccepted(itemId: string, eventId: string, at: Da
       organisation: { select: { id: true, code: true, name: true } },
       report: { select: { reportedAt: true, reportedBy: { select: { id: true, fullName: true } } } },
       assignedTo: { select: { id: true, fullName: true, email: true, phone: true, employeeId: true } },
+      workshopTechnicianId: true, workshopTechnicianName: true, workshopTechnicianEmail: true, workshopTechnicianFsId: true,
+      workshopTechnician: { select: { id: true, fullName: true, email: true, phone: true, employeeId: true } },
       faultEpisode: { select: { id: true, kind: true, severity: true, startedAt: true, lastSeenAt: true, detail: true, lastPlace: true } },
       vehicle: {
         select: {
@@ -136,7 +141,10 @@ export async function buildProbeAccepted(itemId: string, eventId: string, at: Da
         : null,
       openFaults: openFaults.map((f) => ({ ...f, startedAt: iso(f.startedAt), lastSeenAt: iso(f.lastSeenAt) })),
     },
-    technician: job.assignedTo
+    technician: technicianSection(job, at),
+    // Who on our support team accepted the job. Until a technician is
+    // assigned, `technician` above names the same person.
+    supportTechnician: job.assignedTo
       ? {
         id: job.assignedTo.id, name: job.assignedTo.fullName, email: job.assignedTo.email,
         phone: job.assignedTo.phone, employeeId: job.assignedTo.employeeId,
@@ -146,9 +154,48 @@ export async function buildProbeAccepted(itemId: string, eventId: string, at: Da
   }
 }
 
+interface Person { id: string; fullName: string | null; email: string | null; phone: string | null; employeeId: string | null }
+
+/**
+ * The technician FactorySuite's job card goes to (FactorySuite, 2026-12-21:
+ * "send that email as technician.email in the ticket events, so the job
+ * reaches the right person"). The technician our support team assigned, once
+ * one is; before that, the one who accepted the job, as the contract always
+ * said. `source` says which: factorysuite (its register), account (ours) or
+ * named (a typed name, no email).
+ */
+export function technicianSection(job: {
+  assignedTo: Person | null; assignedAt: Date | null
+  workshopTechnicianName: string | null; workshopTechnicianEmail: string | null; workshopTechnicianFsId: string | null
+  workshopTechnician: Person | null
+}, at: Date) {
+  const assigned = job.workshopTechnicianName || job.workshopTechnician
+  if (assigned) {
+    const u = job.workshopTechnician
+    return {
+      id: job.workshopTechnicianFsId ?? u?.id ?? null,
+      name: job.workshopTechnicianName ?? u?.fullName ?? null,
+      email: job.workshopTechnicianEmail ?? u?.email ?? null,
+      phone: u?.phone ?? null, employeeId: u?.employeeId ?? null,
+      acceptedAt: iso(job.assignedAt ?? at),
+      source: job.workshopTechnicianFsId ? 'factorysuite' : u ? 'account' : 'named',
+      assigned: true,
+    }
+  }
+  return job.assignedTo
+    ? {
+      id: job.assignedTo.id, name: job.assignedTo.fullName, email: job.assignedTo.email,
+      phone: job.assignedTo.phone, employeeId: job.assignedTo.employeeId,
+      acceptedAt: iso(job.assignedAt ?? at), source: 'account', assigned: false,
+    }
+    : null
+}
+
 /** The technician id an earlier event named. */
 export function technicianOf(payload: unknown): string | null {
-  const t = (payload as { technician?: { id?: unknown } } | null)?.technician
+  const p = payload as { technician?: { id?: unknown }; supportTechnician?: { id?: unknown } } | null
+  // The one who accepted: supportTechnician since 2026-12-21, technician before.
+  const t = p && 'supportTechnician' in p ? p.supportTechnician : p?.technician
   return typeof t?.id === 'string' ? t.id : null
 }
 
@@ -245,6 +292,14 @@ export async function publishProbeAssessed(itemId: string, a: { path: 'remote' |
   const at = a.at ?? new Date()
   return publishFollowUp(itemId, PROBE_ASSESSED, {
     assessment: { path: a.path, note: a.note ?? null, decidedBy: await person(a.by), decidedAt: at.toISOString() },
+  })
+}
+
+/** A technician was assigned (at the assessment, or changed later): `technician` names them. */
+export async function publishTechnicianAssigned(itemId: string, a: { by: string; at?: Date }) {
+  const at = a.at ?? new Date()
+  return publishFollowUp(itemId, PROBE_TECHNICIAN_ASSIGNED, {
+    assignment: { assignedBy: await person(a.by), assignedAt: at.toISOString() },
   })
 }
 

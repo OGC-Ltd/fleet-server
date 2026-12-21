@@ -2,6 +2,7 @@ import type { Request, RequestHandler } from 'express'
 import { sendSuccess } from '../../core/response/response.js'
 import * as wf from './repairs.workflow.js'
 import * as overhaul from './repairs.overhaul.js'
+import { technicianChoices } from './factorysuite-technicians.js'
 import type {
   Assessment, Booking, Complete, Damage, FlagUnits, InvestigationUpdate, IssuePart, PathBody,
   SourcePart, SpotFix, Verify, VoidBody, WarrantyVoid, WorkEdit, WorkEntry, WorkshopAssign, MovePhase,
@@ -34,6 +35,7 @@ export const workshopDay = handle((req) => wf.workshopDay(p(req, 'orgId'), p(req
 export const book = handle((req) => wf.book(p(req, 'orgId'), p(req, 'itemId'), req.user!.id, req.body as Booking, scope(req)))
 export const cancelBooking = handle((req) => wf.cancelBooking(p(req, 'orgId'), p(req, 'itemId'), req.user!.id, (req.body as { reason: string }).reason, scope(req)))
 export const arrive = handle((req) => wf.arrive(p(req, 'orgId'), p(req, 'itemId'), req.user!.id, scope(req)))
+export const technicians = handle((req) => technicianChoices(p(req, 'orgId')))
 export const workshopAssign = handle((req) => wf.workshopAssign(p(req, 'orgId'), p(req, 'itemId'), req.user!.id, req.body as WorkshopAssign))
 
 export const damage = handle((req) => wf.classifyDamage(p(req, 'orgId'), p(req, 'itemId'), req.user!.id, req.body as Damage))
