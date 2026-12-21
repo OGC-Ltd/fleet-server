@@ -5,6 +5,7 @@
  *   GET  /api/v1/integrations/events?after=&limit=&type=   the pull feed, their organisations only
  *   POST /api/v1/integrations/acknowledgements         { eventId?, ticketNumber?, jobCardNumber? }
  *   GET  /api/v1/integrations/vehicles?organisationId=  the active fleet register, their organisations only
+ *   GET  /api/v1/integrations/user-groups?organisationId=  user groups and their active members, their organisations only
  *
  * The feed and acknowledgement are the same as FactorySuite's
  * (/webhook/events, event.probe.acknowledged), limited to the organisations
@@ -74,6 +75,46 @@ export async function vehicles(req: Request, res: Response, next: NextFunction) 
     sendSuccess(res, {
       organisations,
       vehicles: rows.map(({ vehicleGroup, ...v }) => ({ ...v, group: vehicleGroup?.name ?? null })),
+    })
+  } catch (err) { next(err) }
+}
+
+/**
+ * The user groups of the key's organisations and who is in each, for systems
+ * that pick people by team (a control room tagging a site's supervisors).
+ * Contact identity only: name, phone and email. Deleted and inactive people
+ * are left out. A group shared to several organisations is listed once, with
+ * every one of them in organisationIds.
+ */
+export async function userGroups(req: Request, res: Response, next: NextFunction) {
+  try {
+    const allowed = developerOf(res).organisationIds
+    const asked = typeof req.query['organisationId'] === 'string' ? req.query['organisationId'] : undefined
+    if (asked && !allowed.includes(asked)) return failed(res, 404, 'No organisation of yours has that id')
+    const orgIds = asked ? [asked] : allowed
+    const [organisations, rows] = await Promise.all([
+      prisma.organisation.findMany({ where: { id: { in: orgIds } }, select: { id: true, name: true, code: true }, orderBy: { name: 'asc' } }),
+      prisma.userGroup.findMany({
+        where: { organisations: { some: { organisationId: { in: orgIds } } } },
+        select: {
+          id: true, slug: true, name: true, description: true,
+          organisations: { select: { organisationId: true } },
+          users: {
+            where: { user: { deletedAt: null, status: 'ACTIVE' } },
+            select: { user: { select: { id: true, fullName: true, phone: true, email: true } } },
+          },
+        },
+        orderBy: { name: 'asc' },
+      }),
+    ])
+    sendSuccess(res, {
+      organisations,
+      groups: rows.map(({ organisations: orgs, users, ...g }) => ({
+        ...g,
+        // Only the organisations this key may read.
+        organisationIds: orgs.map((o) => o.organisationId).filter((id) => orgIds.includes(id)),
+        members: users.map((m) => m.user).sort((a, b) => a.fullName.localeCompare(b.fullName)),
+      })),
     })
   } catch (err) { next(err) }
 }
