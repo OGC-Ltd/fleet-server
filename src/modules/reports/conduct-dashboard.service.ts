@@ -130,6 +130,32 @@ const CLOSED = ACTIONED
 const SHARED = (c: { feedbackBy: string; sharedAt: Date | null; logged: boolean }) =>
   ACTIONED(c) || c.sharedAt != null || c.logged
 
+/**
+ * A DASHCAM case: one with a no seatbelt, on phone or camera covered incident
+ * (an operator's logged one included), whatever else it has. These are what go
+ * on WhatsApp; a case of system incidents only (harsh acceleration, braking,
+ * cornering) goes by the email report (operator, 21 Dec 2026). Shared and
+ * actioned-of-shared are read over dashcam cases only, so the two percentages
+ * are shared ÷ dashcam cases and actioned ÷ shared, 70% the target for both.
+ */
+const DASHCAM = (c: { counts: Record<Kind, number>; logged: boolean }) =>
+  c.counts.seatbelt + c.counts.phone + c.counts.covered > 0 || c.logged
+
+/** The sharing figures of a set of cases: the fleet's, or one group's. */
+function sharing (list: Array<{ counts: Record<Kind, number>; logged: boolean; feedbackBy: string; sharedAt: Date | null }>) {
+  const dashcam = list.filter(DASHCAM)
+  const shared = dashcam.filter(SHARED)
+  const sharedActed = shared.filter(ACTIONED)
+  return {
+    dashcamCases: dashcam.length,
+    systemOnlyCases: list.length - dashcam.length,
+    shared: shared.length,
+    sharedActed: sharedActed.length,
+    sharedRate: pct(shared.length, dashcam.length),
+    sharedActionRate: pct(sharedActed.length, shared.length),
+  }
+}
+
 /** The logged kinds that share a case; "other" counts nothing and shares nothing. */
 const SHARING_KINDS = ['phone', 'seatbelt', 'covered']
 
@@ -268,9 +294,15 @@ export interface ConductDashboard {
     logged: number
     cases: number
     acted: number
-    /** Cases shared on WhatsApp (SHARED): marked, logged by an operator, or with feedback. */
+    /** Cases with a dashcam incident (DASHCAM), and the rest: system incidents only. */
+    dashcamCases: number
+    systemOnlyCases: number
+    /** Dashcam cases shared on WhatsApp (SHARED): marked, logged by an operator, or with feedback. */
     shared: number
-    /** Action taken as a share of the shared cases, the Supervisor Action card's percentage. */
+    /** Of those, the ones with feedback (ACTIONED). */
+    sharedActed: number
+    /** Shared ÷ dashcam cases, and actioned ÷ shared: the Supervisor Action card's two percentages. */
+    sharedRate: number | null
     sharedActionRate: number | null
     dismissed: number
     stillOpen: number
@@ -292,6 +324,15 @@ export interface ConductDashboard {
     dismissed: number
     overdue: number
     actionRate: number | null
+    /** The group's sharing figures (`sharing`), as the Supervisor Action card
+     *  reads them fleet-wide — what the group cards and their sentence read
+     *  (operator, 21 Dec 2026). */
+    dashcamCases: number
+    systemOnlyCases: number
+    shared: number
+    sharedActed: number
+    sharedRate: number | null
+    sharedActionRate: number | null
     km: number | null
     ratePer1000: number | null
     coverage: { active: number; reporting: number } | null
@@ -581,7 +622,6 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
   // "No action needed" and a name in feedback is in both. They are reported
   // side by side, never added together.
   const acted = cases.filter(ACTIONED)
-  const shared = cases.filter(SHARED)
   const stillOpen = cases.filter((c) => !CLOSED(c))
   // Overdue is about today: a case still open is late by now, whenever the
   // period it was raised in ended.
@@ -663,8 +703,7 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
       logged: 0,
       cases: cases.length,
       acted: acted.length,
-      shared: shared.length,
-      sharedActionRate: pct(acted.length, shared.length),
+      ...sharing(cases),
       dismissed: dismissed.length,
       stillOpen: stillOpen.length,
       overdue: overdue.length,
@@ -841,6 +880,7 @@ function groupCards (input: {
       // raised an hour ago, and the card would disagree with the tile above it.
       overdue: open.filter((c) => (now.getTime() - c.openedAt.getTime()) / 3_600_000 > OVERDUE_HOURS).length,
       actionRate: pct(acted.length, gc.length),
+      ...sharing(gc),
       km: gkm == null ? null : Math.round(gkm),
       ratePer1000: gkm ? Number(((count / gkm) * 1000).toFixed(2)) : null,
       coverage: { active: activeByGroup.get(group) ?? 0, reporting: reportingByGroup.get(group) ?? 0 },
