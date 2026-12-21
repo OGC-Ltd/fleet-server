@@ -61,13 +61,14 @@ describe('screen access named on 2026-10-26', () => {
     // Map and Maintenance added 2026-10-27.
     const permissions = permissionsFor('technician')
     // map:filter since 2026-11-14: the Fleets tree gave it to them by a fixed rule.
-    for (const permission of ['repair:read', 'repair:claim', 'map:read', 'map:filter', 'vehicle:flagged_only', 'sensor:read']) {
+    // repair:assess since 2026-12-21: a technician assesses and picks the technician.
+    for (const permission of ['repair:read', 'repair:claim', 'repair:assess', 'map:read', 'map:filter', 'vehicle:flagged_only', 'sensor:read']) {
       expect(permissions.has(permission), permission).toBe(true)
     }
     for (const permission of [
       'map:fuel_alerts', 'driver:read', 'weighbridge:read', 'analytics:read',
       'alerts:read', 'fuel_theft:read', 'fuel_audit:read', 'fuel_filling:read', 'logbook:read',
-      'repair:flag', 'repair:assess', 'repair:book', 'repair:verify', 'repair:work_any',
+      'repair:flag', 'repair:book', 'repair:verify', 'repair:work_any',
     ]) {
       expect(permissions.has(permission), permission).toBe(false)
     }

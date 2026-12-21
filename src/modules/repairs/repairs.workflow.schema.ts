@@ -111,6 +111,17 @@ export const pathSchema = z.object({
   note: note(1000).optional(),
 })
 
+/**
+ * Who works the job: a sensor technician off FactorySuite's register (its id),
+ * an account holder of this organisation, or a mechanic named on the ticket.
+ */
+export const technicianPickSchema = z.object({
+  factorySuiteId: z.string().min(1).max(100).optional(),
+  technicianId:   z.string().min(1).nullable().optional(),
+  /** A mechanic with no account, named on the ticket. */
+  name:           note(200).optional(),
+}).refine((b) => b.factorySuiteId || b.technicianId || b.name?.trim(), { message: 'Pick a technician or type a name' })
+
 export const assessmentSchema = z.object({
   roadworthy:   z.boolean(),
   intervention: z.enum(['workshop', 'tow', 'field_inspection']),
@@ -121,6 +132,8 @@ export const assessmentSchema = z.object({
     team:        note(300).optional(),
     note:        note(1000).optional(),
   }).optional(),
+  /** The technician who works the job, picked at the assessment (2026-12-21). */
+  technician: technicianPickSchema.optional(),
 })
   .refine((a) => a.roadworthy || !!a.reason, {
     path: ['reason'], message: 'Say why the unit cannot reach the workshop',
@@ -138,11 +151,7 @@ export const cancelBookingSchema = z.object({
   reason: required(500, 'Say why the booking is cancelled'),
 })
 
-export const workshopAssignSchema = z.object({
-  technicianId: z.string().min(1).nullable().optional(),
-  /** A mechanic with no account, named on the ticket. */
-  name:         note(200).optional(),
-}).refine((b) => b.technicianId || b.name, { message: 'Pick a technician or type a name' })
+export const workshopAssignSchema = technicianPickSchema
 
 export const damageSchema = z.object({
   damageClass: z.enum(['genuine', 'suspected_malicious']),
@@ -265,6 +274,7 @@ export type PathBody      = z.infer<typeof pathSchema>
 export type Assessment    = z.infer<typeof assessmentSchema>
 export type Booking       = z.infer<typeof bookingSchema>
 export type WorkshopAssign = z.infer<typeof workshopAssignSchema>
+export type TechnicianPick = z.infer<typeof technicianPickSchema>
 export type Damage        = z.infer<typeof damageSchema>
 export type WarrantyVoid  = z.infer<typeof warrantyVoidSchema>
 export type WorkEntry     = z.infer<typeof workEntrySchema>

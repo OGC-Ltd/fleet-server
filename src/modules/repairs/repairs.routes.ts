@@ -20,7 +20,7 @@
 import { Router, type RequestHandler } from 'express'
 import { ConflictError, GoneError } from '../../core/errors/errors.js'
 import { authenticate, requireOrgAccess } from '../../middleware/auth.js'
-import { requirePermission, requirePermissionStrict } from '../../middleware/authorize.js'
+import { requirePermission, requirePermissionStrict, requireAnyPermission } from '../../middleware/authorize.js'
 import { validateBody, validateQuery } from '../../middleware/validate.js'
 import {
   assignRepairItemSchema, resolveItemSchema,
@@ -105,6 +105,10 @@ router.get('/queue', requirePermissionStrict('repair:claim'), wf.queue)
 router.get('/mine', requirePermissionStrict('repair:read'), wf.mine)
 router.get('/service-states', requirePermission('repair:read'), wf.serviceStates)
 router.get('/workshops', requirePermission('repair:read'), wf.workshops)
+// Who a job can be given to: FactorySuite's sensor technicians for this
+// organisation's factories, and its own accounts that take repair jobs.
+// Whoever assesses or books may pick (a technician among them, 2026-12-21).
+router.get('/technicians', requireAnyPermission(['repair:assess', 'repair:book', 'repair:assign']), wf.technicians)
 // FactorySuite Auto Workshop (KASULU): the card board, a unit's card history
 // and the stores part picker with stock. Read-only; the sync writes the jobs.
 router.get('/factorysuite/board', requirePermission('repair:read'), fsw.board)
@@ -132,7 +136,7 @@ router.post('/items/:itemId/assessment', requirePermissionStrict('repair:assess'
 router.post('/items/:itemId/booking', requirePermissionStrict('repair:book'), validateBody(bookingSchema), wf.book)
 router.post('/items/:itemId/booking/cancel', requirePermissionStrict('repair:book'), validateBody(cancelBookingSchema), wf.cancelBooking)
 router.post('/items/:itemId/arrive', requirePermissionStrict('repair:book'), wf.arrive)
-router.post('/items/:itemId/workshop-assign', requirePermissionStrict('repair:book'), validateBody(workshopAssignSchema), wf.workshopAssign)
+router.post('/items/:itemId/workshop-assign', requireAnyPermission(['repair:book', 'repair:assess']), validateBody(workshopAssignSchema), wf.workshopAssign)
 router.post('/items/:itemId/damage', requirePermissionStrict('repair:resolve'), requireWorkableJob, validateBody(damageSchema), wf.damage)
 router.post('/items/:itemId/warranty-void', requirePermissionStrict('repair:resolve'), requireWorkableJob, validateBody(warrantyVoidSchema), wf.voidWarranty)
 router.post('/items/:itemId/warranty-void/clear', requirePermissionStrict('security_case:update'), validateBody(warrantyClearSchema), wf.clearWarranty)

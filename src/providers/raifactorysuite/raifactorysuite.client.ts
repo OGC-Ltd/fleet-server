@@ -490,6 +490,22 @@ export interface RaiFactorySuiteFieldRow {
   [field: string]: unknown
 }
 
+/**
+ * A sensor technician on FactorySuite's register (`/sensor-technicians`).
+ *
+ * FactorySuite asked (2026-12-21) that the technician our support team
+ * assigns travels as `technician.email` in the ticket events, so its job card
+ * reaches that person. `factoryCode` is honoured and an unknown code is a 400,
+ * so it is only ever sent from our own factory tables. 21 Dec 2026: two rows,
+ * both MUFINDI PAPER MILLS; NDHIWA, NAITIRI, KABRAS and NZOIA answer [].
+ */
+export interface RaiFactorySuiteSensorTechnicianRow {
+  id:          string
+  name:        string
+  email:       string | null
+  factoryCode: string
+}
+
 export class RaiFactorySuiteClient {
   constructor(
     private readonly baseUrl: string = raiFactorySuiteApi.url,
@@ -517,6 +533,10 @@ export class RaiFactorySuiteClient {
     } finally {
       clearTimeout(timer)
     }
+  }
+
+  async listSensorTechnicians(factoryCode: string): Promise<RaiFactorySuiteSensorTechnicianRow[]> {
+    return this.get<RaiFactorySuiteSensorTechnicianRow>(`/sensor-technicians?factoryCode=${encodeURIComponent(factoryCode)}`)
   }
 
   async listAlerts(limit = 200): Promise<RaiFactorySuiteAlertRow[]> {

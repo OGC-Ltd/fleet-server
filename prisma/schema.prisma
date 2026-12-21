@@ -1649,6 +1649,11 @@ model RepairReportItem {
   /// mechanic named on the ticket who has no account (plan Q4).
   workshopTechnicianId   String?   @map("workshop_technician_id")
   workshopTechnicianName String?   @map("workshop_technician_name")
+  /// The technician's email, sent to FactorySuite as technician.email in the
+  /// ticket events so its job card reaches that person (FactorySuite, 2026-12-21).
+  workshopTechnicianEmail String?  @map("workshop_technician_email")
+  /// FactorySuite's own id for a technician picked off its /sensor-technicians register.
+  workshopTechnicianFsId  String?  @map("workshop_technician_fs_id")
   diagnosis              String?
   /// genuine | suspected_malicious (CHECK)
   damageClass            String?   @map("damage_class")

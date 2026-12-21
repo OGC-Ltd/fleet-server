@@ -33,12 +33,13 @@ import { repairSignedOff } from '../fuel/fuel-followup.service.js'
 import { humanKind, STAGE_LABEL } from './repairs.service.js'
 import { notifyWorkflow, rightHolderEmails, SECURITY_RIGHT, TICKET_PUSH, COMPLETED_PUSH, type JobRef, type WorkflowEvent } from './repairs.workflow.notify.js'
 import { holdersOf, userHolds } from '../../lib/authz/holders.js'
-import { publishProbeAccepted, publishProbeAssessed, publishProbeVerified } from '../integration-events/integration-events.js'
+import { publishProbeAccepted, publishProbeAssessed, publishProbeVerified, publishTechnicianAssigned } from '../integration-events/integration-events.js'
+import { factorySuiteTechnician } from './factorysuite-technicians.js'
 import { requestPush } from '../integration-events/integration-events.push.js'
 import {
   checklistFor, queueFor, type Assessment, type Booking, type Complete, type Damage,
   type FaultCategory, type FlagUnits, type InvestigationUpdate, type PathBody, type SpotFix, type Verify,
-  type VoidBody, type WarrantyVoid, type WorkEntry, type WorkEdit, type WorkshopAssign, type MovePhase,
+  type VoidBody, type WarrantyVoid, type WorkEntry, type WorkEdit, type WorkshopAssign, type MovePhase, type TechnicianPick,
 } from './repairs.workflow.schema.js'
 import type { Stage } from './repairs.schema.js'
 
@@ -606,6 +607,7 @@ export async function decidePath(orgId: string, itemId: string, userId: string, 
 // ── 3 · Assessment ──────────────────────────────────────────────────────────
 
 export async function assess(orgId: string, itemId: string, userId: string, dto: Assessment, scope: Scope) {
+  const tech = dto.technician ? await resolveTechnician(orgId, dto.technician) : null
   const job = await prisma.$transaction(async (tx) => {
     const job = await openJob(tx, itemId, orgId)
     assertInScope(scope, job.vehicleId)
@@ -637,8 +639,10 @@ export async function assess(orgId: string, itemId: string, userId: string, dto:
         data: { stageHistory: appendStage(job.stageHistory, { stage: to, at: at.toISOString(), by: userId, ...(byName ? { byName } : {}), note }) },
       })
     }
+    if (tech) await setTechnician(tx, job, userId, tech)
     return { ...job, to, note, ticketNo, intervention: dto.intervention, reason: dto.reason, issued: ticketNo !== job.ticketNo }
   })
+  if (tech) await afterTechnician(job, userId, tech)
   const ref = refOf(job, job.to, job.ticketNo)
   await tell(ref, withTicket(job.intervention === 'workshop'
     ? { key: 'assessed', severity: 'info', headline: 'Assessed roadworthy', text: job.note, audience: ['control_room'] }
@@ -841,28 +845,66 @@ export async function arrive(orgId: string, itemId: string, userId: string, scop
 }
 
 export async function workshopAssign(orgId: string, itemId: string, userId: string, dto: WorkshopAssign) {
-  if (dto.technicianId) {
-    const ok = await canReceiveTriage(dto.technicianId, orgId)
-    if (!ok.ok) throw new UnprocessableError('That person is not a technician of this organisation. Type their name instead')
-  }
+  const tech = await resolveTechnician(orgId, dto)
   const job = await prisma.$transaction(async (tx) => {
     const job = await openJob(tx, itemId, orgId)
-    let name = dto.name?.trim() || null
-    if (dto.technicianId) name = await nameOf(tx, dto.technicianId)
-    await tx.repairReportItem.update({
-      where: { id: itemId },
-      data: { workshopTechnicianId: dto.technicianId ?? null, workshopTechnicianName: name },
-    })
-    await workEntry(tx, job, userId, 'note', `Workshop technician: ${name ?? 'unnamed'}`)
-    return { ...job, workshopTechnicianId: dto.technicianId ?? null, name }
+    await setTechnician(tx, job, userId, tech)
+    return job
   })
-  if (job.workshopTechnicianId) {
-    await tell(refOf(job), {
-      key: `ws-assign-${job.workshopTechnicianId}`, severity: 'info', headline: 'Workshop repair assigned to you',
-      text: `workshop technician: ${job.name}`, audience: ['assignee'],
+  await afterTechnician(job, userId, tech)
+  return findItemById(itemId, orgId)
+}
+
+/** A technician pick, checked and named: who the job goes to. */
+interface ResolvedTechnician {
+  technicianId: string | null
+  name:         string | null
+  email:        string | null
+  fsId:         string | null
+}
+
+/**
+ * Check a pick against this organisation before anything is written. A
+ * FactorySuite technician must be on the register for this organisation's
+ * factories; when they also hold an account here (same email), the job is
+ * given to that account too, so it reaches My jobs and the notifications.
+ */
+export async function resolveTechnician(orgId: string, pick: TechnicianPick): Promise<ResolvedTechnician> {
+  if (pick.factorySuiteId) {
+    const t = await factorySuiteTechnician(orgId, pick.factorySuiteId)
+    if (!t) throw new UnprocessableError('That technician is not on FactorySuite\'s register for this organisation')
+    const holder = t.userId && (await canReceiveTriage(t.userId, orgId)).ok ? t.userId : null
+    return { technicianId: holder, name: t.name, email: t.email, fsId: t.id }
+  }
+  if (pick.technicianId) {
+    const ok = await canReceiveTriage(pick.technicianId, orgId)
+    if (!ok.ok) throw new UnprocessableError('That person is not a technician of this organisation. Type their name instead')
+    const u = await prisma.user.findUnique({ where: { id: pick.technicianId }, select: { fullName: true, email: true } })
+    return { technicianId: pick.technicianId, name: u?.fullName ?? null, email: u?.email ?? null, fsId: null }
+  }
+  return { technicianId: null, name: pick.name?.trim() || null, email: null, fsId: null }
+}
+
+async function setTechnician(tx: Tx, job: Job, userId: string, t: ResolvedTechnician) {
+  await tx.repairReportItem.update({
+    where: { id: job.id },
+    data: {
+      workshopTechnicianId: t.technicianId, workshopTechnicianName: t.name,
+      workshopTechnicianEmail: t.email, workshopTechnicianFsId: t.fsId,
+    },
+  })
+  await workEntry(tx, job, userId, 'note', `Workshop technician: ${t.name ?? 'unnamed'}${t.fsId ? ' (FactorySuite)' : ''}`)
+}
+
+/** After the write: tell the account holder, and tell FactorySuite who its card goes to. */
+async function afterTechnician(job: Job, userId: string, t: ResolvedTechnician) {
+  if (t.technicianId) {
+    await tell(refOf({ ...job, workshopTechnicianId: t.technicianId }), {
+      key: `ws-assign-${t.technicianId}`, severity: 'info', headline: 'Workshop repair assigned to you',
+      text: `workshop technician: ${t.name}`, audience: ['assignee'],
     }, userId)
   }
-  return findItemById(itemId, orgId)
+  if (await publishTechnicianAssigned(job.id, { by: userId })) requestPush()
 }
 
 // ── 4 / 4.2 · Damage, security investigation, warranty void ─────────────────
