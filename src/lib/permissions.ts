@@ -690,7 +690,7 @@ const ROLE_BASE: RoleDefinition[] = [
       // The assessment, and with it the technician who works the job: picked
       // off FactorySuite's register or this organisation's accounts
       // (operator, 2026-12-21: "a technician can also pick a technician and
-      // assign the job"). Migration 20261221120000 grants the live rows.
+      // assign the job"). Migration 20261221200000 grants the live rows.
       'repair:assess',
       // Fuel alert follow-ups: named by the operator as a case holder. See
       // fuel-followup.service. The follow-up carries its own copy of the
