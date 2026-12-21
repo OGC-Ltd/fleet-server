@@ -3408,7 +3408,7 @@ model Weighment {
   /// which the provider numbers per factory. Null only on rows stored before
   /// it was read (2026-09-25), all of which were backfilled.
   factoryCode    String?           @map("factory_code")
-  /// CANE_DELIVERY | CANE_TRANSFER — the endpoint that produced it, which is
+  /// CANE_DELIVERY | CANE_TRANSFER | OTHER_WEIGHMENT — the endpoint that produced it, which is
   /// also what the badge on the grid reads. The provider states it in the
   /// payload (`category`) rather than leaving it to be inferred.
   category       WeighmentCategory
@@ -3553,6 +3553,11 @@ enum WeighmentCategory {
   /// Cane weighed at an outstation and weighed again on arrival at the
   /// factory, so the ticket carries two complete pairs.
   CANE_TRANSFER
+  /// Anything else the factory weighs — sugar and molasses out, filter mud,
+  /// diesel, lime, hardcore in — one pair at the factory, the product named
+  /// on the ticket. Shown with the tickets and kept out of every cane figure
+  /// (operator, 21 Dec 2026).
+  OTHER_WEIGHMENT
 }
 
 /// The unit's insight, written in the background and read on a click — and,

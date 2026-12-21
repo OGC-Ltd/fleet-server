@@ -15,6 +15,7 @@
 // nothing after the unit is back does.
 
 import { prisma } from '../../lib/prisma.js'
+import { CANE_CATEGORIES } from '../weighments/weighment.categories.js'
 import { BadRequestError, NotFoundError } from '../../core/errors/errors.js'
 import { knownDestination } from '../dispatches/known-destinations.js'
 import { factoryOf, bagsFromTonnes } from '../webhooks/factory-map.js'
@@ -380,7 +381,7 @@ async function gatherReportData(orgId: string, vehicle: ReportVehicle, scope: Re
       where:   { organisationId: orgId, OR: [{ vehicleId }, { vehiclePlate: vehicle.registrationPlate }],
                  // Every ticket the unit raised from the start of the day to the end
                  // of the trip — a cane truck is weighed when it comes back.
-                 tokenAt: { gte: dayFrom, lte: dayTo } },
+                 tokenAt: { gte: dayFrom, lte: dayTo }, category: { in: CANE_CATEGORIES } },
       orderBy: { tokenAt: 'asc' },
       select:  { tokenNumber: true, tokenAt: true, grossWeightKg: true, grossAt: true, grossBridgeNo: true,
                  tareWeightKg: true, tareAt: true, tareBridgeNo: true, netWeightKg: true,

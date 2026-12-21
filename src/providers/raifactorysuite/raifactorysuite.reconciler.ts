@@ -37,6 +37,7 @@ import { RaiFactorySuiteClient } from './raifactorysuite.client.js'
 import { ingestAlerts } from '../../modules/webhooks/raifactorysuite-alerts.service.js'
 import { handleDispatch, handleSale } from '../../modules/webhooks/raifactorysuite-events.service.js'
 import { handleWeighment } from '../../modules/weighments/weighment.ingest.js'
+import { otherCatchUpFrom } from '../../modules/weighments/weighment.catch-up.js'
 import { FACTORIES } from '../../modules/webhooks/factory-map.js'
 import { runWorkshopSync } from '../../modules/repairs/factorysuite-workshop.runner.js'
 import { runWorkPlanWatch } from '../../modules/planner/work-plan-watch.js'
@@ -144,6 +145,8 @@ class RaiFactorySuiteReconciler {
 
   /** When the machine register last synced successfully; 0 = not this process. */
   private machinesSyncedAt = 0
+  /** Whether this process has read other weighments back to OTHER_WEIGHMENTS_SINCE. */
+  private otherCaughtUp = false
   /** Fuel before keeping (planner/fuel-befores): its last pass, and whether days were left. */
   private fuelKeptAt = 0
   private fuelKeepMore = false
@@ -240,14 +243,20 @@ class RaiFactorySuiteReconciler {
     // also the repair for a ticket edited at the scale after we first saw it.
     const from = weighmentDayKey(-WEIGHMENT_LOOKBACK_DAYS)
     const to   = weighmentDayKey(1)   // EXCLUSIVE: tomorrow is what makes today visible
-    for (const feed of ['cane-delivery', 'cane-transfer'] as const) {
+    // `other` is everything the factory weighs that is not cane (sugar,
+    // molasses, diesel …) — stored, shown with the tickets, and kept out of
+    // every cane figure (weighment.categories).
+    for (const feed of ['cane-delivery', 'cane-transfer', 'other'] as const) {
       try {
         const rows = feed === 'cane-delivery'
           ? await this.client.listCaneDeliveries(from, to)
-          : await this.client.listCaneTransfers(from, to)
+          : feed === 'cane-transfer'
+            ? await this.client.listCaneTransfers(from, to)
+            : await this.client.listOtherWeighments(this.otherCaughtUp ? from : otherCatchUpFrom(from), to)
         for (const row of rows) {
           if (await handleWeighment(row, { source: 'reconciler' })) weighmentsSeen++
         }
+        if (feed === 'other') this.otherCaughtUp = true
       } catch (err) {
         failed = true
         this.logFailure(`weighments:${feed}`, err)

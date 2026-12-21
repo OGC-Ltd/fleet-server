@@ -19,7 +19,10 @@ import { TRACTOR_PLATE } from '../route-ahead/unit-class.js'
 /** One ticket, with the two things the row cannot know about itself. */
 export interface WeighmentDto {
   id:            string
-  category:      'CANE_DELIVERY' | 'CANE_TRANSFER'
+  /** OTHER_WEIGHMENT is anything that is not cane — sugar, molasses, diesel —
+   *  listed with the tickets and left out of every figure (`productName`
+   *  says what it was). */
+  category:      'CANE_DELIVERY' | 'CANE_TRANSFER' | 'OTHER_WEIGHMENT'
   /** The scale's ticket number, as a STRING: token numbers are ten digits and
    *  climbing, and JSON numbers stop being exact well before a database
    *  bigint does. The page treats it as an identifier, never as a number. */
@@ -214,11 +217,16 @@ export async function getWeighmentDay(organisationId: string, q: WeighmentQuery)
   // Keyed on the NORMALISED plate: the scale operators type the same lorry
   // both ways, and a sequence split across two spellings would report every
   // ticket as a first one with no gap behind it.
+  //
+  // Cane and other weighments are sequenced apart, so a cane ticket's
+  // "2 of 3" and its gap read exactly as they did before other weighments
+  // were stored (operator, 21 Dec 2026: keep them out of the cane figures).
   const byVehicle = new Map<string, WeighmentRow[]>()
   for (const row of all) {
-    const list = byVehicle.get(row.vehiclePlate)
+    const key = `${row.category === 'OTHER_WEIGHMENT' ? 'other' : 'cane'}|${row.vehiclePlate}`
+    const list = byVehicle.get(key)
     if (list) list.push(row)
-    else byVehicle.set(row.vehiclePlate, [row])
+    else byVehicle.set(key, [row])
   }
 
   const seqOf     = new Map<string, number>()
@@ -237,7 +245,9 @@ export async function getWeighmentDay(organisationId: string, q: WeighmentQuery)
   // ── the search, before the figures ────────────────────────────────────────
   // The stats and the bridge cards describe what was searched for, every
   // bridge; the sequence above stays the lorry's whole day.
-  const searched = q.q ? all.filter(r => matchesSearch(r, q.q!)) : all
+  const searchedAll = q.q ? all.filter(r => matchesSearch(r, q.q!)) : all
+  // The figures and the bridge cards are cane only; the grid lists both.
+  const searched = searchedAll.filter(r => r.category !== 'OTHER_WEIGHMENT')
 
   // ── the day's stats, every bridge ─────────────────────────────────────────
   let heaviest: WeighmentRow | null = null
@@ -334,7 +344,7 @@ export async function getWeighmentDay(organisationId: string, q: WeighmentQuery)
     .sort((a, b) => a.code - b.code)
 
   // ── narrow to what the grid is showing ────────────────────────────────────
-  let rows = searched
+  let rows = searchedAll
   if (q.centre != null) rows = rows.filter(r => r.centerCode === q.centre)
 
   // Newest first for the grid — the reverse of the order the sequence needed.

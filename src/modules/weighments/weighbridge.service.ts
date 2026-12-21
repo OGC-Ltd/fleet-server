@@ -89,6 +89,7 @@ import { prisma } from '../../lib/prisma.js'
 import { logger } from '../../lib/logger.js'
 import { WEIGHBRIDGES, bridgeOf, unticketedScalesOf } from './weighbridge.geography.js'
 import { LEGACY_FACTORY } from './weighment.ingest.js'
+import { CANE_CATEGORIES } from './weighment.categories.js'
 
 /** How far back to look for a scale's last ticket. */
 const LOOKBACK_DAYS = 30
@@ -96,7 +97,8 @@ const LOOKBACK_DAYS = 30
 export interface WeighbridgeLast {
   /** The ticket this weighing belongs to. */
   token:        string
-  category:     'CANE_DELIVERY' | 'CANE_TRANSFER'
+  /** Cane only in practice — the read is filtered to CANE_CATEGORIES. */
+  category:     'CANE_DELIVERY' | 'CANE_TRANSFER' | 'OTHER_WEIGHMENT'
   /** 'gross' (loaded) or 'tare' (empty) — which crossing this scale took. */
   stage:        'gross' | 'tare'
   /** True when the weighing happened on the factory's own scale at the end of
@@ -160,7 +162,7 @@ export async function getWeighbridges(orgId: string): Promise<WeighbridgeDto[]> 
   const since = new Date(Date.now() - LOOKBACK_DAYS * 86_400_000)
 
   const rows = await prisma.weighment.findMany({
-    where:  { organisationId: orgId, tokenAt: { gte: since } },
+    where:  { organisationId: orgId, tokenAt: { gte: since }, category: { in: CANE_CATEGORIES } },
     select: {
       factoryCode: true, centerCode: true, tokenNumber: true, category: true, tokenAt: true,
       vehicleNo: true, vehiclePlate: true, vehicleId: true, driverName: true,
