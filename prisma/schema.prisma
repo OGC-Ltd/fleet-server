@@ -3620,6 +3620,11 @@ model DriverConductCase {
   /// actedBy is who recorded it.
   feedbackBy     String    @default("") @map("feedback_by")
   actedAt        DateTime? @map("acted_at")
+  /// When the case was shared on WhatsApp, and by whom (the signed-in user).
+  /// Apart from status/action on purpose: no report reads these, so sharing
+  /// changes no figure. A shared case stays pending until an action is recorded.
+  sharedAt       DateTime? @map("shared_at")
+  sharedBy       String    @default("") @map("shared_by")
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @updatedAt @map("updated_at")
 

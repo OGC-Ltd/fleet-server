@@ -32,6 +32,10 @@ export interface ConductCase {
   /** Who gave the feedback, as the operator typed it. */
   feedbackBy: string
   actedAt: number | null
+  /** When it was shared on WhatsApp; null until then. Changes no report figure. */
+  sharedAt: number | null
+  /** Who marked it shared (the signed-in user). */
+  sharedBy: string
 }
 
 /** The most the page is sent at once; years of a fleet's cases stay under it. */
@@ -44,6 +48,7 @@ export function toCase(r: DriverConductCase): ConductCase {
     openedAt: r.openedAt.getTime(),
     status: r.status === 'done' ? 'done' : 'pending',
     action: r.action, note: r.note, by: r.actedBy, feedbackBy: r.feedbackBy, actedAt: r.actedAt?.getTime() ?? null,
+    sharedAt: r.sharedAt?.getTime() ?? null, sharedBy: r.sharedBy,
   }
 }
 
@@ -147,6 +152,22 @@ export async function recordAction(orgId: string, caseKey: string, a: CaseAction
     data: a.action
       ? { status: 'done', action: a.action, note: a.note.slice(0, 1000), actedBy: by, feedbackBy: (a.feedbackBy ?? '').trim().slice(0, 160), actedAt: new Date() }
       : { status: 'pending', action: null, note: '', actedBy: '', feedbackBy: '', actedAt: null },
+  })
+  return toCase(row)
+}
+
+/**
+ * Mark a case shared on WhatsApp (now, by the signed-in user), or not. Touches
+ * only shared_at and shared_by: status, action and the counts the reports read
+ * stay as they are, so the case is still pending until an action is recorded.
+ */
+export async function setCaseShared(orgId: string, caseKey: string, shared: boolean, by: string): Promise<ConductCase> {
+  const where = { organisationId_caseKey: { organisationId: orgId, caseKey } }
+  const found = await prisma.driverConductCase.findUnique({ where, select: { id: true } })
+  if (!found) throw new NotFoundError('That follow-up case was not found')
+  const row = await prisma.driverConductCase.update({
+    where,
+    data: shared ? { sharedAt: new Date(), sharedBy: by } : { sharedAt: null, sharedBy: '' },
   })
   return toCase(row)
 }

@@ -9,7 +9,7 @@ vi.mock('../../src/lib/prisma.js')
 
 import { prismaMock } from '../helpers/prisma.mock.js'
 import {
-  planFound, planImport, mergeFound, recordAction, importCases, saveIncident, deleteIncident, importIncidents, pendingCount,
+  planFound, planImport, mergeFound, recordAction, setCaseShared, importCases, saveIncident, deleteIncident, importIncidents, pendingCount,
 } from '../../src/modules/reports/driver-conduct.service.js'
 import { foundCasesSchema, caseActionSchema, incidentSchema, importCasesSchema } from '../../src/modules/reports/driver-conduct.schema.js'
 
@@ -23,7 +23,7 @@ const row = (over: any = {}) => ({
   id: 'c1', organisationId: 'org1', caseKey: 'KCK345G|2026-11-01', day: '2026-11-01', unitKey: 'KCK345G', plate: 'KCK 345G',
   groupName: 'Tankers', driver: 'John Sialo', accel: 1, brake: 0, seatbelt: 0, phone: 2, covered: 0, corner: 0,
   openedAt: new Date(T), status: 'pending', action: null, note: '', actedBy: '', feedbackBy: '', actedAt: null,
-  createdAt: new Date(T), updatedAt: new Date(T), ...over,
+  sharedAt: null, sharedBy: '', createdAt: new Date(T), updatedAt: new Date(T), ...over,
 })
 
 describe('a report run\'s cases', () => {
@@ -121,6 +121,34 @@ describe('an action on a case', () => {
   it('on a case of another organisation, or none, is not found', async () => {
     prismaMock.driverConductCase.findUnique.mockResolvedValueOnce(null)
     await expect(recordAction('org1', 'X|2026-11-01', { action: 'Driver called', note: '', feedbackBy: '' }, 'Ann')).rejects.toThrow(/not found/)
+  })
+})
+
+describe('a case shared on WhatsApp', () => {
+  it('is marked shared by the signed-in user, now, and stays pending', async () => {
+    prismaMock.driverConductCase.findUnique.mockResolvedValueOnce({ id: 'c1' } as never)
+    prismaMock.driverConductCase.update.mockResolvedValueOnce(row({ sharedAt: new Date(T + 5), sharedBy: 'Ann Operator' }) as never)
+    const c = await setCaseShared('org1', 'KCK345G|2026-11-01', true, 'Ann Operator')
+    const { data } = prismaMock.driverConductCase.update.mock.calls[0]![0] as { data: Record<string, unknown> }
+    // Only the share is written: nothing a report counts on
+    expect(Object.keys(data).sort()).toEqual(['sharedAt', 'sharedBy'])
+    expect(data.sharedBy).toBe('Ann Operator')
+    expect(data.sharedAt).toBeInstanceOf(Date)
+    expect(c).toMatchObject({ status: 'pending', action: null, sharedAt: T + 5, sharedBy: 'Ann Operator' })
+  })
+
+  it('can be unmarked', async () => {
+    prismaMock.driverConductCase.findUnique.mockResolvedValueOnce({ id: 'c1' } as never)
+    prismaMock.driverConductCase.update.mockResolvedValueOnce(row() as never)
+    const c = await setCaseShared('org1', 'KCK345G|2026-11-01', false, 'Ann')
+    expect(prismaMock.driverConductCase.update).toHaveBeenCalledWith(expect.objectContaining({ data: { sharedAt: null, sharedBy: '' } }))
+    expect(c.sharedAt).toBeNull()
+  })
+
+  it('on a case of another organisation, or none, is not found', async () => {
+    prismaMock.driverConductCase.findUnique.mockResolvedValueOnce(null)
+    await expect(setCaseShared('org1', 'X|2026-11-01', true, 'Ann')).rejects.toThrow(/not found/)
+    expect(prismaMock.driverConductCase.update).not.toHaveBeenCalled()
   })
 })
 

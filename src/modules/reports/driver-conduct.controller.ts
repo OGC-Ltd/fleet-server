@@ -37,6 +37,13 @@ export const recordAction: RequestHandler = async (req, res, next) => {
   } catch (err) { next(err) }
 }
 
+/** PUT …/cases/:caseKey/shared — the case shared on WhatsApp, or not. Changes no report figure. */
+export const setCaseShared: RequestHandler = async (req, res, next) => {
+  try {
+    sendSuccess(res, await service.setCaseShared(p(req, 'orgId'), p(req, 'caseKey'), (req.body as { shared: boolean }).shared, who(req)))
+  } catch (err) { next(err) }
+}
+
 /** PUT …/incidents/:incidentId/shared — shared on WhatsApp, or not. */
 export const setIncidentShared: RequestHandler = async (req, res, next) => {
   try {
