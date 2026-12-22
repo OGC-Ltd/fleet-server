@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from 'vitest'
 vi.mock('../../src/lib/prisma.js')
 vi.mock('../../src/modules/planner/work-plans.service.js', () => ({ factoryOperatorsFor: vi.fn() }))
 
-import { dayKeysBetween, periodDays, driverDays, MAX_DAYS, type HeldSpan } from '../../src/modules/vehicles/driver-days.js'
+import { dayKeysBetween, periodDays, driverDays, dayCounts, MAX_DAYS, type HeldSpan } from '../../src/modules/vehicles/driver-days.js'
 
 const at = (s: string) => new Date(s)
 const span = (o: Partial<HeldSpan>): HeldSpan => ({
@@ -64,5 +64,34 @@ describe('driverDays', () => {
       { day: '2026-12-06', name: 'JUMA', role: null, shiftStart: null, plannedHours: null, activity: 'Haul', seat: 1 },
     ], ['2026-12-05'], NOW)
     expect(out[0]!.drivers).toEqual([{ name: 'EMMANUEL MTULO', source: 'work-plan', role: 'EXCAVATOR OPERATOR', shiftStart: '06:00', plannedHours: 8, activity: 'Loading' }])
+  })
+})
+
+describe('dayCounts', () => {
+  const days = ['2026-12-01', '2026-12-02']
+  it('counts each run once, on the EAT day it was dispatched', () => {
+    const c = dayCounts([
+      span({ notes: 'controltech:dispatch:1', assignedAt: at('2026-12-01T06:00:00+03:00') }),
+      span({ notes: 'controltech:dispatch:1', assignedAt: at('2026-12-01T06:00:00+03:00') }),
+      span({ notes: 'controltech:sale:9', assignedAt: at('2026-12-01T23:30:00+03:00') }),
+      span({ notes: 'controltech:dispatch:2', assignedAt: at('2026-12-02T02:00:00+03:00') }),
+      span({ notes: 'driver list', assignedAt: at('2026-12-02T08:00:00+03:00') }),
+    ], [], days)
+    expect(c.get('2026-12-01')!.dispatches).toBe(2)
+    expect(c.get('2026-12-02')!.dispatches).toBe(1)
+  })
+  it('counts gate sign-outs and sign-ins, one crossing written twice counted once', () => {
+    const e = (alertType: string, t: string) => ({ alertType, occurredAt: at(t) })
+    const c = dayCounts([], [
+      e('DISPATCH', '2026-12-01T06:00:00+03:00'), e('GATE_EXIT', '2026-12-01T06:02:00+03:00'),
+      e('MOVEMENT_ENTRY', '2026-12-01T14:00:00+03:00'),
+      e('SALE_DISPATCH', '2026-12-01T16:00:00+03:00'),
+      e('SALE_RETURN', '2026-12-02T01:00:00+03:00'), e('ZONE_ENTRY', '2026-12-02T02:00:00+03:00'),
+    ], days)
+    expect(c.get('2026-12-01')).toEqual({ signOuts: 2, signIns: 1, dispatches: 0 })
+    expect(c.get('2026-12-02')).toEqual({ signOuts: 0, signIns: 1, dispatches: 0 })
+  })
+  it('says null, not 0, when the gate log could not be read', () => {
+    expect(dayCounts([], null, days).get('2026-12-01')).toEqual({ signOuts: null, signIns: null, dispatches: 0 })
   })
 })

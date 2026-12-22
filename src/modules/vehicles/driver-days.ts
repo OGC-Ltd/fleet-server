@@ -72,6 +72,68 @@ export interface DayDriver {
 export interface DriverDay {
   day:     string
   drivers: DayDriver[]
+  /** Gate sign-outs that day; null when the gate log could not be read. */
+  signOuts?:   number | null
+  /** Gate sign-ins (returns to the yard) that day; null when it could not be read. */
+  signIns?:    number | null
+  /** Control Tech dispatch and sales runs that started that day. */
+  dispatches?: number
+}
+
+/** A gate event of this unit, from the Gate log's own types (gate-log.controller). */
+export interface GateEvent {
+  alertType:  string | null
+  occurredAt: Date
+}
+
+/** Gate types that mean the unit left, and that it came back. */
+export const GATE_OUT_TYPES = ['DISPATCH', 'SALE_DISPATCH', 'GATE_EXIT'] as const
+export const GATE_IN_TYPES = ['MOVEMENT_ENTRY', 'SALE_RETURN'] as const
+
+/**
+ * One crossing can be written twice (FactorySuite's sign-out and the GPS gate
+ * exit, a minute apart), so same-direction events within this window count once,
+ * the same five minutes the feed groups by (notifications/movement-window).
+ */
+const GATE_SAME_MS = 5 * 60_000
+
+/**
+ * Pure: per day, the gate's sign-outs and sign-ins and the runs dispatched
+ * (operator, 2026-12-22: "add columns for the number of signouts or signin
+ * number of dispatches done on that day"). `events` null = the gate log could
+ * not be read, so its two counts are null rather than a false 0.
+ */
+export function dayCounts(spans: readonly HeldSpan[], events: readonly GateEvent[] | null, days: readonly string[]):
+  Map<string, { signOuts: number | null; signIns: number | null; dispatches: number }> {
+  const dayOf = (t: Date) => fleetDayKey(t).toISOString().slice(0, 10)
+  const out = new Map(days.map((d) => [d, { signOuts: events ? 0 : null, signIns: events ? 0 : null, dispatches: 0 }]))
+
+  const runs = new Set<string>()
+  for (const s of spans) {
+    if (!isRun(s.notes) || runs.has(s.notes!)) continue
+    const row = out.get(dayOf(s.assignedAt))
+    if (!row) continue
+    runs.add(s.notes!)
+    row.dispatches += 1
+  }
+
+  if (events) {
+    const outs = new Set<string>(GATE_OUT_TYPES)
+    const ins = new Set<string>(GATE_IN_TYPES)
+    const last: Record<'out' | 'in', number> = { out: -Infinity, in: -Infinity }
+    for (const e of [...events].sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime())) {
+      const dir = outs.has(e.alertType ?? '') ? 'out' : ins.has(e.alertType ?? '') ? 'in' : null
+      if (!dir) continue
+      const t = e.occurredAt.getTime()
+      if (t - last[dir] < GATE_SAME_MS) continue
+      last[dir] = t
+      const row = out.get(dayOf(e.occurredAt))
+      if (!row) continue
+      if (dir === 'out') row.signOuts! += 1
+      else row.signIns! += 1
+    }
+  }
+  return out
 }
 
 /** Every `YYYY-MM-DD` from `from` to `to`, both included. */
@@ -197,7 +259,31 @@ export async function unitDriverDays(orgId: string, vehicleId: string, from: unk
     workPlansOk = false
   }
 
-  const out = driverDays(spans, operators, days)
+  // The unit's gate events, read as the Gate log reads them. FactorySuite's
+  // gate lines carry the plate and no vehicle id (notifications/movement-window),
+  // so the plate is matched too, with and without its space.
+  let events: GateEvent[] | null = null
+  try {
+    const bare = vehicle.registrationPlate.replace(/\s+/g, '')
+    const spaced = bare.replace(/^([A-Za-z]+)(\d.*)$/, '$1 $2')
+    events = await prisma.notification.findMany({
+      where: {
+        organisationId: orgId,
+        occurredAt: { gte: start, lt: end },
+        alertType: { in: [...GATE_OUT_TYPES, ...GATE_IN_TYPES] },
+        OR: [
+          { vehicleId },
+          { plate: { in: [...new Set([vehicle.registrationPlate, bare, spaced])], mode: 'insensitive' } },
+        ],
+      },
+      select: { alertType: true, occurredAt: true },
+    })
+  } catch (err) {
+    logger.warn({ err, orgId, vehicleId }, 'unit driver days: the gate log could not be read')
+  }
+
+  const counts = dayCounts(spans, events, days)
+  const out = driverDays(spans, operators, days).map((d) => ({ ...d, ...counts.get(d.day) }))
   return {
     vehicleId, plate: vehicle.registrationPlate, from: days[0]!, to: days[days.length - 1]!,
     days: out, coveredDays: out.filter((d) => d.drivers.length > 0).length, workPlansOk,
