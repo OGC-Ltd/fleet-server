@@ -46,6 +46,25 @@ export const fuelCostQuerySchema = deliveriesQuerySchema.extend({
 
 /** Fleet days, inclusive, at most 31 of them — see driver-score.service. */
 const fleetDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD')
+
+/** Longest period the Drivers page's Analytics tab may ask for. */
+export const DRIVERS_PERIOD_MAX_DAYS = 366
+
+/**
+ * The Drivers overview: the trailing `days` window as before, or a period of
+ * fleet days, `from` and `to` inclusive (operator, 2026-12-23: "on the
+ * analytics we need also to filter by period").
+ */
+export const driversOverviewQuerySchema = z.object({
+  days: z.coerce.number().int().min(1).max(365).default(30),
+  from: fleetDay.optional(),
+  to:   fleetDay.optional(),
+})
+  .refine(q => (q.from == null) === (q.to == null), { message: 'Give both from and to, or neither' })
+  .refine(q => !q.from || !q.to || q.from <= q.to, { message: 'from must not be after to' })
+  .refine(q => !q.from || !q.to
+    || (Date.parse(`${q.to}T00:00:00Z`) - Date.parse(`${q.from}T00:00:00Z`)) / 86_400_000 + 1 <= DRIVERS_PERIOD_MAX_DAYS,
+  { message: `Pick ${DRIVERS_PERIOD_MAX_DAYS} days or fewer` })
 const driverScoresRange = z.object({ from: fleetDay, to: fleetDay })
 export const driverScoresQuerySchema = driverScoresRange
   .refine(q => q.from <= q.to, { message: 'from must not be after to' })
@@ -65,5 +84,6 @@ export type AnalyticsRange  = z.infer<typeof analyticsRangeSchema>
 export type SpeedingQuery   = z.infer<typeof speedingQuerySchema>
 export type DeliveriesQuery = z.infer<typeof deliveriesQuerySchema>
 export type FuelCostQuery   = z.infer<typeof fuelCostQuerySchema>
+export type DriversOverviewQuery = z.infer<typeof driversOverviewQuerySchema>
 export type DriverScoresQuery = z.infer<typeof driverScoresQuerySchema>
 export type DriverScoresPdfQuery = z.infer<typeof driverScoresPdfQuerySchema>

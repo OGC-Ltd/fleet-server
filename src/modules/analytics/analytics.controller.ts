@@ -13,7 +13,7 @@ import { getDriversOverview, DEFAULT_DRIVER_WINDOW_DAYS } from './drivers-overvi
 import { getDeliveriesAnalytics } from './deliveries.cache.js'
 import { getFuelConsumption } from './fuel-cost.cache.js'
 import { priceFuelConsumption } from './fuel-pricing.js'
-import type { AnalyticsRange, SpeedingQuery, DeliveriesQuery, FuelCostQuery, DriverScoresQuery, DriverScoresPdfQuery } from './analytics.schema.js'
+import type { AnalyticsRange, SpeedingQuery, DeliveriesQuery, DriversOverviewQuery, FuelCostQuery, DriverScoresQuery, DriverScoresPdfQuery } from './analytics.schema.js'
 import { getDriverScorecard } from '../driver-score/driver-score.service.js'
 import { renderScorecardPdf, scorecardFileName } from '../driver-score/driver-score.pdf.js'
 import { NotFoundError } from '../../core/errors/errors.js'
@@ -290,8 +290,8 @@ export const driversList: RequestHandler = async (req, res, next) => {
 
 export const driversOverview: RequestHandler = async (req, res, next) => {
   try {
-    const q = req.query as unknown as DeliveriesQuery
-    const data = await getDriversOverview(p(req, 'orgId'), q.days)
+    const q = req.query as unknown as DriversOverviewQuery
+    const data = await getDriversOverview(p(req, 'orgId'), q.days, q.from && q.to ? { from: q.from, to: q.to } : null)
     sendSuccess(res, data)
   } catch (err) { next(err) }
 }

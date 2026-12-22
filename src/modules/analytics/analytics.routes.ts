@@ -2,7 +2,7 @@ import { Router } from 'express'
 import { authenticate, requireOrgAccess } from '../../middleware/auth.js'
 import { requirePermission } from '../../middleware/authorize.js'
 import { validateQuery } from '../../middleware/validate.js'
-import { analyticsRangeSchema, speedingQuerySchema, deliveriesQuerySchema, fuelCostQuerySchema, driverScoresQuerySchema, driverScoresPdfQuerySchema } from './analytics.schema.js'
+import { analyticsRangeSchema, speedingQuerySchema, deliveriesQuerySchema, driversOverviewQuerySchema, fuelCostQuerySchema, driverScoresQuerySchema, driverScoresPdfQuerySchema } from './analytics.schema.js'
 import * as ctrl from './analytics.controller.js'
 
 const router = Router({ mergeParams: true })
@@ -14,7 +14,7 @@ router.get('/deliveries', requirePermission('analytics:read'),           validat
 router.get('/drivers', requirePermission('driver:read'),              ctrl.driversList)
 // Batched roster + per-driver details in one response — must be registered
 // before the :driverId route or "overview" would be parsed as a driver id.
-router.get('/drivers/overview', requirePermission('driver:read'),     validateQuery(deliveriesQuerySchema), ctrl.driversOverview)
+router.get('/drivers/overview', requirePermission('driver:read'),     validateQuery(driversOverviewQuerySchema), ctrl.driversOverview)
 // Speed and safety points per driver-day, from the driver pay proposal.
 router.get('/driver-scores', requirePermission('driver:read'),        validateQuery(driverScoresQuerySchema), ctrl.driverScores)
 // The scorecard as a PDF, for one, several (?drivers=id,id) or all drivers.
