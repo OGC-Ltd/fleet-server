@@ -225,6 +225,53 @@ const frame = async (pos: { lat: number; lng: number }) => {
 }
 
 describe('trackYardArrival', () => {
+  // The trip's departure is already on record unless a test says otherwise.
+  beforeEach(() => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ;(prismaMock.notification.findUnique as any).mockResolvedValue({ id: 'n_yd' })
+  })
+
+  it('does not call the way out a return: signed out, not yet seen leaving (KDL 249X, 21 Dec)', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ;(prismaMock.notification.findUnique as any).mockResolvedValue(null)
+    await frame(FAR)         // seed: deep in the yard, or on the road, after the sign-out
+    await frame(AT_GATE)     // at the gate on the way out
+    expect(published().filter(c => c[0]!['alertType'] === 'MOVEMENT_ENTRY')).toHaveLength(0)
+    expect(prismaMock.notification.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { feedId: 'yd-dsp_1' } }))
+
+    await frame(CLEAR)       // clears the band: now the departure is announced
+    const exits = published().filter(c => c[0]!['alertType'] === 'MOVEMENT_EXIT')
+    expect(exits).toHaveLength(1)
+    expect(exits[0]![0]['text']).toContain('cleared the gate to kwoyo u k')
+  })
+
+  it('counts the return once the departure is on record', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ;(prismaMock.notification.findUnique as any).mockResolvedValue(null)
+    await frame(FAR)
+    await frame(AT_GATE)     // way out
+    await frame(FAR)         // departure announced on the way past
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ;(prismaMock.notification.findUnique as any).mockResolvedValue({ id: 'n_yd' })
+    await frame(AT_GATE)     // back from the trip
+    expect(published().filter(c => c[0]!['alertType'] === 'MOVEMENT_ENTRY')).toHaveLength(1)
+  })
+
+  it('does not re-announce a departure already on record after a restart', async () => {
+    await frame(FAR)
+    await frame(AT_GATE)     // the return
+    await frame(CLEAR)       // into the yard past the band: not "cleared the gate" again
+    expect(published().filter(c => c[0]!['alertType'] === 'MOVEMENT_EXIT')).toHaveLength(0)
+  })
+
+  it('keeps the old rule when the record cannot be read', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ;(prismaMock.notification.findUnique as any).mockRejectedValue(new Error('db down'))
+    await frame(FAR)
+    await frame(AT_GATE)
+    expect(published().filter(c => c[0]!['alertType'] === 'MOVEMENT_ENTRY')).toHaveLength(1)
+  })
+
   it('says nothing on the first frame, even sitting at the gate', async () => {
     // A restart must not narrate an arrival for every unit already parked up.
     await frame(AT_GATE)
