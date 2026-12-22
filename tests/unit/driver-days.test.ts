@@ -1,0 +1,68 @@
+import { describe, it, expect, vi } from 'vitest'
+
+vi.mock('../../src/lib/prisma.js')
+vi.mock('../../src/modules/planner/work-plans.service.js', () => ({ factoryOperatorsFor: vi.fn() }))
+
+import { dayKeysBetween, periodDays, driverDays, MAX_DAYS, type HeldSpan } from '../../src/modules/vehicles/driver-days.js'
+
+const at = (s: string) => new Date(s)
+const span = (o: Partial<HeldSpan>): HeldSpan => ({
+  userId: 'u1', name: 'Amina Otieno', phone: null, employeeId: null,
+  assignedAt: at('2026-12-01T05:00:00+03:00'), unassignedAt: null, returnedAt: null, notes: null, ...o,
+})
+const NOW = at('2026-12-10T12:00:00+03:00')
+
+describe('periodDays', () => {
+  it('lists every day, both ends included, and stops at today', () => {
+    expect(dayKeysBetween('2026-11-29', '2026-12-02')).toEqual(['2026-11-29', '2026-11-30', '2026-12-01', '2026-12-02'])
+    expect(periodDays('2026-12-08', '2026-12-31', NOW)).toEqual(['2026-12-08', '2026-12-09', '2026-12-10'])
+  })
+  it('refuses a bad, reversed, future or too-long period', () => {
+    expect(() => periodDays('8 Dec', '2026-12-09', NOW)).toThrow(/YYYY-MM-DD/)
+    expect(() => periodDays('2026-12-09', '2026-12-08', NOW)).toThrow(/ends before/)
+    expect(() => periodDays('2026-12-20', '2026-12-25', NOW)).toThrow(/future/)
+    expect(() => periodDays('2026-01-01', '2026-12-10', NOW)).toThrow(String(MAX_DAYS))
+  })
+})
+
+describe('driverDays', () => {
+  it('gives every day a row, a gap included, and clips spans to the EAT day', () => {
+    const out = driverDays([
+      span({ userId: 'u1', name: 'Amina', assignedAt: at('2026-12-01T18:00:00+03:00'), unassignedAt: at('2026-12-02T09:00:00+03:00'), notes: 'controltech:dispatch:1', returnedAt: at('2026-12-01T23:00:00+03:00') }),
+      span({ userId: 'u2', name: 'Brian', assignedAt: at('2026-12-02T09:00:00+03:00'), unassignedAt: at('2026-12-02T20:00:00+03:00'), notes: 'controltech:dispatch:2' }),
+    ], [], ['2026-12-01', '2026-12-02', '2026-12-03'], NOW)
+    expect(out.map((d) => [d.day, d.drivers.map((x) => x.name)])).toEqual([
+      ['2026-12-01', ['Amina']], ['2026-12-02', ['Amina', 'Brian']], ['2026-12-03', []],
+    ])
+    const d1 = out[0]!.drivers[0]!
+    expect(d1.source).toBe('run')
+    expect(d1.from).toBe('2026-12-01T15:00:00.000Z')
+    expect(d1.to).toBe('2026-12-01T21:00:00.000Z') // EAT midnight
+    expect(d1.returnedAt).toBe('2026-12-01T20:00:00.000Z')
+    expect(out[1]!.drivers[0]!.to).toBe('2026-12-02T06:00:00.000Z')
+  })
+
+  it('keeps an open posting on every day up to now, and marks it open', () => {
+    const out = driverDays([span({})], [], ['2026-12-09', '2026-12-10'], NOW)
+    expect(out.every((d) => d.drivers.length === 1 && d.drivers[0]!.source === 'posting')).toBe(true)
+    expect(out[1]!.drivers[0]!.open).toBe(true)
+    expect(out[1]!.drivers[0]!.to).toBe(NOW.toISOString())
+  })
+
+  it('joins back-to-back runs of the same driver within a day', () => {
+    const out = driverDays([
+      span({ assignedAt: at('2026-12-05T06:00:00+03:00'), unassignedAt: at('2026-12-05T12:00:00+03:00'), notes: 'controltech:dispatch:1' }),
+      span({ assignedAt: at('2026-12-05T12:00:00+03:00'), unassignedAt: at('2026-12-05T18:00:00+03:00'), notes: 'controltech:dispatch:2' }),
+    ], [], ['2026-12-05'], NOW)
+    expect(out[0]!.drivers).toHaveLength(1)
+    expect(out[0]!.drivers[0]!.to).toBe('2026-12-05T15:00:00.000Z')
+  })
+
+  it('adds the FactorySuite operators planned on the machine that day', () => {
+    const out = driverDays([], [
+      { day: '2026-12-05', name: 'EMMANUEL MTULO', role: 'EXCAVATOR OPERATOR', shiftStart: '06:00', plannedHours: 8, activity: 'Loading', seat: 1 },
+      { day: '2026-12-06', name: 'JUMA', role: null, shiftStart: null, plannedHours: null, activity: 'Haul', seat: 1 },
+    ], ['2026-12-05'], NOW)
+    expect(out[0]!.drivers).toEqual([{ name: 'EMMANUEL MTULO', source: 'work-plan', role: 'EXCAVATOR OPERATOR', shiftStart: '06:00', plannedHours: 8, activity: 'Loading' }])
+  })
+})

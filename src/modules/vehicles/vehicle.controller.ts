@@ -4,6 +4,7 @@ import * as service from './vehicle.service.js'
 import { getVehicleBrief } from './vehicle-brief.js'
 import { getVehicleInsight } from './vehicle-insight.js'
 import { getTrackerCoverage } from './tracker-coverage.service.js'
+import { unitDriverDays } from './driver-days.js'
 import type { CreateGroupDto, UpdateGroupDto, CreateVehicleDto, UpdateVehicleDto, CreateAssignmentDto, ListQuery } from './vehicle.schema.js'
 
 const p = (req: Parameters<RequestHandler>[0], key: string) => req.params[key] as string
@@ -78,6 +79,14 @@ export const listAssignments: RequestHandler = async (req, res, next) => {
     const activeOnly = req.query['active'] === 'true'
     const data = await service.listAssignments(p(req, 'orgId'), p(req, 'vehicleId'), activeOnly)
     sendSuccess(res, data)
+  } catch (err) { next(err) }
+}
+
+// GET /organisations/:orgId/vehicles/:vehicleId/driver-days?from=YYYY-MM-DD&to=YYYY-MM-DD
+// The unit's driver on each day of the period (driver-days.ts).
+export const driverDays: RequestHandler = async (req, res, next) => {
+  try {
+    sendSuccess(res, await unitDriverDays(p(req, 'orgId'), p(req, 'vehicleId'), req.query['from'], req.query['to']))
   } catch (err) { next(err) }
 }
 
