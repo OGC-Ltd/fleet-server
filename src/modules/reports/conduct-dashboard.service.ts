@@ -65,6 +65,7 @@ import { Prisma } from '../../../generated/prisma/client.js'
 import { NotFoundError } from '../../core/errors/errors.js'
 import { typeHeading, ROAD_PLATE, primeMoverTest, PRIME_MOVERS } from './vehicle-kind.js'
 import { pairedCameraCount } from '../dashcam/dashcam.service.js'
+import { listedGroupOf } from './fleet-groups.js'
 import {
   unitsOf, unitFinder, keyOf, fleetDayKey, DASHCAM_REACH_DAYS, KINDS, KIND_NAMES, type Kind,
 } from './conduct-incidents.js'
@@ -464,10 +465,14 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
     select: { id: true, name: true, registrationPlate: true, vehicleType: true },
   })
   const isPrime = primeMoverTest(org.code)
+  // An organisation that sends its own fleet list (Menengai) is grouped by it,
+  // its unlisted vehicles under Other (operator, 22 Dec 2026); every other by
+  // vehicle type.
+  const listed = listedGroupOf(org.code)
   const groupById = new Map<string, string>()
   const activeByGroup = new Map<string, number>()
   for (const v of vehicles) {
-    const g = groupOf(v, isPrime)
+    const g = listed ? listed(v) : groupOf(v, isPrime)
     groupById.set(v.id, g)
     activeByGroup.set(g, (activeByGroup.get(g) ?? 0) + 1)
   }

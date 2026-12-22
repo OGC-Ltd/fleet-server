@@ -567,6 +567,33 @@ describe("an organisation's own prime-mover list", () => {
   })
 })
 
+describe("Menengai, grouped by its own fleet list (22 Dec 2026)", () => {
+  it('puts a listed vehicle in its group, and an unlisted one in Other', async () => {
+    world({
+      vehicles: [vehicle('KCH 012A', 'TRUCK'), vehicle('KBJ 510J', 'TRACTOR'), vehicle('KDX 131Y', 'TRUCK')],
+      cases: [openCase({ plate: 'KCH 012A' }), openCase({ plate: 'KBJ 510J' })],
+    })
+    ;(prismaMock.organisation.findUnique as any).mockResolvedValue({ id: ORG, code: 'MENENGAI', name: 'Menengai Oil Refineries' })
+    const d = await getConductDashboard(ORG, 7)
+    const byName = Object.fromEntries(d.groups.map((g) => [g.group, g.cases]))
+    expect(byName).toEqual({ Tankers: 1, 'MORL Farm and Equipment': 1, Other: 0 })
+  })
+})
+
+describe('a fleet list: matching a vehicle to its listed unit', () => {
+  it('matches by plate, by a machine\'s short name, and leaves others unlisted', async () => {
+    const { listedGroupOf } = await import('../../src/modules/reports/fleet-groups.js')
+    const of = listedGroupOf('menengai')!
+    const v = (registrationPlate: string | null, name: string) => ({ id: 'v', registrationPlate, name })
+    expect(of(v('KCN 901F', 'CPO - KCN 901F'))).toBe('Tankers')
+    expect(of(v('KCN 901F-CAMERA', 'CPO - KCN 901F-CAMERA'))).toBe('Tankers')
+    expect(of(v(null, 'RAIMDF - FORKLIFT 04'))).toBe('RAI MDF Equipment')
+    expect(of(v(null, 'WLOADER 01'))).toBe('RAI MDF Equipment')
+    expect(of(v('KAA 111A', 'Somebody else'))).toBe('Other')
+    expect(listedGroupOf('SUKARI')).toBeNull()
+  })
+})
+
 describe('handling, as the operator\'s sample reads it (15 Dec 2026)', () => {
   it('measures time to first action, on time within 24 h, and the status matrix per group', async () => {
     world({
