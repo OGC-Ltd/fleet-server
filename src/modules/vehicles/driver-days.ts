@@ -22,6 +22,7 @@ import { UnprocessableError } from '../../core/errors/errors.js'
 import { factoryOperatorsFor } from '../planner/work-plans.service.js'
 import { isRun } from './driver-assignment.js'
 import { getVehicle } from './vehicle.service.js'
+import { dayKmEvidence, pickDayKm } from '../reports/range-reports.service.js'
 
 /** Longest period one request may ask for. */
 export const MAX_DAYS = 92
@@ -78,6 +79,28 @@ export interface DriverDay {
   signIns?:    number | null
   /** Control Tech dispatch and sales runs that started that day. */
   dispatches?: number
+  /** Km of the trips signed out that day (sign-out to sign-in); null when none could be measured. */
+  km?: number | null
+}
+
+/** One trip through the gate: a sign-out and the sign-in that closed it. */
+export interface GateTrip {
+  out: Date
+  /** null: no sign-in before the next sign-out, or still out. */
+  in:  Date | null
+  /** Still out when the log was read (the unit's last trip, no sign-in yet). */
+  open: boolean
+}
+
+export interface TripKm {
+  out:    string
+  in:     string | null
+  open:   boolean
+  /** Km from sign-out to sign-in (to now while still out); null without a sign-in. */
+  km:     number | null
+  source: 'odometer' | 'gps' | null
+  /** Who held the unit at the sign-out. */
+  driver: string | null
 }
 
 /** A gate event of this unit, from the Gate log's own types (gate-log.controller). */
@@ -96,6 +119,55 @@ export const GATE_IN_TYPES = ['MOVEMENT_ENTRY', 'SALE_RETURN'] as const
  * the same five minutes the feed groups by (notifications/movement-window).
  */
 const GATE_SAME_MS = 5 * 60_000
+
+/**
+ * Arrivals this soon after a sign-out may be the unit reaching the gate on its
+ * way OUT: before fleet-server#302 the GPS gate called that an arrival, 39 min
+ * after the office sign-out on KDL 249X (21 Dec), and those lines stay in the log.
+ */
+export const TRIP_SETTLE_MS = 60 * 60_000
+
+/**
+ * Pure: the unit's trips, each sign-out paired with the sign-in that closed it
+ * (operator, 2026-12-23: a sign-in counts only when a sign-out is waiting).
+ *   · Sign-outs within GATE_SAME_MS of each other are one crossing.
+ *   · A sign-in with no open sign-out is not a return: KDM 337M crossed the
+ *     gate a dozen times from 16 to 21 Dec with no sign-out, and each crossing
+ *     read as a sign-in.
+ *   · The first sign-in TRIP_SETTLE_MS or more after the sign-out closes the
+ *     trip; failing one, the last earlier sign-in does (a short trip).
+ * `events` may start before the period (a lookback), so a trip out on 30 Nov
+ * and back on 1 Dec is paired; the caller tallies only the days it shows.
+ */
+export function gateTrips(events: readonly GateEvent[]): GateTrip[] {
+  const outs = new Set<string>(GATE_OUT_TYPES)
+  const ins = new Set<string>(GATE_IN_TYPES)
+  const trips: GateTrip[] = []
+  let cur: GateTrip | null = null
+  let early: Date | null = null
+  let lastOut = -Infinity
+  const close = (at: Date | null) => { if (cur) { cur.in = at; cur.open = false; trips.push(cur) } cur = null; early = null }
+  for (const e of [...events].sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime())) {
+    const type = e.alertType ?? ''
+    const t = e.occurredAt.getTime()
+    if (outs.has(type)) {
+      if (t - lastOut < GATE_SAME_MS) continue
+      lastOut = t
+      if (cur) close(early)
+      cur = { out: e.occurredAt, in: null, open: true }
+      continue
+    }
+    if (!ins.has(type) || !cur) continue
+    if (t - cur.out.getTime() < TRIP_SETTLE_MS) { early = e.occurredAt; continue }
+    close(e.occurredAt)
+  }
+  if (cur) {
+    const last: GateTrip = cur
+    if (early) close(early)
+    else trips.push(last)
+  }
+  return trips
+}
 
 /**
  * Pure: per day, the gate's sign-outs and sign-ins and the runs dispatched
@@ -118,34 +190,12 @@ export function dayCounts(spans: readonly HeldSpan[], events: readonly GateEvent
   }
 
   if (events) {
-    const outs = new Set<string>(GATE_OUT_TYPES)
-    const ins = new Set<string>(GATE_IN_TYPES)
-    let lastOut = -Infinity
-    // The sign-in waiting to be counted: only the LAST one before the next
-    // sign-out counts (operator, 2026-12-22, "correct them"). Before
-    // fleet-server#302 the GPS gate called a signed-out unit reaching the gate
-    // on its way out an arrival (KDL 249X, 21 Dec: four sign-ins for two
-    // trips), and those lines are still in the log; the real return is the
-    // later one. One unit comes back once per time it went out.
-    let pendingIn: Date | null = null
-    const countIn = () => {
-      if (!pendingIn) return
-      const row = out.get(dayOf(pendingIn))
-      if (row) row.signIns! += 1
-      pendingIn = null
+    for (const trip of gateTrips(events)) {
+      const o = out.get(dayOf(trip.out))
+      if (o) o.signOuts! += 1
+      const i = trip.in && out.get(dayOf(trip.in))
+      if (i) i.signIns! += 1
     }
-    for (const e of [...events].sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime())) {
-      const type = e.alertType ?? ''
-      if (ins.has(type)) { pendingIn = e.occurredAt; continue }
-      if (!outs.has(type)) continue
-      const t = e.occurredAt.getTime()
-      if (t - lastOut < GATE_SAME_MS) continue
-      lastOut = t
-      countIn()
-      const row = out.get(dayOf(e.occurredAt))
-      if (row) row.signOuts! += 1
-    }
-    countIn()
   }
   return out
 }
@@ -225,6 +275,55 @@ export interface UnitDriverDays {
   coveredDays: number
   /** null: the organisation has no FactorySuite work plans; false: they could not be read. */
   workPlansOk: boolean | null
+  /** Trips signed out or back in within the period, oldest first; null when the gate log could not be read. */
+  trips: TripKm[] | null
+}
+
+/** Most trips one request measures; a unit does a few a day. */
+const MAX_TRIPS = 200
+
+/** Pure: who held the unit at that moment (the latest span covering it). */
+export function holderAt(spans: readonly HeldSpan[], at: Date): string | null {
+  let who: HeldSpan | null = null
+  for (const s of spans) {
+    if (s.assignedAt <= at && (!s.unassignedAt || s.unassignedAt > at)) who = s
+  }
+  return who ? who.name?.trim() || 'Unnamed driver' : null
+}
+
+/**
+ * Km of each trip touching the period, from sign-out to sign-in (to now while
+ * still out), on the odometer where the tracker sends one and the GPS sum
+ * otherwise (range-reports pickDayKm). A trip with no sign-in has no km.
+ */
+async function tripKms(vehicleId: string, trips: GateTrip[], spans: readonly HeldSpan[], start: Date, end: Date): Promise<TripKm[]> {
+  const shown = trips
+    .filter((t) => (t.out >= start && t.out < end) || (t.in && t.in >= start && t.in < end))
+    .slice(-MAX_TRIPS)
+  const now = new Date()
+  const out: TripKm[] = shown.map((t) => ({
+    out: t.out.toISOString(), in: t.in?.toISOString() ?? null, open: t.open,
+    km: null, source: null, driver: holderAt(spans, t.out),
+  }))
+  let next = 0
+  const work = async () => {
+    while (next < shown.length) {
+      const i = next++
+      const t = shown[i]!
+      const until = t.in ?? (t.open ? now : null)
+      if (!until) continue
+      try {
+        const e = (await dayKmEvidence([vehicleId], t.out, until)).get(vehicleId)
+        const pick = e ? pickDayKm(e) : { km: 0, source: 'gps' as const }
+        out[i]!.km = Math.round(pick.km * 10) / 10
+        out[i]!.source = pick.source
+      } catch (err) {
+        logger.warn({ err, vehicleId }, 'unit driver days: a trip\'s km could not be read')
+      }
+    }
+  }
+  await Promise.all([work(), work(), work(), work()])
+  return out
 }
 
 export async function unitDriverDays(orgId: string, vehicleId: string, from: unknown, to: unknown): Promise<UnitDriverDays> {
@@ -276,6 +375,10 @@ export async function unitDriverDays(orgId: string, vehicleId: string, from: unk
   // The unit's gate events, read as the Gate log reads them. FactorySuite's
   // gate lines carry the plate and no vehicle id (notifications/movement-window),
   // so the plate is matched too, with and without its space.
+  // A week before the period, so a trip out before it is paired with its
+  // sign-in inside it; two days after, so a trip out at its end finds its own.
+  const LOOKBACK_MS = 7 * DAY_MS
+  const readTo = new Date(Math.min(end.getTime() + 2 * DAY_MS, Date.now()))
   let events: GateEvent[] | null = null
   try {
     const bare = vehicle.registrationPlate.replace(/\s+/g, '')
@@ -283,7 +386,7 @@ export async function unitDriverDays(orgId: string, vehicleId: string, from: unk
     events = await prisma.notification.findMany({
       where: {
         organisationId: orgId,
-        occurredAt: { gte: start, lt: end },
+        occurredAt: { gte: new Date(start.getTime() - LOOKBACK_MS), lt: readTo },
         alertType: { in: [...GATE_OUT_TYPES, ...GATE_IN_TYPES] },
         OR: [
           { vehicleId },
@@ -297,9 +400,20 @@ export async function unitDriverDays(orgId: string, vehicleId: string, from: unk
   }
 
   const counts = dayCounts(spans, events, days)
-  const out = driverDays(spans, operators, days).map((d) => ({ ...d, ...counts.get(d.day) }))
+  const trips = events ? await tripKms(vehicleId, gateTrips(events), spans, start, end) : null
+  const kmByDay = new Map<string, number>()
+  for (const t of trips ?? []) {
+    if (t.km == null) continue
+    const day = fleetDayKey(new Date(t.out)).toISOString().slice(0, 10)
+    kmByDay.set(day, (kmByDay.get(day) ?? 0) + t.km)
+  }
+  const out = driverDays(spans, operators, days).map((d) => ({
+    ...d, ...counts.get(d.day),
+    km: kmByDay.has(d.day) ? Math.round(kmByDay.get(d.day)! * 10) / 10 : (trips ? 0 : null),
+  }))
   return {
     vehicleId, plate: vehicle.registrationPlate, from: days[0]!, to: days[days.length - 1]!,
     days: out, coveredDays: out.filter((d) => d.drivers.length > 0).length, workPlansOk,
+    trips,
   }
 }

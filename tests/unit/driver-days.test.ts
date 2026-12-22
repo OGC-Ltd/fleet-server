@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from 'vitest'
 vi.mock('../../src/lib/prisma.js')
 vi.mock('../../src/modules/planner/work-plans.service.js', () => ({ factoryOperatorsFor: vi.fn() }))
 
-import { dayKeysBetween, periodDays, driverDays, dayCounts, MAX_DAYS, type HeldSpan } from '../../src/modules/vehicles/driver-days.js'
+import { dayKeysBetween, periodDays, driverDays, dayCounts, gateTrips, holderAt, MAX_DAYS, type HeldSpan } from '../../src/modules/vehicles/driver-days.js'
 
 const at = (s: string) => new Date(s)
 const span = (o: Partial<HeldSpan>): HeldSpan => ({
@@ -110,5 +110,56 @@ describe('dayCounts', () => {
   })
   it('says null, not 0, when the gate log could not be read', () => {
     expect(dayCounts([], null, days).get('2026-12-01')).toEqual({ signOuts: null, signIns: null, dispatches: 0 })
+  })
+})
+
+describe('gateTrips', () => {
+  const e = (alertType: string, t: string) => ({ alertType, occurredAt: at(t) })
+  it('counts no sign-in without a sign-out waiting (KDM 337M, 12 to 21 Dec)', () => {
+    const ev = [
+      e('MOVEMENT_ENTRY', '2026-12-09T05:00:00+03:00'),
+      e('DISPATCH', '2026-12-09T07:00:00+03:00'), e('MOVEMENT_ENTRY', '2026-12-10T22:31:00+03:00'),
+      e('DISPATCH', '2026-12-12T07:00:00+03:00'), e('MOVEMENT_ENTRY', '2026-12-12T22:23:00+03:00'),
+      e('MOVEMENT_ENTRY', '2026-12-16T12:42:00+03:00'), e('MOVEMENT_ENTRY', '2026-12-18T22:01:00+03:00'),
+      e('MOVEMENT_ENTRY', '2026-12-21T18:39:00+03:00'),
+    ]
+    const days = dayKeysBetween('2026-12-01', '2026-12-21')
+    const c = dayCounts([], ev, days)
+    const total = (k: 'signOuts' | 'signIns') => days.reduce((n, d) => n + (c.get(d)![k] ?? 0), 0)
+    expect([total('signOuts'), total('signIns')]).toEqual([2, 2])
+    expect(c.get('2026-12-09')!.signIns).toBe(0)
+    expect(c.get('2026-12-10')!.signIns).toBe(1)
+    expect(c.get('2026-12-21')!.signIns).toBe(0)
+  })
+  it('pairs a trip out before the period with its sign-in inside it', () => {
+    const c = dayCounts([], [
+      e('DISPATCH', '2026-11-30T15:00:00+03:00'), e('MOVEMENT_ENTRY', '2026-12-01T09:00:00+03:00'),
+    ], ['2026-12-01'])
+    expect(c.get('2026-12-01')).toEqual({ signOuts: 0, signIns: 1, dispatches: 0 })
+  })
+  it('keeps a short trip, closed by its last early sign-in', () => {
+    const t = gateTrips([
+      e('DISPATCH', '2026-12-01T08:00:00+03:00'), e('MOVEMENT_ENTRY', '2026-12-01T08:20:00+03:00'),
+      e('MOVEMENT_ENTRY', '2026-12-01T08:45:00+03:00'), e('DISPATCH', '2026-12-01T12:00:00+03:00'),
+    ])
+    expect(t.map((x) => [x.in?.toISOString() ?? null, x.open])).toEqual([
+      ['2026-12-01T05:45:00.000Z', false], [null, true],
+    ])
+  })
+  it('leaves a trip with no sign-in before the next sign-out without one', () => {
+    const t = gateTrips([e('DISPATCH', '2026-12-01T08:00:00+03:00'), e('DISPATCH', '2026-12-02T08:00:00+03:00'), e('MOVEMENT_ENTRY', '2026-12-02T18:00:00+03:00')])
+    expect(t.map((x) => [x.in?.toISOString() ?? null, x.open])).toEqual([[null, false], ['2026-12-02T15:00:00.000Z', false]])
+  })
+})
+
+describe('holderAt', () => {
+  it('names who held the unit at the sign-out', () => {
+    const spans = [
+      span({ name: 'Amina', assignedAt: at('2026-12-01T05:00:00+03:00'), unassignedAt: at('2026-12-02T05:00:00+03:00') }),
+      span({ name: 'Brian', assignedAt: at('2026-12-02T05:00:00+03:00') }),
+    ]
+    expect(holderAt(spans, at('2026-12-01T12:00:00+03:00'))).toBe('Amina')
+    expect(holderAt(spans, at('2026-12-03T12:00:00+03:00'))).toBe('Brian')
+    expect(holderAt(spans, at('2026-11-30T12:00:00+03:00'))).toBeNull()
   })
 })
