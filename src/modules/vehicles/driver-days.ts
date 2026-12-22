@@ -92,7 +92,7 @@ export const GATE_IN_TYPES = ['MOVEMENT_ENTRY', 'SALE_RETURN'] as const
 
 /**
  * One crossing can be written twice (FactorySuite's sign-out and the GPS gate
- * exit, a minute apart), so same-direction events within this window count once,
+ * exit, a minute apart), so sign-outs within this window count once,
  * the same five minutes the feed groups by (notifications/movement-window).
  */
 const GATE_SAME_MS = 5 * 60_000
@@ -120,18 +120,32 @@ export function dayCounts(spans: readonly HeldSpan[], events: readonly GateEvent
   if (events) {
     const outs = new Set<string>(GATE_OUT_TYPES)
     const ins = new Set<string>(GATE_IN_TYPES)
-    const last: Record<'out' | 'in', number> = { out: -Infinity, in: -Infinity }
-    for (const e of [...events].sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime())) {
-      const dir = outs.has(e.alertType ?? '') ? 'out' : ins.has(e.alertType ?? '') ? 'in' : null
-      if (!dir) continue
-      const t = e.occurredAt.getTime()
-      if (t - last[dir] < GATE_SAME_MS) continue
-      last[dir] = t
-      const row = out.get(dayOf(e.occurredAt))
-      if (!row) continue
-      if (dir === 'out') row.signOuts! += 1
-      else row.signIns! += 1
+    let lastOut = -Infinity
+    // The sign-in waiting to be counted: only the LAST one before the next
+    // sign-out counts (operator, 2026-12-22, "correct them"). Before
+    // fleet-server#302 the GPS gate called a signed-out unit reaching the gate
+    // on its way out an arrival (KDL 249X, 21 Dec: four sign-ins for two
+    // trips), and those lines are still in the log; the real return is the
+    // later one. One unit comes back once per time it went out.
+    let pendingIn: Date | null = null
+    const countIn = () => {
+      if (!pendingIn) return
+      const row = out.get(dayOf(pendingIn))
+      if (row) row.signIns! += 1
+      pendingIn = null
     }
+    for (const e of [...events].sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime())) {
+      const type = e.alertType ?? ''
+      if (ins.has(type)) { pendingIn = e.occurredAt; continue }
+      if (!outs.has(type)) continue
+      const t = e.occurredAt.getTime()
+      if (t - lastOut < GATE_SAME_MS) continue
+      lastOut = t
+      countIn()
+      const row = out.get(dayOf(e.occurredAt))
+      if (row) row.signOuts! += 1
+    }
+    countIn()
   }
   return out
 }
