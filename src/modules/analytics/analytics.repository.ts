@@ -1369,7 +1369,7 @@ export async function driversOverview(orgId: string, days: number, period: Drive
       const km = t.mileageKm ?? 0
       totalKm += km; totalKg += kg; totalSeconds += t.durationSeconds ?? 0
 
-      const dayKey = t.beganAt.toISOString().slice(0, 10)
+      const dayKey = fleetDayKey(t.beganAt)
       const day = byDayMap.get(dayKey) ?? { tonnes: 0, mileageKm: 0 }
       day.tonnes += kg / 1000; day.mileageKm += km; byDayMap.set(dayKey, day)
 
@@ -1424,7 +1424,7 @@ export async function driversOverview(orgId: string, days: number, period: Drive
       },
       heaviestLoad: heaviest && {
         tonnes: toTonnes(heaviest.kg),
-        date:   heaviest.date.toISOString().slice(0, 10),
+        date:   fleetDayKey(heaviest.date),
         route:  heaviest.route,
       },
       byDay: [...byDayMap]
@@ -1482,7 +1482,7 @@ export async function driverAnalytics(orgId: string, driverId: string, q: Delive
     const km = t.mileageKm ?? 0
     totalKm += km; totalKg += kg; totalSeconds += t.durationSeconds ?? 0
 
-    const dayKey = t.beganAt.toISOString().slice(0, 10)
+    const dayKey = fleetDayKey(t.beganAt)
     const d = byDayMap.get(dayKey) ?? { tonnes: 0, mileageKm: 0 }
     d.tonnes += kg / 1000; d.mileageKm += km; byDayMap.set(dayKey, d)
 
@@ -1576,7 +1576,7 @@ export async function driverAnalytics(orgId: string, driverId: string, q: Delive
     },
     heaviestLoad: heaviest && {
       tonnes: toTonnes(heaviest.kg),
-      date:   heaviest.date.toISOString().slice(0, 10),
+      date:   fleetDayKey(heaviest.date),
       route:  heaviest.route,
     },
     byDay: [...byDayMap]

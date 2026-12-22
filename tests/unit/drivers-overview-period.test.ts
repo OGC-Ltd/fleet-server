@@ -44,6 +44,12 @@ describe('driversOverview with a period', () => {
     expect(out.details['d1']!.totals.windowDays).toBe(10)
   })
 
+  it('dates each day in EAT, so a trip just after midnight stays in the period', async () => {
+    const out = await driversOverview('org_1', 0, { from: '2026-12-01', to: '2026-12-11' })
+    const days = out.details['d1']!.byDay.map(d => d.day)
+    expect(days).toEqual(['2026-12-01', '2026-12-10', '2026-12-11'])
+  })
+
   it('keeps the whole record without one', async () => {
     const out = await driversOverview('org_1', 90)
     expect(out.period).toBeUndefined()
