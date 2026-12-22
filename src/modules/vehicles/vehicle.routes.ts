@@ -33,6 +33,8 @@ router.patch('/vehicles/:vehicleId', requirePermission('vehicle:update'), requir
 router.delete('/vehicles/:vehicleId', requirePermission('vehicle:delete'), requireVehicleInScope, ctrl.remove)
 
 // Assignments
+// Who held the unit on each day of a period, for the Drivers page.
+router.get('/vehicles/:vehicleId/driver-days', requirePermission('driver:read'), requireVehicleInScope, ctrl.driverDays)
 router.get('/vehicles/:vehicleId/assignments', requirePermission('assignment:read'), requireVehicleInScope, ctrl.listAssignments)
 router.post('/vehicles/:vehicleId/assignments', requirePermission('assignment:create'), requireVehicleInScope, validateBody(createAssignmentSchema), ctrl.createAssignment)
 router.delete('/vehicles/:vehicleId/assignments/:assignmentId', requirePermission('assignment:delete'), requireVehicleInScope, ctrl.endAssignment)
