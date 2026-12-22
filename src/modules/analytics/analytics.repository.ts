@@ -2,7 +2,7 @@
 import { prisma } from '../../lib/prisma.js'
 import { getSimFleetVehicleIds } from '../../lib/sim-fleet.js'
 import { env } from '../../config/env.js'
-import { fleetDayStart } from '../../lib/provider-time.js'
+import { fleetDayStart, fleetDayBounds } from '../../lib/provider-time.js'
 // The SHARED distance measurement, for the day the rollup has not closed
 // yet — machine-operations reaches for the same one, and a second copy is
 // how two cards on one page start disagreeing about how far a fleet went.
@@ -873,8 +873,13 @@ export interface DriverDetail {
   incidents: { thefts: DriverIncident[]; overspeeds: DriverOverspeed[]; harsh: DriverHarsh[] }
 }
 
+/** A period of fleet days, both ends included (YYYY-MM-DD). */
+export interface DriversPeriod { from: string; to: string }
+
 export interface DriversOverview {
   windowDays:  number
+  /** The period asked for, when one was; absent for the trailing window. */
+  period?:     DriversPeriod
   generatedAt: string
   /** Roster with lifetime aggregates, sorted by tonnes ferried (desc). */
   drivers: DriverRosterRow[]
@@ -900,7 +905,20 @@ export interface DriversOverview {
  * — this function is also what the drivers-overview cache warms so requests
  * never wait on the database.
  */
-export async function driversOverview(orgId: string, days: number): Promise<DriversOverview> {
+export async function driversOverview(orgId: string, days: number, period: DriversPeriod | null = null): Promise<DriversOverview> {
+  // A period (operator, 2026-12-23: "on the analytics we need also to filter
+  // by period"): the roster's trips, tonnes, mileage and cases, and every
+  // driver's detail, cover those fleet days and nothing else. The rating and
+  // the conduct status stay on the whole record: they are standing, not
+  // activity, and a quiet month must not clear a suspension.
+  const now = new Date()
+  const pFrom = period ? fleetDayBounds(period.from)?.from ?? null : null
+  const pToRaw = period ? fleetDayBounds(period.to)?.to ?? null : null
+  const pTo = pToRaw && pToRaw > now ? now : pToRaw
+  const inPeriod = (at: Date) => !pFrom || !pTo || (at >= pFrom && at < pTo)
+  const periodDays = period
+    ? Math.round((Date.parse(`${period.to}T00:00:00Z`) - Date.parse(`${period.from}T00:00:00Z`)) / 86_400_000) + 1
+    : days
   // The roster is the org's DRIVER REGISTRY (synced from RaiFactorySuite by
   // sync:drivers), not just whoever happens to be out on a dispatch right now
   // — a driver between dispatches is still on the workforce. Employment
@@ -1299,6 +1317,20 @@ export async function driversOverview(orgId: string, days: number): Promise<Driv
     const vehicleFrom: DriverRosterRow['vehicleFrom'] =
       lastDriven ? 'trip' : posted ? 'assignment' : null
 
+    // What the roster row counts: the whole record, or the period's part of it.
+    const pTrips = period ? dTrips.filter(t => inPeriod(t.beganAt)) : dTrips
+    let pKm = lifetimeKm, pKg = lifetimeKg
+    if (period) {
+      pKm = 0; pKg = 0
+      for (const t of pTrips) { pKm += t.mileageKm ?? 0; pKg += manifestKg(t.cargoManifest) }
+    }
+    const pThefts = period ? dThefts.filter(i => inPeriod(new Date(i.at))) : dThefts
+    const pOverspeeds = period
+      ? (overspeedsByDriver.get(d.id) ?? []).filter(o => inPeriod(new Date(o.at))).length
+      : lifetimeOverspeedAlerts
+    const pAccel = period ? dHarsh.accel.filter(inPeriod).length : dHarsh.accel.length
+    const pBrake = period ? dHarsh.brake.filter(inPeriod).length : dHarsh.brake.length
+
     roster.push({
       id:                d.id,
       fullName:          d.fullName,
@@ -1309,20 +1341,21 @@ export async function driversOverview(orgId: string, days: number): Promise<Driv
       vehicleType:       unit?.vehicleType ?? null,
       rating,
       ratingBand:        ratingResult.band,
-      trips:             dTrips.length,
-      tonnes:            toTonnes(lifetimeKg),
-      mileageKm:         Math.round(lifetimeKm),
-      fuelTheftCases:    dThefts.filter(i => i.countsAgainstDriver).length,
-      overspeedingCases: lifetimeOverspeedAlerts,
-      harshAccelerationCases: dHarsh.accel.length,
-      harshBrakingCases:      dHarsh.brake.length,
+      trips:             pTrips.length,
+      tonnes:            toTonnes(pKg),
+      mileageKm:         Math.round(pKm),
+      fuelTheftCases:    pThefts.filter(i => i.countsAgainstDriver).length,
+      overspeedingCases: pOverspeeds,
+      harshAccelerationCases: pAccel,
+      harshBrakingCases:      pBrake,
     })
 
     // ── Detail: trailing window anchored to the driver's latest trip ──
-    const to = dTrips.length ? dTrips[dTrips.length - 1].beganAt : new Date()
-    const from = new Date(to.getTime() - days * 86_400_000)
-    const windowTrips = dTrips.filter(t => t.beganAt >= from && t.beganAt <= to)
-    const windowThefts = dThefts.filter(i => {
+    // With a period, the detail is the period itself, not anchored to a trip.
+    const to = pTo ?? (dTrips.length ? dTrips[dTrips.length - 1].beganAt : new Date())
+    const from = pFrom ?? new Date(to.getTime() - days * 86_400_000)
+    const windowTrips = period ? pTrips : dTrips.filter(t => t.beganAt >= from && t.beganAt <= to)
+    const windowThefts = period ? pThefts : dThefts.filter(i => {
       const at = new Date(i.at)
       return at >= from && at <= to
     })
@@ -1353,7 +1386,7 @@ export async function driversOverview(orgId: string, days: number): Promise<Driv
     // and the rating use, so the headline matches the case list under it.
     // Up to NOW, not to the latest trip: an incident captured on their
     // posted unit after their last recorded trip is still theirs to answer.
-    const inWindow = (at: Date) => at >= from
+    const inWindow = (at: Date) => (period ? inPeriod(at) : at >= from)
     const windowOverspeeds = (overspeedsByDriver.get(d.id) ?? []).filter(o => inWindow(new Date(o.at)))
     const overspeedingCases = windowOverspeeds.length
 
@@ -1379,7 +1412,7 @@ export async function driversOverview(orgId: string, days: number): Promise<Driv
         overspeedingCases,
         harshAccelerationCases: dHarsh.accel.filter(inWindow).length,
         harshBrakingCases:      dHarsh.brake.filter(inWindow).length,
-        windowDays:        days,
+        windowDays:        periodDays,
       },
       // The cases behind the two counts, newest first. Scoped to the same
       // window the counts use, so a card cannot list five events under a
@@ -1401,7 +1434,7 @@ export async function driversOverview(orgId: string, days: number): Promise<Driv
   }
 
   roster.sort((a, b) => b.tonnes - a.tonnes)
-  return { windowDays: days, generatedAt: new Date().toISOString(), drivers: roster, details }
+  return { windowDays: periodDays, ...(period ? { period } : {}), generatedAt: new Date().toISOString(), drivers: roster, details }
 }
 
 /**
