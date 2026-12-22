@@ -91,6 +91,23 @@ describe('dayCounts', () => {
     expect(c.get('2026-12-01')).toEqual({ signOuts: 2, signIns: 1, dispatches: 0 })
     expect(c.get('2026-12-02')).toEqual({ signOuts: 0, signIns: 1, dispatches: 0 })
   })
+  it('counts one sign-in between two sign-outs, the last one (KDL 249X, 21 Dec)', () => {
+    const e = (alertType: string, t: string) => ({ alertType, occurredAt: at(`2026-12-21T${t}:00+03:00`) })
+    const c = dayCounts([], [
+      e('DISPATCH', '08:35'), e('MOVEMENT_ENTRY', '09:14'), e('MOVEMENT_ENTRY', '13:01'),
+      e('DISPATCH', '13:42'), e('MOVEMENT_ENTRY', '14:05'), e('MOVEMENT_ENTRY', '17:39'),
+    ], ['2026-12-21'])
+    expect(c.get('2026-12-21')).toEqual({ signOuts: 2, signIns: 2, dispatches: 0 })
+  })
+  it('puts a trip\'s sign-in on the day it really came back', () => {
+    const e = (alertType: string, t: string) => ({ alertType, occurredAt: at(t) })
+    const c = dayCounts([], [
+      e('DISPATCH', '2026-12-01T20:00:00+03:00'), e('MOVEMENT_ENTRY', '2026-12-01T20:30:00+03:00'),
+      e('MOVEMENT_ENTRY', '2026-12-02T06:00:00+03:00'),
+    ], days)
+    expect(c.get('2026-12-01')).toEqual({ signOuts: 1, signIns: 0, dispatches: 0 })
+    expect(c.get('2026-12-02')).toEqual({ signOuts: 0, signIns: 1, dispatches: 0 })
+  })
   it('says null, not 0, when the gate log could not be read', () => {
     expect(dayCounts([], null, days).get('2026-12-01')).toEqual({ signOuts: null, signIns: null, dispatches: 0 })
   })
