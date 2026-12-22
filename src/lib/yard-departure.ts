@@ -92,6 +92,24 @@ const DEPARTURE_SIGN_OUT_MAX_AGE_MS = 12 * 3_600_000
  */
 const ARRIVAL_SIGN_OUT_MAX_AGE_MS = 72 * 3_600_000
 
+/**
+ * Whether this dispatch's departure is already on record: the `yd-<dispatch>`
+ * line announce() writes. Read from the table, not only from this process's
+ * memory, because a deploy or restart forgets `announcedFor` while the trip is
+ * still out (KDL 249X, 21 Dec: the return at 13:01 was re-announced as
+ * "cleared the gate to OPAPO, 270 minutes after signing out"). Null when the
+ * read failed, so the caller keeps its old behaviour.
+ */
+async function departureOnRecord(dispatchId: string): Promise<boolean | null> {
+  try {
+    const row = await prisma.notification.findUnique({ where: { feedId: `yd-${dispatchId}` }, select: { id: true } })
+    return row != null
+  } catch (err) {
+    logger.warn({ err, dispatchId }, 'Gate: could not read whether the departure was announced')
+    return null
+  }
+}
+
 /** Used when an organisation records a gate but no radius for it. */
 const DEFAULT_GATE_RADIUS_M = 60
 
@@ -356,12 +374,12 @@ export async function trackYardArrival(p: YardDepartureInput): Promise<void> {
     return
   }
   if (fromGate <= geo.gate.radiusM && st.sawAway) {
-    await announceArrival(p)
+    await announceArrival(p, st)
     st.sawAway = false
   }
 }
 
-async function announceArrival(p: YardDepartureInput): Promise<void> {
+async function announceArrival(p: YardDepartureInput, st: VehicleState): Promise<void> {
   const at   = new Date(p.capturedAt)
   const who  = p.driverName ? ` · ${p.driverName}` : ''
 
@@ -371,6 +389,23 @@ async function announceArrival(p: YardDepartureInput): Promise<void> {
     orderBy: { dispatchedAt: 'desc' },
     select:  { id: true, destination: true, dispatchedAt: true },
   })
+
+  // Signed out but not yet seen leaving: this visit to the gate is the way OUT
+  // (operator, 2026-12-22, KDL 249X on 21 Dec: signed out 08:35 and 13:42,
+  // "arrived at the gate … out for 39 min" at 09:14 and "23 min" at 14:05, each
+  // three minutes before the gate's licence check, then gone to OPAPO). The two
+  // circles cannot tell the yard from the road, so an approach from deep inside
+  // the yard read as a return and the day showed four sign-ins for two trips.
+  // The departure rule announces it once the unit clears the band.
+  if (dispatch && st.announcedFor !== dispatch.id
+    && at.getTime() - dispatch.dispatchedAt.getTime() <= DEPARTURE_SIGN_OUT_MAX_AGE_MS) {
+    const onRecord = await departureOnRecord(dispatch.id)
+    if (onRecord === false) {
+      logger.debug({ plate: p.plate, dispatch: dispatch.id }, 'Gate: at the gate on the way out, not an arrival')
+      return
+    }
+    if (onRecord) st.announcedFor = dispatch.id
+  }
   // A dispatch older than any real trip is an unclosed record, not where this
   // unit has been — say neither where from nor how long.
   const current = dispatch && at.getTime() - dispatch.dispatchedAt.getTime() <= ARRIVAL_SIGN_OUT_MAX_AGE_MS
@@ -489,6 +524,13 @@ async function announce(p: YardDepartureInput, st: VehicleState, precision: Prec
   // A dispatch is announced once. Without this the bounded fallback could
   // restate — and blunt — a departure the gate had already reported precisely.
   if (st.announcedFor === dispatch.id) return
+  // Nor after a restart: the line is already there, and announcing it again
+  // would restamp it at the RETURN (KDL 249X, 21 Dec, 13:05).
+  if (await departureOnRecord(dispatch.id)) {
+    st.announcedFor = dispatch.id
+    st.sawGate = false
+    return
+  }
 
   const at   = new Date(p.capturedAt)
   const who  = p.driverName ? ` · ${p.driverName}` : ''
