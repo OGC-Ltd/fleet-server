@@ -25,6 +25,26 @@ describe('a sensor’s value and label', () => {
     expect(sensorValue('io_29', {})).toBeNull()
     expect(sensorValue('([a]+[b])/const2', { a: 1 })).toBeNull()
   })
+  it('reads the bracketed forms Mufindi’s account uses (EX 30, EX 25)', () => {
+    expect(sensorValue('(io_29)/const10', { io_29: 36 })).toBeCloseTo(3.6)
+    expect(sensorValue('( io_29 ) / const10', { io_29: 32 })).toBeCloseTo(3.2)
+    expect(sensorValue('(io_29 + const3)/const10', { io_29: 32 })).toBeCloseTo(3.5)
+    expect(sensorValue('((io_29))/const10', { io_29: 31 })).toBeCloseTo(3.1)
+    expect(sensorValue('(io_622+io_623)/const2', { io_622: 1000, io_623: 1200 })).toBe(1100)
+    expect(sensorValue('io_9-const2*const3', { io_9: 10 })).toBe(4) // * before -
+    expect(sensorValue('pwr_ext', { pwr_ext: 28.39 })).toBe(28.39)
+  })
+  it('still reads nothing it cannot work out', () => {
+    expect(sensorValue('(io_29)/const10', {})).toBeNull()
+    expect(sensorValue('(io_29/const10', { io_29: 32 })).toBeNull()
+    expect(sensorValue('io_29)/const10', { io_29: 32 })).toBeNull()
+    expect(sensorValue('io_29/const0', { io_29: 32 })).toBeNull()
+    expect(sensorValue('(io_622+#io_622)/const2', { io_622: 1000 })).toBeNull()
+    expect(sensorValue('(time-#time)*[25.Engine Hours Coefficient]/const3600', { time: 1 })).toBeNull()
+    expect(sensorValue('io_1:3', { io_1: 8 })).toBeNull()
+    expect(sensorValue('io_29/10', { io_29: 32 })).toBeNull()
+    expect(sensorValue('', {})).toBeNull()
+  })
   it('takes the label at or below the value', () => {
     expect(labelFor(FLS.c, 3)).toBe('Error')
     expect(labelFor(BLE_BATT.c, 3.4)).toBe('Degrading')
@@ -65,6 +85,14 @@ describe('the tracker’s status, by the account’s labels', () => {
     expect(readTrackerStatus(sensors(BLE_BATT), { io_29: 34 }).faults[0]?.reason).toBe('Fuel probe battery: Degrading (3.40 V)')
     expect(readTrackerStatus(sensors(BLE_BATT), { io_29: 36 })).toEqual({ faults: [], ok: ['fuel_probe_battery'] })
     expect(readTrackerStatus(sensors(BLE_BATT), { io_29: 0 })).toEqual({ faults: [], ok: [] })
+  })
+  it('Mufindi EX 30: a bracketed battery formula opens and closes like the plain one', () => {
+    const batt = { ...BLE_BATT, p: '(io_29)/const10' }
+    expect(readTrackerStatus(sensors(batt), { io_29: 32 }).faults).toEqual([{ kind: 'fuel_probe_battery', reason: 'Fuel probe battery: Needs Replacement (3.20 V)', raw: 3.2 }])
+    expect(readTrackerStatus(sensors(batt), { io_29: 33 }).faults[0]?.reason).toBe('Fuel probe battery: Degrading (3.30 V)')
+    expect(readTrackerStatus(sensors(batt), { io_29: 36 })).toEqual({ faults: [], ok: ['fuel_probe_battery'] })
+    // EX 25's offset is read as Wialon reads it: 3.2 V raw shows as 3.5 V, Healthy
+    expect(readTrackerStatus(sensors({ ...BLE_BATT, p: '(io_29 + const3)/const10' }), { io_29: 32 })).toEqual({ faults: [], ok: ['fuel_probe_battery'] })
   })
   it('the variants the account has (2026-11-27): Healthy spelt right, Fls labelled Healthy', () => {
     const batt = { ...BLE_BATT, c: cfg({ 3.2: 'Needs Replacement', 3.3: 'Battery Degrading', 3.5: 'Healthy' }) }

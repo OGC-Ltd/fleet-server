@@ -66,19 +66,63 @@ const FAMILIES: Family[] = [
     words: (l) => `GPS: ${l}` },
 ]
 
-/** A sensor's value from a message: `p`, `p*constN` or `p/constN`. Null for anything else or a missing parameter. */
+/**
+ * A sensor's value from a message, by its Wialon formula: parameters (`io_29`), constants
+ * (`const10`), `+ - * /` and brackets, as in `io_29/const10`, `(io_29)/const10` or
+ * `(io_29 + const3)/const10`. Mufindi's account edited some probe-battery formulas to the bracketed
+ * forms (from 2026-11-27), and the plain-only reader this replaced read those units as having no
+ * battery at all, so their cases could neither open nor close. Null for anything else Wialon allows
+ * (another sensor `[name]`, the previous message `#io_1`, bit operators), for a missing parameter
+ * and for a division by zero. Pure.
+ */
 export function sensorValue(expr: string, params: Record<string, unknown>): number | null {
-  const m = /^\s*([A-Za-z_][\w]*)\s*(?:([*/])\s*const(\d+(?:\.\d+)?))?\s*$/.exec(expr ?? '')
-  if (!m) return null
-  const raw = params[m[1]!]
-  if (typeof raw !== 'number' || !Number.isFinite(raw)) return null
-  const k = m[3] != null ? Number(m[3]) : null
+  const tokens = (expr ?? '').match(/const\d+(?:\.\d+)?|[A-Za-z_]\w*|[-+*/()]|\S/g)
+  if (!tokens?.length) return null
+  let at = 0
+  let operated = false
+  const fail = Symbol('fail')
+  // expr := term (('+'|'-') term)* ; term := factor (('*'|'/') factor)* ; factor := '(' expr ')' | constN | parameter
+  const factor = (): number | typeof fail => {
+    const t = tokens[at++]
+    if (t === '(') {
+      const v = sum()
+      if (v === fail || tokens[at++] !== ')') return fail
+      return v
+    }
+    if (t && /^const\d+(?:\.\d+)?$/.test(t)) return Number(t.slice(5))
+    if (t && /^[A-Za-z_]\w*$/.test(t)) {
+      const raw = params[t]
+      return typeof raw === 'number' && Number.isFinite(raw) ? raw : fail
+    }
+    return fail
+  }
+  const product = (): number | typeof fail => {
+    let v = factor()
+    while (v !== fail && (tokens[at] === '*' || tokens[at] === '/')) {
+      const op = tokens[at++]
+      const r = factor()
+      if (r === fail || (op === '/' && r === 0)) return fail
+      v = op === '*' ? v * r : v / r
+      operated = true
+    }
+    return v
+  }
+  const sum = (): number | typeof fail => {
+    let v = product()
+    while (v !== fail && (tokens[at] === '+' || tokens[at] === '-')) {
+      const op = tokens[at++]
+      const r = product()
+      if (r === fail) return fail
+      v = op === '+' ? v + r : v - r
+      operated = true
+    }
+    return v
+  }
+  const v = sum()
+  if (v === fail || at !== tokens.length || !Number.isFinite(v)) return null
   // Rounded: Wialon sends the probe temperature already scaled (3276.6), and 3276.6 * 10 is
   // 32765.999… in floating point, which would take the label below (Abnormal for Sensor Failed).
-  const round = (v: number) => Math.round(v * 1e6) / 1e6
-  if (m[2] === '*' && k != null) return round(raw * k)
-  if (m[2] === '/' && k) return round(raw / k)
-  return raw
+  return operated ? Math.round(v * 1e6) / 1e6 : v
 }
 
 /** The account's label for a value: the entry with the highest key at or below it. */
