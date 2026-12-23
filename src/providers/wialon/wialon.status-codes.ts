@@ -125,6 +125,11 @@ export function sensorValue(expr: string, params: Record<string, unknown>): numb
   return operated ? Math.round(v * 1e6) / 1e6 : v
 }
 
+/** The message parameters a sensor formula reads (`io_29` in `(io_29 + const3)/const10`), constants left out. Pure. */
+export function rawParamsOf(expr: string): string[] {
+  return ((expr ?? '').match(/const\d+(?:\.\d+)?|[A-Za-z_]\w*/g) ?? []).filter((t) => !/^const\d+(?:\.\d+)?$/.test(t))
+}
+
 /** The account's label for a value: the entry with the highest key at or below it. */
 export function labelFor(config: string | undefined, value: number): string | null {
   if (!config) return null
@@ -191,8 +196,11 @@ export function readTrackerStatus(
       const value = sensorValue(s.p, params)
       if (value == null) continue
       // The battery reads 0 when no probe answers: that is the probe's fault (temperature
-      // "Sensor Not Found"), not a flat battery.
-      if (fam.kind === 'fuel_probe_battery' && value <= 0) continue
+      // "Sensor Not Found"), not a flat battery. Judged on the RAW parameter too: Mufindi's
+      // CTR 07 and EX 25 add an offset, `(io_29 + const3)/const10`, which turned every message
+      // without a battery value into 0.3 V "Needs Replacement" while the messages with one read
+      // 3.6 V (Wialon, 15-23 Dec 2026).
+      if (fam.kind === 'fuel_probe_battery' && (value <= 0 || rawParamsOf(s.p).some((k) => params[k] === 0))) continue
       const label = labelFor(s.c, value)
       if (!label) continue
       if (fam.fault.test(label)) {
