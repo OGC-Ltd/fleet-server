@@ -22,7 +22,6 @@ import { UnprocessableError } from '../../core/errors/errors.js'
 import { factoryOperatorsFor } from '../planner/work-plans.service.js'
 import { isRun } from './driver-assignment.js'
 import { getVehicle } from './vehicle.service.js'
-import { dayKmEvidence, pickDayKm } from '../reports/range-reports.service.js'
 
 /** Longest period one request may ask for. */
 export const MAX_DAYS = 92
@@ -79,7 +78,7 @@ export interface DriverDay {
   signIns?:    number | null
   /** Control Tech dispatch and sales runs that started that day. */
   dispatches?: number
-  /** Km of the trips signed out that day (sign-out to sign-in); null when none could be measured. */
+  /** Km of the dispatch runs opened that day (opening to closing, as Analytics counts it); null when they could not be read. */
   km?: number | null
 }
 
@@ -92,14 +91,15 @@ export interface GateTrip {
   open: boolean
 }
 
+/** One dispatch run: opened (`out`) and closed (`in`, null while open). */
 export interface TripKm {
   out:    string
   in:     string | null
   open:   boolean
-  /** Km from sign-out to sign-in (to now while still out); null without a sign-in. */
+  /** Km from the dispatch opening to its closing (Trip.mileageKm); null while open or not yet measured. */
   km:     number | null
   source: 'odometer' | 'gps' | null
-  /** Who held the unit at the sign-out. */
+  /** The run's driver. */
   driver: string | null
 }
 
@@ -275,7 +275,7 @@ export interface UnitDriverDays {
   coveredDays: number
   /** null: the organisation has no FactorySuite work plans; false: they could not be read. */
   workPlansOk: boolean | null
-  /** Trips signed out or back in within the period, oldest first; null when the gate log could not be read. */
+  /** Dispatch runs opened within the period, oldest first; null when they could not be read. */
   trips: TripKm[] | null
 }
 
@@ -292,38 +292,41 @@ export function holderAt(spans: readonly HeldSpan[], at: Date): string | null {
 }
 
 /**
- * Km of each trip touching the period, from sign-out to sign-in (to now while
- * still out), on the odometer where the tracker sends one and the GPS sum
- * otherwise (range-reports pickDayKm). A trip with no sign-in has no km.
+ * The unit's dispatch runs that started in the period, with the km Analytics
+ * counts for them (operator, 2026-12-23: "use the 390km across all"): the
+ * trip builder's measure from the dispatch opening to its closing
+ * (trip-builder.ts), so the unit's km and the driver's Mileage on Analytics
+ * are one figure. A run still open, or closed and not yet measured, has no km.
  */
-async function tripKms(vehicleId: string, trips: GateTrip[], spans: readonly HeldSpan[], start: Date, end: Date): Promise<TripKm[]> {
-  const shown = trips
-    .filter((t) => (t.out >= start && t.out < end) || (t.in && t.in >= start && t.in < end))
-    .slice(-MAX_TRIPS)
-  const now = new Date()
-  const out: TripKm[] = shown.map((t) => ({
-    out: t.out.toISOString(), in: t.in?.toISOString() ?? null, open: t.open,
-    km: null, source: null, driver: holderAt(spans, t.out),
+async function dispatchTripKms(orgId: string, vehicleId: string, start: Date, end: Date): Promise<TripKm[]> {
+  const [built, runs] = await Promise.all([
+    prisma.trip.findMany({
+      where:   { vehicleId, beganAt: { gte: start, lt: end } },
+      select:  { dispatchId: true, beganAt: true, endedAt: true, mileageKm: true, driver: { select: { fullName: true } } },
+      orderBy: { beganAt: 'asc' },
+      take:    MAX_TRIPS,
+    }),
+    prisma.dispatch.findMany({
+      where:   { organisationId: orgId, vehicleId, dispatchedAt: { gte: start, lt: end } },
+      select:  { id: true, dispatchedAt: true, actualReturnAt: true, driverName: true },
+      orderBy: { dispatchedAt: 'asc' },
+      take:    MAX_TRIPS,
+    }),
+  ])
+  const byDispatch = new Map(built.filter((t) => t.dispatchId).map((t) => [t.dispatchId!, t]))
+  const out: TripKm[] = built.map((t) => ({
+    out: t.beganAt.toISOString(), in: t.endedAt.toISOString(), open: false,
+    km: Math.round(t.mileageKm * 10) / 10, source: 'gps',
+    driver: t.driver?.fullName?.trim() || null,
   }))
-  let next = 0
-  const work = async () => {
-    while (next < shown.length) {
-      const i = next++
-      const t = shown[i]!
-      const until = t.in ?? (t.open ? now : null)
-      if (!until) continue
-      try {
-        const e = (await dayKmEvidence([vehicleId], t.out, until)).get(vehicleId)
-        const pick = e ? pickDayKm(e) : { km: 0, source: 'gps' as const }
-        out[i]!.km = Math.round(pick.km * 10) / 10
-        out[i]!.source = pick.source
-      } catch (err) {
-        logger.warn({ err, vehicleId }, 'unit driver days: a trip\'s km could not be read')
-      }
-    }
+  for (const r of runs) {
+    if (byDispatch.has(r.id)) continue
+    out.push({
+      out: r.dispatchedAt.toISOString(), in: r.actualReturnAt?.toISOString() ?? null, open: !r.actualReturnAt,
+      km: null, source: null, driver: r.driverName?.trim() || null,
+    })
   }
-  await Promise.all([work(), work(), work(), work()])
-  return out
+  return out.sort((x, y) => x.out.localeCompare(y.out)).slice(-MAX_TRIPS)
 }
 
 export async function unitDriverDays(orgId: string, vehicleId: string, from: unknown, to: unknown): Promise<UnitDriverDays> {
@@ -400,7 +403,12 @@ export async function unitDriverDays(orgId: string, vehicleId: string, from: unk
   }
 
   const counts = dayCounts(spans, events, days)
-  const trips = events ? await tripKms(vehicleId, gateTrips(events), spans, start, end) : null
+  let trips: TripKm[] | null = null
+  try {
+    trips = await dispatchTripKms(orgId, vehicleId, start, end)
+  } catch (err) {
+    logger.warn({ err, orgId, vehicleId }, 'unit driver days: the dispatch runs could not be read')
+  }
   const kmByDay = new Map<string, number>()
   for (const t of trips ?? []) {
     if (t.km == null) continue
