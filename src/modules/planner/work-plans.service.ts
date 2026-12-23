@@ -27,6 +27,7 @@ import {
   type RaiFactorySuiteWorkPlanRow,
 } from '../../providers/raifactorysuite/raifactorysuite.client.js'
 import { MACHINE_FACTORY_TO_ORG } from '../../providers/raifactorysuite/raifactorysuite.machine-sync.js'
+import type { RaiFactorySuiteSivRow } from '../../providers/raifactorysuite/raifactorysuite.client.js'
 import { buildMapWorkPlans, foldName, type MapWorkPlans } from './work-plan-match.js'
 import { collapsePlans } from './work-plan-items.js'
 import { buildFactorySupervisors, lineWindow, runKey, type FactorySupervisors, type LineRun } from './factory-supervisors.js'
@@ -43,7 +44,9 @@ import type { RefillTank } from './fuel-refills.js'
 import { Prisma } from '../../../generated/prisma/client.js'
 import { addDays, buildPlanSubmissions, type PlanSubmissions } from './plan-submissions.js'
 import { issueChunks, issueReadFrom, keptIssues, mergeIssues, ISSUE_ROW_LIMIT } from './fuel-issues.js'
-import { buildFactoryOps, dayChunks, requestFrom, FILL_CHUNK_DAYS, OPS_ROW_LIMIT, REQUEST_CHUNK_DAYS, type FactoryOps } from './factory-ops.js'
+import { buildFactoryOps, dayChunks, fillsOver, inTurns, requestFrom, FILL_CHUNK_DAYS, FILL_PARALLEL, OPS_ROW_LIMIT, REQUEST_CHUNK_DAYS, type FactoryOps } from './factory-ops.js'
+import { keepFills, keptFills } from './ops-fills-store.js'
+import { fleetDayOf } from '../dashcam/fleet-day.js'
 import { ServiceUnavailableError } from '../../core/errors/errors.js'
 
 const FACTORY_OF_ORG: Record<string, string> = Object.fromEntries(
@@ -272,9 +275,11 @@ export async function factoryFuelFor(orgId: string, from: string, to: string): P
  * Reports › Operations performance (Mufindi, operator 2026-12-02): the month's
  * pump fill vouchers with the requests they answered, the plan headers and
  * the plans sent on time, planned output, field records and the work
- * locations' fences, and the machine register (factory-ops.ts). The fills and requests are read a week
+ * locations' fences, and the machine register (factory-ops.ts). The fills and requests are read a few days
  * at a time, under the feeds' 1000-row limit; a read that still comes back
- * full is named in `capped`. The vouchers, plans and requests are the report,
+ * full is named in `capped`. The vouchers are read FILL_PARALLEL reads at a
+ * time, and the vouchers of days that are over are kept a week (ops-fills-store.ts).
+ * The vouchers, plans and requests are the report,
  * so their failure is an error; a field feed that fails counts as unknown.
  * Cached like the Fuel page's read and cleared by the same work plan hooks.
  */
@@ -298,16 +303,27 @@ export async function factoryOpsFor(orgId: string, from: string, to: string): Pr
       throw err
     })
     const chunked = <T>(what: string, start: string, read: (a: string, b: string) => Promise<T[]>, days?: number): Promise<T[]> =>
-      Promise.all(dayChunks(start, to, days).map(([a, b]) => inTime(what === 'fills' ? 'pump vouchers' : `fuel ${what}`, read(a, b)).then((rows) => {
+      Promise.all(dayChunks(start, to, days).map(([a, b]) => inTime(`fuel ${what}`, read(a, b)).then((rows) => {
         if (rows.length >= OPS_ROW_LIMIT) capped.push(`${what} ${a} to ${b}`)
         return rows
       }))).then(parts => parts.flat())
+    // The pump vouchers FILL_PARALLEL reads at a time (FactorySuite answers them one after
+    // another), and a read that is over taken from what is kept when it is there.
+    const today = fleetDayOf(Date.now())
+    const fills = inTurns(dayChunks(from, to, FILL_CHUNK_DAYS), FILL_PARALLEL, async ([a, b]) => {
+      const over = fillsOver(b, today)
+      const kept = over ? await keptFills<RaiFactorySuiteSivRow>(factory, a, b) : null
+      const rows = kept ?? await inTime('pump vouchers', client().listSivs(a, b, factory))
+      if (rows.length >= OPS_ROW_LIMIT) capped.push(`fills ${a} to ${b}`)
+      else if (over && !kept) await keepFills(factory, a, b, rows)
+      return rows
+    }).then(parts => parts.flat())
     const soft = <T>(read: Promise<T[]>, what: string): Promise<T[] | null> => read.catch((err: unknown) => {
       logger.warn({ err, factory, from, to }, `FactorySuite ${what} unavailable for the Operations report`)
       return null
     })
     const out = Promise.all([
-      chunked('fills', from, (a, b) => client().listSivs(a, b, factory), FILL_CHUNK_DAYS),
+      fills,
       chunked('requests', requestFrom(from), (a, b) => client().listFuelRequests(a, b, factory), REQUEST_CHUNK_DAYS),
       inTime('work plans', client().listWorkPlans(from, to, factory)),
       soft(client().listFieldRecords('audits', from, to, factory), 'field audits'),

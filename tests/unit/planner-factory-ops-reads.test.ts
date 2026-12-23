@@ -3,14 +3,26 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 // The Operations performance report's FactorySuite read (factoryOpsFor). 9 Dec 2026: FactorySuite
 // sent 1 to 7 Dec's 516 pump vouchers in 19.7 s, the client's 20 s limit cut the read off, and the
 // page said only "An unexpected error occurred". The vouchers are now read two days at a time, and
-// a read FactorySuite does not answer in time is said as such.
+// a read FactorySuite does not answer in time is said as such. 23 Dec 2026: the month's reads all at once
+// each waited behind the rest and ran past 20 s, so they now go three at a time, and reads that are
+// over are kept in Redis.
 const sivDays: Array<[string, string]> = []
 let slow: string | null = null
+let inFlight = 0
+let mostInFlight = 0
+const store = new Map<string, Buffer>()
 const aborted = () => Object.assign(new Error('This operation was aborted'), { name: 'AbortError' })
 vi.mock('../../src/providers/raifactorysuite/raifactorysuite.client.js', () => ({
   RaiFactorySuiteClient: class {
     isConfigured = true
-    async listSivs(a: string, b: string) { sivDays.push([a, b]); if (slow === 'fills') throw aborted(); return [] }
+    async listSivs(a: string, b: string) {
+      sivDays.push([a, b])
+      inFlight++; mostInFlight = Math.max(mostInFlight, inFlight)
+      await new Promise((r) => setTimeout(r, 5))
+      inFlight--
+      if (slow === 'fills') throw aborted()
+      return [{ sivNo: `${a}..${b}` }]
+    }
     async listFuelRequests() { if (slow === 'requests') throw aborted(); return [] }
     async listWorkPlans() { if (slow === 'plans') throw aborted(); return [] }
     async listFieldRecords() { return [] }
@@ -24,10 +36,17 @@ vi.mock('../../src/lib/prisma.js', () => ({
   },
 }))
 
+vi.mock('../../src/lib/redis.js', () => ({
+  getCacheRedis: () => ({
+    getBuffer: async (k: string) => store.get(k) ?? null,
+    set: async (k: string, v: Buffer) => { store.set(k, v); return 'OK' },
+  }),
+}))
+
 const { factoryOpsFor } = await import('../../src/modules/planner/work-plans.service.js')
 
 // Each test its own month: the read is cached by factory, organisation and dates
-beforeEach(() => { sivDays.length = 0; slow = null })
+beforeEach(() => { sivDays.length = 0; slow = null; inFlight = 0; mostInFlight = 0; store.clear() })
 
 describe('factoryOpsFor', () => {
   it('reads the pump vouchers two days at a time', async () => {
@@ -58,5 +77,30 @@ describe('factoryOpsFor', () => {
     await expect(factoryOpsFor('org1', '2026-07-01', '2026-07-31')).rejects.toMatchObject({ statusCode: 503 })
     slow = null
     await expect(factoryOpsFor('org1', '2026-07-01', '2026-07-31')).resolves.toMatchObject({ factory: 'MUFINDI PAPER MILLS' })
+  })
+
+  it('reads at most three voucher reads at a time', async () => {
+    await factoryOpsFor('org1', '2026-06-01', '2026-06-30')
+    expect(sivDays).toHaveLength(15)
+    expect(mostInFlight).toBe(3)
+  })
+
+  it('keeps the vouchers of reads that are over and does not read them again', async () => {
+    await factoryOpsFor('org1', '2026-05-01', '2026-05-04')
+    expect(sivDays).toHaveLength(2)
+    expect([...store.keys()].sort()).toEqual([
+      'ofill:v1:MUFINDI PAPER MILLS:2026-05-01:2026-05-02', 'ofill:v1:MUFINDI PAPER MILLS:2026-05-03:2026-05-04',
+    ])
+    sivDays.length = 0
+    // Another organisation of the factory (its own in-memory entry): nothing read from FactorySuite
+    await factoryOpsFor('org2', '2026-05-01', '2026-05-04')
+    expect(sivDays).toEqual([])
+  })
+
+  it('reads recent days again each time and does not keep them', async () => {
+    const today = new Date(Date.now() + 3 * 3_600_000).toISOString().slice(0, 10)
+    await factoryOpsFor('org3', today, today)
+    expect(sivDays).toEqual([[today, today]])
+    expect(store.size).toBe(0)
   })
 })
