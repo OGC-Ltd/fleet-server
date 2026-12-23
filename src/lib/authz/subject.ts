@@ -33,7 +33,8 @@ import { logger } from '../logger.js'
 import { FLAGGED_ONLY, FULL_ACCESS, WILDCARD, fullAccessRights } from '../permissions.js'
 import { emitAccessChanged } from '../sse.js'
 
-const KEY_PREFIX  = 'authz:v1'
+// v2 (2026-12-23): Workshop-only technicians and ControlTech, so no subject cached before it is read.
+const KEY_PREFIX  = 'authz:v2'
 const EPOCH_KEY   = 'authz:epoch'
 const SUBJECT_TTL = 300      // seconds
 /** How long a process trusts its memo of the epoch before re-reading it. */
@@ -167,7 +168,7 @@ export async function invalidateSubject(userId: string): Promise<void> {
 // ---------------------------------------------------------------------------
 
 async function loadSubject(userId: string): Promise<Subject> {
-  const [memberships, grants, personal] = await Promise.all([
+  const [memberships, grants, personal, groups] = await Promise.all([
     prisma.orgMembership.findMany({
       where:   { userId, revokedAt: null },
       select:  {
@@ -182,6 +183,7 @@ async function loadSubject(userId: string): Promise<Subject> {
         role: {
           select: {
             organisationId: true,
+            slug:           true,
             permissions: { select: { permission: { select: { slug: true } } } },
           },
         },
@@ -191,6 +193,11 @@ async function loadSubject(userId: string): Promise<Subject> {
     prisma.userPermissionGrant.findMany({
       where:  { userId },
       select: { organisationId: true, effect: true, permission: { select: { slug: true } } },
+    }),
+    // The user groups they belong to: ControlTech's members are Workshop-only.
+    prisma.userGroupMembership.findMany({
+      where:  { userId },
+      select: { group: { select: { slug: true } } },
     }),
   ])
 
@@ -251,6 +258,13 @@ async function loadSubject(userId: string): Promise<Subject> {
   // set: a grant can widen what somebody does, never where they reach.
   const isPlatform = platformPermissions.size > 0
   const denied = applyPersonalGrants(personal ?? [], { isPlatform, platformPermissions, orgs })
+
+  // Workshop only: after the personal grants, so no grant in IAM widens it.
+  limitToWorkshop(
+    { platformPermissions, orgs },
+    grants.map(({ role }) => ({ organisationId: role.organisationId, slug: role.slug })),
+    (groups ?? []).map((m) => m.group.slug),
+  )
 
   // Where the person is restricted to flagged units (by role, or by their own
   // grant in IAM since 2026-11-14), the units with an open ControlTech job, read
@@ -341,6 +355,57 @@ export function applyPersonalGrants(
     }
   }
   return denied
+}
+
+/** The role and the user group that see the Workshop page and nothing else (operator, 2026-12-23). */
+export const WORKSHOP_ONLY_ROLE  = 'technician'
+export const WORKSHOP_ONLY_GROUP = 'controltech'
+
+/**
+ * What a Workshop-only person keeps of what they hold: the repair workflow (the Workshop page and
+ * its actions, repairs.routes), security cases on a job where they hold them, the bell and the live
+ * feed's repair notices, and the flagged-units restriction itself. Not `notification:all_events`:
+ * their live feed is repairs only, never operations. Everything else, every right that opens
+ * another page or its data, is dropped.
+ */
+export function workshopOnlyKeeps(slug: string): boolean {
+  return slug.startsWith('repair:')
+    || slug.startsWith('security_case:')
+    || slug === 'notification:read'
+    || slug === 'notification:repair_flags'
+    || slug === 'notification:repair_tickets'
+    || slug === FLAGGED_ONLY
+}
+
+/**
+ * Workshop only (operator, 2026-12-23: "if their only role is technician or [they are] assigned to
+ * controltech then ... they only get to see the workshop page"; someone holding technician AND
+ * another role sees what their roles give them):
+ *
+ *   - a member of the ControlTech group, in every organisation, platform rights included;
+ *   - otherwise, in each organisation where every role they hold there is Technician and they hold
+ *     no platform role.
+ *
+ * Applied after the personal grants, so a right allowed in IAM does not widen it. The holder of the
+ * wildcard is never limited. Pure: changes `into` in place.
+ */
+export function limitToWorkshop(
+  into: { platformPermissions: Set<string>; orgs: Map<string, OrgGrant> },
+  roles: ReadonlyArray<{ organisationId: string | null; slug: string }>,
+  groupSlugs: readonly string[],
+): void {
+  if (into.platformPermissions.has(WILDCARD)) return
+  const keepOnly = (set: Set<string>) => { for (const s of [...set]) if (!workshopOnlyKeeps(s)) set.delete(s) }
+  if (groupSlugs.includes(WORKSHOP_ONLY_GROUP)) {
+    keepOnly(into.platformPermissions)
+    for (const org of into.orgs.values()) keepOnly(org.permissions)
+    return
+  }
+  if (roles.some((r) => r.organisationId === null)) return
+  for (const [orgId, org] of into.orgs) {
+    const here = roles.filter((r) => r.organisationId === orgId)
+    if (here.length && here.every((r) => r.slug === WORKSHOP_ONLY_ROLE)) keepOnly(org.permissions)
+  }
 }
 
 /** The telematics fault categories (repairs.workflow.schema TELEMATICS), restated to keep authz free of the repairs module. */
