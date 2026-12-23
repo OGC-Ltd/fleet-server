@@ -20,7 +20,7 @@ import { logger } from '../../lib/logger.js'
 import { fleetDayBounds, fleetDayKey } from '../../lib/provider-time.js'
 import { UnprocessableError } from '../../core/errors/errors.js'
 import { factoryOperatorsFor } from '../planner/work-plans.service.js'
-import { isRun } from './driver-assignment.js'
+import { coversUntil, isRun } from './driver-assignment.js'
 import { getVehicle } from './vehicle.service.js'
 
 /** Longest period one request may ask for. */
@@ -232,7 +232,9 @@ export function driverDays(spans: readonly HeldSpan[], operators: readonly Plann
     const drivers: DayDriver[] = []
     for (const s of spans) {
       const start = s.assignedAt > b.from ? s.assignedAt : b.from
-      const until = s.unassignedAt ?? now
+      // Ends at the sign-in when it came first (operator, 2026-12-23).
+      const ends = coversUntil(s)
+      const until = ends ?? now
       const end = until < dayEnd ? until : dayEnd
       if (end <= start) continue
       const source = isRun(s.notes) ? 'run' : 'posting'
@@ -240,7 +242,7 @@ export function driverDays(spans: readonly HeldSpan[], operators: readonly Plann
       const back = s.returnedAt && s.returnedAt >= b.from && s.returnedAt < b.to ? s.returnedAt.toISOString() : null
       if (prev) {
         if (end.getTime() > Date.parse(prev.to!)) prev.to = end.toISOString()
-        prev.open = prev.open || (!s.unassignedAt && end.getTime() === dayEnd.getTime())
+        prev.open = prev.open || (!ends && end.getTime() === dayEnd.getTime())
         if (back) prev.returnedAt = back
         continue
       }
@@ -248,7 +250,7 @@ export function driverDays(spans: readonly HeldSpan[], operators: readonly Plann
         name: s.name?.trim() || 'Unnamed driver', source, userId: s.userId,
         phone: s.phone, employeeId: s.employeeId,
         from: start.toISOString(), to: end.toISOString(),
-        open: !s.unassignedAt && end.getTime() === dayEnd.getTime(),
+        open: !ends && end.getTime() === dayEnd.getTime(),
         returnedAt: back,
       })
     }
@@ -286,7 +288,7 @@ const MAX_TRIPS = 200
 export function holderAt(spans: readonly HeldSpan[], at: Date): string | null {
   let who: HeldSpan | null = null
   for (const s of spans) {
-    if (s.assignedAt <= at && (!s.unassignedAt || s.unassignedAt > at)) who = s
+    if (s.assignedAt <= at) { const ends = coversUntil(s); if (!ends || ends > at) who = s }
   }
   return who ? who.name?.trim() || 'Unnamed driver' : null
 }

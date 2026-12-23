@@ -16,7 +16,7 @@ import { vehicleSql } from './vehicle-filter.js'
 // here rather than re-derived on the client: a second copy of that rule would
 // drift from the alerts it is supposed to describe.
 import { announces, CAUSE_NO_FUEL_LEFT } from '../fuel/fuel-theft-classifier.js'
-import { currentAssignmentWhere, dutySpan } from '../vehicles/driver-assignment.js'
+import { currentAssignmentWhere, dutySpan, heldBy } from '../vehicles/driver-assignment.js'
 
 // `NO_FUEL_LEFT` (drains) and `NO_FUEL_ARRIVED` (fillings) are imported rather
 // than declared here. They interpret a `Verdict`, so they live beside it in
@@ -779,8 +779,9 @@ export interface DriverRosterRow {
  * `attributedBy` is on the record because the routes are not equally
  * certain: 'record' means the event itself named the driver, 'trip' the trip
  * running on that vehicle at that instant, 'posting' the driver posted to it
- * then, 'posted' the driver posted to it now, for an event from before anyone
- * was. Nothing currently writes the first, so every case today is inferred —
+ * then. 'posted' (the driver posted to it now, for an event from before anyone
+ * was) is no longer given since 2026-12-23: such an event goes to nobody, and
+ * the type keeps it for saved reports. Nothing currently writes the first, so every case today is inferred —
  * and a card that shows a suspension-relevant count should be able to say so.
  *
  * `verdict` and `confirmed` travel with it rather than being reduced to a
@@ -845,9 +846,9 @@ export interface DriverOverspeed {
   peakKmh:  number
   limitKmh: number
   /** 'record': the incident named the driver (the unit's assigned driver when
-   *  it was captured). 'trip': the trip running at the time. 'posting': the
-   *  driver posted to the unit at the time. 'posted': captured before the unit
-   *  had any driver posted, credited to the one posted to it now. */
+   *  it was captured) and they held it then. 'trip': the trip running at the
+   *  time. 'posting': the driver posted to the unit at the time. 'posted' is no
+   *  longer given (2026-12-23): an event from before any posting goes to nobody. */
   attributedBy: 'record' | 'trip' | 'posting' | 'posted'
   /** An administrator escalated it on the Alerts page. */
   escalated: boolean
@@ -1046,61 +1047,59 @@ export async function driversOverview(orgId: string, days: number, period: Drive
     varr.push(t); tripsByVehicle.set(t.vehicleId, varr)
   }
 
-  // Who was posted to a unit, from the roster drivers' postings: at an
-  // instant, before it, and now. A unit with two drivers posted at once is
+  // Who was posted to a unit at an instant, from the roster drivers'
+  // postings. A unit with two drivers posted at once is
   // ambiguous and answers null.
   const postingsByVehicle = new Map<string, typeof postings>()
   for (const p of postings) {
     const arr = postingsByVehicle.get(p.vehicleId) ?? []
     arr.push(p); postingsByVehicle.set(p.vehicleId, arr)
   }
-  // Charged up to the sign-in: a run's driver keeps the truck until its next
-  // dispatch, but is not on duty while it stands in the yard.
+  // Charged up to the sign-in, where an assignment now ends (vehicles/driver-assignment).
   const postedAt = (vehicleId: string, at: Date): string | null => {
     const on = [...new Set((postingsByVehicle.get(vehicleId) ?? []).map(dutySpan)
       .filter(p => p.assignedAt <= at && (p.unassignedAt == null || p.unassignedAt > at))
       .map(p => p.userId))]
     return on.length === 1 ? on[0] : null
   }
-  const postedBefore = (vehicleId: string, at: Date): boolean =>
-    (postingsByVehicle.get(vehicleId) ?? []).some(p => p.assignedAt <= at)
   const postingsByDriver = new Map<string, typeof postings>()
   for (const p of postings) {
     const arr = postingsByDriver.get(p.userId) ?? []
     arr.push(p); postingsByDriver.set(p.userId, arr)
   }
-  const postedNow = (vehicleId: string): string | null => {
-    const on = [...new Set((postingsByVehicle.get(vehicleId) ?? []).filter(p => p.unassignedAt == null).map(p => p.userId))]
-    return on.length === 1 ? on[0] : null
-  }
+  // A driver an event's own record names counts only if they held the unit
+  // then: from sign-out to sign-in. Until 2026-12-23 the stamp was whoever held
+  // the truck, signed in or not, and it was trusted as it stood (KDM 337M put 21
+  // overspeeds on TOBIAS OUMA OKUMU after its sign-ins; KCS 036B 139 on JOHN
+  // OPIYO OJAL from a stale run). Re-checked here, so the stored rows need no
+  // rewrite.
+  const onDutyAt = (vehicleId: string, userId: string, at: Date): boolean =>
+    heldBy((postingsByVehicle.get(vehicleId) ?? []).map(p => ({ ...p, notes: null })), userId, at)
+  // An event from before the unit had any driver, or after a sign-in, goes to
+  // nobody (operator, 2026-12-23). It used to go to the one driver posted to
+  // the unit now.
 
   /**
    * Fuel events, pinned to whoever had the unit at the time, first match wins:
-   * an explicit `driverId` (nothing writes it yet), the driver of the trip
-   * covering that instant, the roster driver posted to the unit then, and --
-   * for an event from before the unit had any driver posted -- the one driver
-   * posted to it now. The same routes overspeeding takes below.
+   * an explicit `driverId` (nothing writes it yet) when they held the unit
+   * then, the driver of the trip covering that instant, and the roster driver
+   * posted to the unit then. The same routes overspeeding takes below. A case
+   * no route reaches goes to nobody.
    *
    * The postings are what put KCP 145P's four de-escalated siphons on its
    * driver's card (operator, 2026-10-29): the unit has no trips, so the trip
    * route alone left every Menengai fuel case unattributed.
-   *
-   * Only the first three may count against the driver. A case from before
-   * anyone was posted is shown on the card of who holds the unit now, but
-   * conductStatus SUSPENDS at two fuel-theft cases, and that driver was not
-   * there.
    */
   const theftsByDriver = new Map<string, DriverIncident[]>()
   for (const th of thefts) {
-    const hit = th.driverId ? null : (tripsByVehicle.get(th.vehicleId) ?? []).find(t =>
+    const recorded = th.driverId && onDutyAt(th.vehicleId, th.driverId, th.beganAt) ? th.driverId : null
+    const hit = recorded ? null : (tripsByVehicle.get(th.vehicleId) ?? []).find(t =>
       t.driverId && th.beganAt >= t.beganAt && (t.endedAt == null || th.beganAt <= t.endedAt),
     )?.driverId ?? null
-    const posting = th.driverId || hit ? null : postedAt(th.vehicleId, th.beganAt)
-    const posted = th.driverId || hit || posting || postedBefore(th.vehicleId, th.beganAt)
-      ? null : postedNow(th.vehicleId)
-    const driverId = th.driverId ?? hit ?? posting ?? posted
+    const posting = recorded || hit ? null : postedAt(th.vehicleId, th.beganAt)
+    const driverId = recorded ?? hit ?? posting
     if (!driverId) continue
-    const attributedBy = th.driverId ? 'record' : hit ? 'trip' : posting ? 'posting' : 'posted'
+    const attributedBy = recorded ? 'record' : hit ? 'trip' : 'posting'
 
     const arr = theftsByDriver.get(driverId) ?? []
     arr.push({
@@ -1160,7 +1159,7 @@ export async function driversOverview(orgId: string, days: number, period: Drive
       // thefts only. A siphon awaiting review is flagged on the card and
       // counts for nothing until someone escalates it; one cleared as not a
       // theft or a faulty probe never counts.
-      countsAgainstDriver: attributedBy !== 'posted' && th.reviewStatus === 'CONFIRMED_THEFT',
+      countsAgainstDriver: th.reviewStatus === 'CONFIRMED_THEFT',
       review: th.reviewStatus === 'CONFIRMED_THEFT' ? 'confirmed'
         : th.reviewStatus === 'NOT_THEFT' ? 'not_theft'
         : th.reviewStatus === 'PROBE_FAULT' ? 'probe_fault'
@@ -1190,15 +1189,13 @@ export async function driversOverview(orgId: string, days: number, period: Drive
   const overspeedTripsByDriver = new Map<string, Set<TripRow>>()
   const overspeedsByDriver = new Map<string, DriverOverspeed[]>()
   for (const a of speeding) {
-    const named = a.driverId && onRoster.has(a.driverId) ? a.driverId : null
+    const named = a.driverId && onRoster.has(a.driverId) && onDutyAt(a.vehicleId, a.driverId, a.startedAt) ? a.driverId : null
     const hit = (tripsByVehicle.get(a.vehicleId) ?? []).find(t =>
       (named ? t.driverId === named : !!t.driverId)
         && a.startedAt >= t.beganAt && (t.endedAt == null || a.startedAt <= t.endedAt),
     )
     const posting = named || hit?.driverId ? null : postedAt(a.vehicleId, a.startedAt)
-    const posted = named || hit?.driverId || posting || postedBefore(a.vehicleId, a.startedAt)
-      ? null : postedNow(a.vehicleId)
-    const driverId = named ?? hit?.driverId ?? posting ?? posted
+    const driverId = named ?? hit?.driverId ?? posting
     if (!driverId) continue
     if (hit) {
       const set = overspeedTripsByDriver.get(driverId) ?? new Set<TripRow>()
@@ -1212,7 +1209,7 @@ export async function driversOverview(orgId: string, days: number, period: Drive
       route:     hit?.route?.name ?? null,
       peakKmh:   Math.round(a.peakKmh),
       limitKmh:  Math.round(a.limitKmh),
-      attributedBy: named ? 'record' : hit?.driverId ? 'trip' : posting ? 'posting' : 'posted',
+      attributedBy: named ? 'record' : hit?.driverId ? 'trip' : 'posting',
       escalated: a.reviewStatus === 'ESCALATED',
     })
     overspeedsByDriver.set(driverId, arr)
@@ -1239,7 +1236,6 @@ export async function driversOverview(orgId: string, days: number, period: Drive
     )
     const vId = h.vehicleId
     const driverId = hit?.driverId ?? postedAt(vId, h.createdAt)
-      ?? (postedBefore(vId, h.createdAt) ? null : postedNow(vId))
     if (!driverId) continue
     const entry = harshByDriver.get(driverId) ?? { accel: [], brake: [] }
     ;(h.type === 'HARSH_ACCELERATION' ? entry.accel : entry.brake).push(h.createdAt)
@@ -1251,7 +1247,7 @@ export async function driversOverview(orgId: string, days: number, period: Drive
       kind:  h.type === 'HARSH_ACCELERATION' ? 'acceleration' : 'braking',
       plate: h.vehicle?.registrationPlate ?? null,
       route: hit?.route?.name ?? null,
-      attributedBy: hit?.driverId ? 'trip' : postedBefore(vId, h.createdAt) ? 'posting' : 'posted',
+      attributedBy: hit?.driverId ? 'trip' : 'posting',
     })
     harshListByDriver.set(driverId, list)
   }

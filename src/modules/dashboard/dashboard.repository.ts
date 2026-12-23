@@ -66,6 +66,9 @@ export async function findLatestPerVehicle(orgId: string): Promise<FleetRow[]> {
       FROM vehicle_assignments va
       JOIN users u ON u.id = va.user_id
       WHERE va.vehicle_id = v.id AND va.unassigned_at IS NULL
+        -- Signed back in: no driver until the next sign-out (vehicles/driver-assignment).
+        AND (va.returned_at IS NULL OR va.returned_at > now())
+      ORDER BY va.assigned_at DESC
       LIMIT 1
     ) drv ON true
     WHERE v.organisation_id = ${orgId} AND v.is_active = true

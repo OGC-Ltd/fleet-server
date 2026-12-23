@@ -26,20 +26,32 @@ describe('periodDays', () => {
 })
 
 describe('driverDays', () => {
-  it('gives every day a row, a gap included, and clips spans to the EAT day', () => {
+  it('gives every day a row, a gap included, clips spans to the EAT day and ends a run at its sign-in', () => {
     const out = driverDays([
       span({ userId: 'u1', name: 'Amina', assignedAt: at('2026-12-01T18:00:00+03:00'), unassignedAt: at('2026-12-02T09:00:00+03:00'), notes: 'controltech:dispatch:1', returnedAt: at('2026-12-01T23:00:00+03:00') }),
-      span({ userId: 'u2', name: 'Brian', assignedAt: at('2026-12-02T09:00:00+03:00'), unassignedAt: at('2026-12-02T20:00:00+03:00'), notes: 'controltech:dispatch:2' }),
-    ], [], ['2026-12-01', '2026-12-02', '2026-12-03'], NOW)
+      span({ userId: 'u2', name: 'Brian', assignedAt: at('2026-12-02T09:00:00+03:00'), unassignedAt: at('2026-12-03T02:00:00+03:00'), notes: 'controltech:dispatch:2' }),
+    ], [], ['2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04'], NOW)
+    // Amina was signed in at 23:00 on 1 Dec: not on 2 Dec, though her run stayed open until 09:00.
     expect(out.map((d) => [d.day, d.drivers.map((x) => x.name)])).toEqual([
-      ['2026-12-01', ['Amina']], ['2026-12-02', ['Amina', 'Brian']], ['2026-12-03', []],
+      ['2026-12-01', ['Amina']], ['2026-12-02', ['Brian']], ['2026-12-03', ['Brian']], ['2026-12-04', []],
     ])
     const d1 = out[0]!.drivers[0]!
     expect(d1.source).toBe('run')
     expect(d1.from).toBe('2026-12-01T15:00:00.000Z')
-    expect(d1.to).toBe('2026-12-01T21:00:00.000Z') // EAT midnight
+    expect(d1.to).toBe('2026-12-01T20:00:00.000Z') // the sign-in
     expect(d1.returnedAt).toBe('2026-12-01T20:00:00.000Z')
-    expect(out[1]!.drivers[0]!.to).toBe('2026-12-02T06:00:00.000Z')
+    expect(d1.open).toBe(false)
+    expect(out[1]!.drivers[0]!.to).toBe('2026-12-02T21:00:00.000Z') // EAT midnight
+    expect(out[2]!.drivers[0]!.to).toBe('2026-12-02T23:00:00.000Z')
+  })
+
+  it('an open run signed back in is not open, and holds no later day', () => {
+    const out = driverDays([
+      span({ assignedAt: at('2026-12-08T08:00:00+03:00'), notes: 'controltech:dispatch:3', returnedAt: at('2026-12-08T20:00:00+03:00') }),
+    ], [], ['2026-12-08', '2026-12-09'], NOW)
+    expect(out[0]!.drivers[0]!.to).toBe('2026-12-08T17:00:00.000Z')
+    expect(out[0]!.drivers[0]!.open).toBe(false)
+    expect(out[1]!.drivers).toEqual([])
   })
 
   it('keeps an open posting on every day up to now, and marks it open', () => {
@@ -161,5 +173,11 @@ describe('holderAt', () => {
     expect(holderAt(spans, at('2026-12-01T12:00:00+03:00'))).toBe('Amina')
     expect(holderAt(spans, at('2026-12-03T12:00:00+03:00'))).toBe('Brian')
     expect(holderAt(spans, at('2026-11-30T12:00:00+03:00'))).toBeNull()
+  })
+
+  it('names nobody after the sign-in, though the run is still open', () => {
+    const spans = [span({ name: 'Amina', notes: 'controltech:dispatch:1', returnedAt: at('2026-12-01T20:00:00+03:00') })]
+    expect(holderAt(spans, at('2026-12-01T12:00:00+03:00'))).toBe('Amina')
+    expect(holderAt(spans, at('2026-12-02T08:00:00+03:00'))).toBeNull()
   })
 })

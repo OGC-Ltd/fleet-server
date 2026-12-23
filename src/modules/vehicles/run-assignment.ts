@@ -17,6 +17,12 @@
  * has been taken by someone else either way. A cancelled run holds nothing
  * (its span is zero), and cancelling a run gives the truck back to whoever had
  * it before.
+ *
+ * Operator, 2026-12-23: the sign-in now ends who holds the truck (see
+ * vehicles/driver-assignment, coversUntil). The row is still closed here at
+ * the next dispatch, but from its sign-in on it names nobody: a truck back in
+ * the yard reads Unassigned, and its GPS readings and overspeeding carry no
+ * driver.
  */
 import { prisma as defaultPrisma } from '../../lib/prisma.js'
 import type { PrismaClient } from '../../../generated/prisma/client.js'
