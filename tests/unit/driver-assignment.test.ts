@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  assignmentAt, coversUntil, currentAssignmentWhere, dutySpan, isRun,
+  assignmentAt, coversUntil, currentAssignmentWhere, dutySpan, heldBy, isRun,
 } from '../../src/modules/vehicles/driver-assignment.js'
 
 const d = (iso: string) => new Date(iso)
@@ -26,13 +26,17 @@ describe('driver-assignment', () => {
     expect(assignmentAt([roster, last], d('2026-11-20T06:00:00Z'))?.id).toBe('last')
   })
 
-  it('duty ends at the sign-in even while the driver still holds the truck', () => {
+  it('the sign-in ends the assignment: nobody holds the truck in the yard (operator, 2026-12-23)', () => {
     const held = { ...row('held', '2026-11-22T06:00:00Z', null, 'controltech:dispatch:5'), returnedAt: d('2026-11-22T18:00:00Z') }
+    expect(coversUntil(held)).toEqual(d('2026-11-22T18:00:00Z'))
     expect(dutySpan(held).unassignedAt).toEqual(d('2026-11-22T18:00:00Z'))
-    expect(assignmentAt([held], d('2026-11-23T06:00:00Z'))?.id).toBe('held')
-    expect(assignmentAt([dutySpan(held)], d('2026-11-23T06:00:00Z'))).toBeNull()
+    expect(assignmentAt([held], d('2026-11-22T17:59:00Z'))?.id).toBe('held')
+    expect(assignmentAt([held], d('2026-11-23T06:00:00Z'))).toBeNull()
+    // The standing posting covers the truck again once the run is signed in.
+    expect(assignmentAt([roster, held], d('2026-11-23T06:00:00Z'))?.id).toBe('roster')
     // Closed by the next dispatch before any sign-in: that close stands.
     const cut = { ...row('cut', '2026-11-22T06:00:00Z', '2026-11-22T10:00:00Z', 'controltech:dispatch:6'), returnedAt: d('2026-11-22T18:00:00Z') }
+    expect(coversUntil(cut)).toEqual(d('2026-11-22T10:00:00Z'))
     expect(dutySpan(cut).unassignedAt).toEqual(d('2026-11-22T10:00:00Z'))
     // No sign-in: unchanged.
     const roster2 = { ...roster, returnedAt: null }
@@ -55,10 +59,35 @@ describe('driver-assignment', () => {
     expect(assignmentAt([roster], d('2026-10-20T00:00:00Z'))).toBeNull()
   })
 
-  it('the query filter: open, or closing after now', () => {
+  it('the query filter: started, not closed and not signed back in by now', () => {
     const now = d('2026-10-30T00:00:00Z')
     const w = currentAssignmentWhere(now)
     expect(w.assignedAt).toEqual({ lte: now })
-    expect(w.OR).toEqual([{ unassignedAt: null }, { unassignedAt: { gt: now } }])
+    expect(w.AND).toEqual([
+      { OR: [{ unassignedAt: null }, { unassignedAt: { gt: now } }] },
+      { OR: [{ returnedAt: null }, { returnedAt: { gt: now } }] },
+    ])
+  })
+
+  it('a stored driver counts only while they held the truck (KDM 337M, KCS 036B)', () => {
+    const rows = [
+      { ...row('nov13', '2026-11-13T17:53:18Z', '2026-12-09T08:42:39Z', 'controltech:dispatch:7'), userId: 'tobias', returnedAt: d('2026-11-15T17:33:01Z') },
+      { ...row('dec12', '2026-12-12T09:58:14Z', null, 'controltech:dispatch:8'), userId: 'tobias', returnedAt: d('2026-12-12T19:23:41Z') },
+    ]
+    expect(heldBy(rows, 'tobias', d('2026-11-14T08:00:00Z'))).toBe(true)
+    expect(heldBy(rows, 'tobias', d('2026-12-05T10:39:00Z'))).toBe(false)
+    expect(heldBy(rows, 'tobias', d('2026-12-12T15:38:00Z'))).toBe(true)
+    expect(heldBy(rows, 'tobias', d('2026-12-18T12:08:00Z'))).toBe(false)
+    // Named on an event, but never on the truck then (JOHN OPIYO OJAL, KCS 036B, 8-11 Nov).
+    expect(heldBy(rows, 'john', d('2026-11-14T08:00:00Z'))).toBe(false)
+    expect(heldBy([], 'john', d('2026-11-09T08:00:00Z'))).toBe(false)
+  })
+
+  it('KDM 337M: signed in 15 Nov, still open until 9 Dec, holds nobody between', () => {
+    const run = { ...row('nov13', '2026-11-13T17:53:18Z', '2026-12-09T08:42:39Z', 'controltech:dispatch:7'), returnedAt: d('2026-11-15T17:33:01Z') }
+    const dec12 = { ...row('dec12', '2026-12-12T09:58:14Z', null, 'controltech:dispatch:8'), returnedAt: d('2026-12-12T19:23:41Z') }
+    expect(assignmentAt([run, dec12], d('2026-12-05T10:39:00Z'))).toBeNull()   // 5 Dec 13:39 EAT overspeed
+    expect(assignmentAt([run, dec12], d('2026-12-12T15:38:00Z'))?.id).toBe('dec12') // 12 Dec 18:38, on the trip
+    expect(assignmentAt([run, dec12], d('2026-12-18T12:08:00Z'))).toBeNull()   // 18 Dec 15:08
   })
 })

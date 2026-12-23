@@ -1,5 +1,6 @@
 import { prisma } from '../../lib/prisma.js'
 import type { CreateGroupDto, UpdateGroupDto, CreateVehicleDto, UpdateVehicleDto, CreateAssignmentDto, ListQuery } from './vehicle.schema.js'
+import { currentAssignmentWhere } from './driver-assignment.js'
 
 // ── Vehicle Groups ──────────────────────────────────────────────────────────
 
@@ -80,7 +81,8 @@ const WITH_ASSIGNMENT = {
 
 export async function findAssignments(vehicleId: string, activeOnly: boolean) {
   return prisma.vehicleAssignment.findMany({
-    where: { vehicleId, ...(activeOnly ? { unassignedAt: null } : {}) },
+    // Active = holds the vehicle now: not closed and not signed back in (vehicles/driver-assignment).
+    where: { vehicleId, ...(activeOnly ? currentAssignmentWhere() : {}) },
     include: WITH_ASSIGNMENT,
     orderBy: { assignedAt: 'desc' },
   })

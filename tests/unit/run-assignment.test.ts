@@ -58,13 +58,14 @@ const run = (id: string, userId: string | null, start: string, back: string | nu
 const dispatch = (id: string, at: string, status = 'COMPLETED'): Row =>
   ({ id, externalId: id, vehicleId: 'v1', dispatchedAt: d(at), status })
 
-describe('linkRun: a driver keeps the truck until its next dispatch', () => {
-  it('the sign-in is recorded but does not unlink the driver', async () => {
+describe('linkRun: the run stays on record until the next dispatch; the sign-in ends who holds the truck', () => {
+  it('the sign-in is recorded, the row stays open, and nobody holds the truck after it (operator, 2026-12-23)', async () => {
     const { db, rows } = fakeDb([dispatch('1', '2026-11-22T06:00:00Z')])
     await linkRun(run('1', 'ann', '2026-11-22T06:00:00Z', '2026-11-22T18:00:00Z'), db)
     expect(rows).toHaveLength(1)
     expect(rows[0]).toMatchObject({ userId: 'ann', unassignedAt: null, returnedAt: d('2026-11-22T18:00:00Z') })
-    expect(assignmentAt(rows as never[], d('2026-11-23T05:00:00Z'))).toMatchObject({ userId: 'ann' })
+    expect(assignmentAt(rows as never[], d('2026-11-22T17:00:00Z'))).toMatchObject({ userId: 'ann' })
+    expect(assignmentAt(rows as never[], d('2026-11-23T05:00:00Z'))).toBeNull()
   })
 
   it('the next dispatch ends it, at the moment that run starts', async () => {
@@ -104,7 +105,7 @@ describe('linkRun: a driver keeps the truck until its next dispatch', () => {
     expect(rows.find(r => r.userId === 'bob')!.unassignedAt).toBeNull()
   })
 
-  it('a cancelled run holds nothing and gives the truck back', async () => {
+  it('a cancelled run holds nothing and gives the record back, still ending at its sign-in', async () => {
     const { db, rows, dispatches } = fakeDb([dispatch('1', '2026-11-22T06:00:00Z')])
     await linkRun(run('1', 'ann', '2026-11-22T06:00:00Z', '2026-11-22T18:00:00Z'), db)
     dispatches.push(dispatch('2', '2026-11-23T07:00:00Z', 'DISPATCHED'))
@@ -114,6 +115,7 @@ describe('linkRun: a driver keeps the truck until its next dispatch', () => {
     const [ann, bob] = rows
     expect(ann!.unassignedAt).toBeNull()
     expect(bob!.unassignedAt).toEqual(bob!.assignedAt)
-    expect(assignmentAt(rows as never[], d('2026-11-23T09:00:00Z'))).toMatchObject({ userId: 'ann' })
+    expect(assignmentAt(rows as never[], d('2026-11-22T12:00:00Z'))).toMatchObject({ userId: 'ann' })
+    expect(assignmentAt(rows as never[], d('2026-11-23T09:00:00Z'))).toBeNull()
   })
 })
