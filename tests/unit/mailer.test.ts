@@ -80,7 +80,7 @@ describe('sendMail — dormant when unconfigured', () => {
 describe('sendMail — only account access may mail', () => {
   it('sends the allowed templates and refuses every other one before the provider is touched', async () => {
     const client = configured()
-    for (const category of ['invite', 'password-reset', 'password-changed', 'technician-assigned']) {
+    for (const category of ['invite', 'password-reset', 'password-changed', 'technician-assigned', 'sensor-job-done']) {
       await expect(sendMail('a@b.test', 'A', { ...MAIL, category }, client)).resolves.toEqual({ sent: true })
     }
     sendMailSpy.mockClear()

@@ -38,7 +38,7 @@ import {
   investigationUpdateSchema, availabilityQuerySchema, dayQuerySchema, workshopUpdateSchema,
 } from './repairs.workflow.schema.js'
 import { z } from 'zod'
-import { requireWorkableJob } from './repairs.authz.js'
+import { requireVerifier, requireWorkableJob } from './repairs.authz.js'
 import { emitDashboardRepairChanged } from '../../lib/sse.js'
 import { refreshFlaggedScopes } from '../../lib/authz/subject.js'
 
@@ -141,15 +141,17 @@ router.post('/items/:itemId/damage', requirePermissionStrict('repair:resolve'), 
 router.post('/items/:itemId/warranty-void', requirePermissionStrict('repair:resolve'), requireWorkableJob, validateBody(warrantyVoidSchema), wf.voidWarranty)
 router.post('/items/:itemId/warranty-void/clear', requirePermissionStrict('security_case:update'), validateBody(warrantyClearSchema), wf.clearWarranty)
 // The work log opens by stage (repairs.workflow WORK_KINDS_AT): the Control
-// Room logs verification; everything else is the job's technician's.
+// Room logs verification, as does the technician who accepted a job
+// FactorySuite marked done (requireVerifier); everything else is the job's technician's.
 router.post('/items/:itemId/work',
-  requirePermissionStrict((req) => (req.body as { kind?: string } | undefined)?.kind === 'verification' ? 'repair:verify' : 'repair:resolve'),
+  (req, res, next) => (req.body as { kind?: string } | undefined)?.kind === 'verification'
+    ? requireVerifier(req, res, next) : requirePermissionStrict('repair:resolve')(req, res, next),
   validateBody(workEntrySchema), wf.work)
 // An entry is changed only by whoever logged it (repairs.workflow editWork, deleteWork).
 router.post('/items/:itemId/work/:entryId', requirePermissionStrict('repair:read'), validateBody(workEditSchema), wf.editWork)
 router.post('/items/:itemId/work/:entryId/delete', requirePermissionStrict('repair:read'), wf.deleteWork)
 router.post('/items/:itemId/complete', requirePermissionStrict('repair:resolve'), requireWorkableJob, validateBody(completeSchema), wf.complete)
-router.post('/items/:itemId/verify', requirePermissionStrict('repair:verify'), validateBody(verifySchema), wf.verify)
+router.post('/items/:itemId/verify', requireVerifier, validateBody(verifySchema), wf.verify)
 router.post('/items/:itemId/void', requirePermissionStrict('repair:verify'), validateBody(voidSchema), wf.voidJob)
 // Back or forward to any phase by hand: the Control Room that verifies repairs.
 router.post('/items/:itemId/phase', requirePermissionStrict('repair:verify'), validateBody(movePhaseSchema), wf.movePhase)

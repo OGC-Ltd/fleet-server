@@ -137,6 +137,10 @@ export async function providerWebhook(req: Request, res: Response, next: NextFun
       // that something changed, and the feeds are re-read in a moment; the
       // same pass the reconcile loop runs every cycle.
       if (isWorkshopEvent(kind)) {
+        // Field names only, once per event kind: sensorjob.* / sensorcheck.*
+        // bodies have not been seen yet.
+        const keys = newShape(kind, item)
+        if (keys) logger.info({ event: kind, keys }, 'Workshop event: first of its kind since start')
         requestWorkshopSync(kind)
         workshop++
         continue
