@@ -9,7 +9,8 @@
 import { logger } from '../../lib/logger.js'
 import { RaiFactorySuiteClient } from '../../providers/raifactorysuite/raifactorysuite.client.js'
 import { syncBreakdowns, syncJobCards, syncParts, syncRequisitions, type WorkshopSyncReport } from './factorysuite-workshop.sync.js'
-import { syncSensorJobs } from './factorysuite-sensor-jobs.js'
+import { syncSensorChecks, syncSensorJobs, type SensorCheck } from './factorysuite-sensor-jobs.js'
+import type { RaiFactorySuiteSensorJobRow } from '../../providers/raifactorysuite/raifactorysuite.client.js'
 import { MACHINE_FACTORY_TO_ORG } from '../../providers/raifactorysuite/raifactorysuite.machine-sync.js'
 
 const PARTS_EVERY_MS = 60 * 60_000
@@ -49,6 +50,25 @@ async function pass(opts: { silent: boolean; parts?: boolean }): Promise<Worksho
   try {
     await syncRequisitions(await client().listWorkshopRequisitions(), report)
   } catch (err) { logger.warn({ err }, 'FactorySuite workshop: requisitions not read') }
+  // The sensorjob.updated bodies first: they carry FactorySuite's stage and the
+  // day's state, which the list may not. Then the list, the catch-up.
+  // Inside the pass, so a body and the list never write a ticket at once.
+  const bodies = [...pendingJobs.values()]
+  pendingJobs.clear()
+  if (bodies.length) {
+    try {
+      const sj = await syncSensorJobs(bodies, { silent: opts.silent })
+      if (sj.moved || sj.lines) logger.info({ events: bodies.length, ...sj }, 'FactorySuite sensor job events applied')
+    } catch (err) { logger.warn({ err }, 'FactorySuite workshop: sensor job events not applied') }
+  }
+  const checks = [...pendingChecks.values()]
+  pendingChecks.clear()
+  if (checks.length) {
+    try {
+      const sc = await syncSensorChecks(checks, MACHINE_FACTORY_TO_ORG)
+      logger.info(sc, 'FactorySuite sensor checks applied')
+    } catch (err) { logger.warn({ err }, 'FactorySuite workshop: sensor checks not applied') }
+  }
   // Sensor jobs, per factory: the SR- cards FactorySuite works our sensor tickets under.
   for (const factory of Object.keys(MACHINE_FACTORY_TO_ORG)) {
     try {
@@ -90,8 +110,44 @@ export async function runWorkshopSync(opts: { silent: boolean; parts?: boolean }
 
 let timer: NodeJS.Timeout | null = null
 
+/** Bodies of sensorjob.updated / sensorcheck.updated waiting for the next pass, the latest per job or check. */
+const pendingJobs = new Map<string, RaiFactorySuiteSensorJobRow>()
+const pendingChecks = new Map<string, SensorCheck>()
+const PENDING_MAX = 500
+
+const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null)
+
+/** Whose body the card shows: a sensor job's, a sensor check's, or neither. Not sensor.job.card.*: those are the job cards, another shape. */
+export function sensorEventKind(event: string): 'job' | 'check' | null {
+  if (/^(event\.)?sensor\.?job\.(?!card)/.test(event)) return 'job'
+  if (/^(event\.)?sensor\.?check\./.test(event)) return 'check'
+  return null
+}
+
+/** Keep an event's body for the next pass, where it carries what the card shows. */
+export function keepSensorEvent(event: string, body: unknown) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return
+  const o = body as Record<string, unknown>
+  const kind = sensorEventKind(event)
+  if (kind === 'job') {
+    const key = str(o['id']) ?? str(o['ticketNo'])
+    if (key && str(o['ticketNo']) && pendingJobs.size < PENDING_MAX) {
+      pendingJobs.delete(key)
+      pendingJobs.set(key, body as RaiFactorySuiteSensorJobRow)
+    }
+  } else if (kind === 'check') {
+    // Per check and stage: a request and its result arriving together both show.
+    const key = str(o['id']) ? `${str(o['id'])}|${str(o['stage']) ?? ''}` : JSON.stringify(o)
+    if (str(o['machine']) && pendingChecks.size < PENDING_MAX) {
+      pendingChecks.delete(key)
+      pendingChecks.set(key, body as SensorCheck)
+    }
+  }
+}
+
 /** A workshop webhook event arrived: sync in a moment (events come in bursts). */
-export function requestWorkshopSync(event: string) {
+export function requestWorkshopSync(event: string, body?: unknown) {
+  if (body !== undefined) keepSensorEvent(event, body)
   if (event.startsWith('part.')) partsWanted = true
   if (timer) return
   timer = setTimeout(() => {

@@ -135,13 +135,15 @@ export async function providerWebhook(req: Request, res: Response, next: NextFun
 
       // Workshop events: the payload is not trusted for state. It only says
       // that something changed, and the feeds are re-read in a moment; the
-      // same pass the reconcile loop runs every cycle.
+      // same pass the reconcile loop runs every cycle. The exceptions are
+      // sensorjob.* and sensorcheck.*: their bodies carry what the ticket
+      // shows (FactorySuite's stage, the sensor check), so the pass applies
+      // them too.
       if (isWorkshopEvent(kind)) {
-        // Field names only, once per event kind: sensorjob.* / sensorcheck.*
-        // bodies have not been seen yet.
+        // Field names only, once per event kind.
         const keys = newShape(kind, item)
         if (keys) logger.info({ event: kind, keys }, 'Workshop event: first of its kind since start')
-        requestWorkshopSync(kind)
+        requestWorkshopSync(kind, item)
         workshop++
         continue
       }
