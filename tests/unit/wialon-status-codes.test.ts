@@ -3,7 +3,7 @@
  * found on the account (Menengai's BLE set, West Kenya's Fls status).
  */
 import { describe, it, expect } from 'vitest'
-import { labelFor, readTrackerStatus, sensorValue } from '../../src/providers/wialon/wialon.status-codes.js'
+import { labelFor, rawParamsOf, readTrackerStatus, sensorValue } from '../../src/providers/wialon/wialon.status-codes.js'
 import type { WialonSensor } from '../../src/providers/wialon/wialon.sensors.js'
 
 const cfg = (ci: Record<string, string>) => JSON.stringify({ act: 1, ci: Object.fromEntries(Object.entries(ci).map(([k, t]) => [k, { c: 0, t }])) })
@@ -93,6 +93,17 @@ describe('the tracker’s status, by the account’s labels', () => {
     expect(readTrackerStatus(sensors(batt), { io_29: 36 })).toEqual({ faults: [], ok: ['fuel_probe_battery'] })
     // EX 25's offset is read as Wialon reads it: 3.2 V raw shows as 3.5 V, Healthy
     expect(readTrackerStatus(sensors({ ...BLE_BATT, p: '(io_29 + const3)/const10' }), { io_29: 32 })).toEqual({ faults: [], ok: ['fuel_probe_battery'] })
+  })
+  it('Mufindi CTR 07: a message without a battery value is no reading, even through an offset', () => {
+    const batt = { ...BLE_BATT, p: '(io_29 + const3)/const10' }
+    // 0 + 3 / 10 = 0.3 V would read "Needs Replacement": it is no value, not a flat battery
+    expect(readTrackerStatus(sensors(batt), { io_29: 0 })).toEqual({ faults: [], ok: [] })
+    // The messages that carry the battery (Wialon, 20-23 Dec 2026): 36 → 3.9 V, Healthy
+    expect(readTrackerStatus(sensors(batt), { io_29: 36 })).toEqual({ faults: [], ok: ['fuel_probe_battery'] })
+    // A real low battery still opens a case through the offset: 26 → 2.9 V
+    expect(readTrackerStatus(sensors(batt), { io_29: 26 }).faults[0]?.reason).toBe('Fuel probe battery: Needs Replacement (2.90 V)')
+    expect(rawParamsOf('(io_29 + const3)/const10')).toEqual(['io_29'])
+    expect(rawParamsOf('io_25*const10')).toEqual(['io_25'])
   })
   it('the variants the account has (2026-11-27): Healthy spelt right, Fls labelled Healthy', () => {
     const batt = { ...BLE_BATT, c: cfg({ 3.2: 'Needs Replacement', 3.3: 'Battery Degrading', 3.5: 'Healthy' }) }
