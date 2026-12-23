@@ -1,0 +1,292 @@
+/**
+ * FactorySuite's sensor jobs move our sensor tickets (operator, 2026-12-23).
+ *
+ * When ControlTech sends a unit to the workshop, FactorySuite opens a sensor
+ * job card for it (SR-YYYY-NNNN) and works it there: accepted, a workshop day,
+ * arrival, release, done. None of that reached the ticket: those jobs are not
+ * on the workshop job-card feed, and we had not subscribed to their events.
+ * FT 01 (RT-2026-00992, SR-2026-0004) was done in FactorySuite at 13:35 and
+ * still read "Awaiting assessment" here. Isaac (FactorySuite), 2026-12-23:
+ * subscribe to sensorjob.updated and sensorcheck.updated, re-read
+ * GET /sensor-jobs?factoryCode=…, and match each job to the ticket by ticketNo.
+ *
+ * What a job records moves the ticket (agreed with the operator 2026-12-23):
+ *
+ *   accepted, technician   → stays where it is; a trail line
+ *   visit day booked       → booked       (Workshop)
+ *   arrived                → fixing       (Repair)
+ *   released               → a trail line
+ *   done                   → completed    (Verification: the Control Room verifies and closes)
+ *   remarks, parts         → work log lines
+ *
+ * A remote fix with no visit goes from where it is straight to completed. The
+ * ticket only moves FORWARD, and never past completed: closing stays with the
+ * Control Room, as for any job ControlTech completes.
+ *
+ * Idempotent without a table of its own: every step writes a fixed line, and
+ * a line already on the trail (or work log) is not written again. A pass that
+ * reads the same job twice changes nothing.
+ */
+
+import { Prisma } from '../../../generated/prisma/client.js'
+import { logger } from '../../lib/logger.js'
+import { prisma } from '../../lib/prisma.js'
+import { emitDashboardRepairChanged } from '../../lib/sse.js'
+import type { RaiFactorySuiteSensorJobRow } from '../../providers/raifactorysuite/raifactorysuite.client.js'
+import { appendStage, type StageEvent } from './repairs.repository.js'
+import { jobSelect, refOf, tell, type Job } from './repairs.workflow.js'
+import { COMPLETED_PUSH } from './repairs.workflow.notify.js'
+import type { Stage } from './repairs.schema.js'
+
+type Tx = Prisma.TransactionClient
+
+const BY = 'FactorySuite'
+
+/** Forward order for this feed. A step moves the ticket only to a stage later than its own. */
+const ORDER: readonly string[] = [
+  'pending', 'forwarded', 'remote_fix', 'awaiting_assessment', 'booked', 'towing',
+  'field_inspection', 'in_workshop', 'fixing', 'spare_outsourced', 'completed',
+]
+const rank = (stage: string) => ORDER.indexOf(stage)
+
+/** Stages past which nothing here moves the ticket. */
+const SETTLED = new Set(['completed', 'fixed', 'failed', 'void'])
+
+export interface SensorJobStep {
+  /** When it happened; null = when first read. */
+  at: string | null
+  /** The stage it moves the ticket to, or null for a trail line only. */
+  stage: Stage | null
+  /** The trail line. Null = a work-log line only. */
+  trail: string | null
+  /** A work-log line, when the step writes one. */
+  log: { kind: 'repair' | 'note'; text: string } | null
+}
+
+const clean = (v: unknown): string | null => {
+  if (v == null) return null
+  const s = String(v).trim()
+  return s ? s : null
+}
+
+const WEEKDAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const MONTH = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+/** "2026-12-24" → "Thu 24 Dec". Anything else as FactorySuite wrote it. */
+export function dayLabel(v: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(v)
+  if (!m) return v
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12))
+  return `${WEEKDAY[d.getUTCDay()]} ${d.getUTCDate()} ${MONTH[d.getUTCMonth()]}`
+}
+
+/** One remark or part as a line. Their shape is unseen yet, so the usual names, else the raw value. */
+function itemText(v: unknown, names: string[], extra: (o: Record<string, unknown>) => string = () => ''): string | null {
+  if (v == null) return null
+  if (typeof v !== 'object') return clean(v)
+  const o = v as Record<string, unknown>
+  for (const n of names) {
+    const t = clean(o[n])
+    if (t) return t + extra(o)
+  }
+  return clean(JSON.stringify(o))
+}
+const remarkText = (r: unknown) => itemText(r, ['text', 'remark', 'note', 'comment', 'message'], (o) => {
+  const who = clean(o['by'] ?? o['author'] ?? o['user'] ?? o['createdBy'])
+  return who ? ` (${who})` : ''
+})
+const partText = (p: unknown) => itemText(p, ['name', 'partName', 'itemName', 'description', 'item'], (o) => {
+  const q = clean(o['quantity'] ?? o['qty'])
+  return q ? ` × ${q}` : ''
+})
+
+/**
+ * The steps a sensor job has been through, in order. Pure: the job in, the
+ * lines and stages out. The lines are fixed text, so the same job gives the
+ * same lines on every read.
+ */
+export function sensorJobSteps(row: RaiFactorySuiteSensorJobRow): SensorJobStep[] {
+  const card = clean(row.cardNumber)
+  // " (SR-2026-0004)" after a line; nothing before FactorySuite has numbered the card.
+  const tag = card ? ` (${card})` : ''
+  const tech = clean(row.technician)
+  const place = clean(row.place)
+  const steps: SensorJobStep[] = []
+
+  if (tech && row.acceptedAt) {
+    steps.push({ at: row.acceptedAt, stage: null, trail: `Accepted in FactorySuite by ${tech}${tag}`, log: null })
+  }
+  const day = clean(row.visitDay)
+  if (day) {
+    steps.push({ at: null, stage: 'booked', trail: `Workshop day booked in FactorySuite: ${dayLabel(day)}${place ? ` at ${place}` : ''}${tag}`, log: null })
+  }
+  if (row.arrivedAt) {
+    steps.push({ at: row.arrivedAt, stage: 'fixing', trail: `Arrived at the workshop${place ? ` (${place})` : ''}${tag}`, log: null })
+  }
+  if (row.releasedAt) {
+    steps.push({ at: row.releasedAt, stage: null, trail: `Released from the workshop${tag}`, log: null })
+  }
+
+  const parts = (row.parts ?? []).map(partText).filter((t): t is string => !!t)
+  const remarks = (row.remarks ?? []).map(remarkText).filter((t): t is string => !!t)
+
+  const done = !!row.doneAt || clean(row.status)?.toUpperCase() === 'DONE'
+  if (done) {
+    const diagnosis = clean(row.diagnosis)
+    const work = clean(row.workDone)
+    const before = clean(row.readingBefore)
+    const after = clean(row.readingAfter)
+    const reading = before || after ? `Reading ${before ?? '-'} → ${after ?? '-'}` : null
+    const trail = [
+      `Repair done${tech ? ` by ${tech}` : ''} in FactorySuite${tag}`,
+      ...(diagnosis ? [`Diagnosis: ${diagnosis}`] : []),
+      ...(work ? [`Work done: ${work}`] : []),
+      ...(reading ? [reading] : []),
+    ].join(' · ')
+    const log = [
+      `Done${tech ? ` by ${tech}` : ''} in FactorySuite${tag}.`,
+      ...(diagnosis ? [`Diagnosis: ${diagnosis}.`] : []),
+      ...(work ? [`Work done: ${work}.`] : []),
+      ...(reading ? [`${reading}.`] : []),
+      ...(parts.length ? [] : ['No parts.']),
+    ].join(' ')
+    steps.push({ at: row.doneAt, stage: 'completed', trail, log: { kind: 'repair', text: log } })
+  }
+
+  for (const p of parts) steps.push({ at: null, stage: null, trail: null, log: { kind: 'note', text: `Part used${tag}: ${p}` } })
+  for (const r of remarks) steps.push({ at: null, stage: null, trail: null, log: { kind: 'note', text: `FactorySuite remark${tag}: ${r}` } })
+  return steps
+}
+
+/** The stage the steps take a ticket at `current` to: the furthest one ahead of it, else where it is. */
+export function stageAfter(current: string, steps: readonly SensorJobStep[]): string {
+  if (SETTLED.has(current)) return current
+  let to = current
+  for (const s of steps) if (s.stage && rank(s.stage) > rank(to)) to = s.stage
+  return to
+}
+
+export interface SensorJobReport { jobs: number; matched: number; moved: number; lines: number }
+
+interface Applied { job: Job; to: string; moved: boolean; lines: number }
+
+async function apply(tx: Tx, job: Job, row: RaiFactorySuiteSensorJobRow, now: Date): Promise<Applied | null> {
+  const steps = sensorJobSteps(row)
+  const history = Array.isArray(job.stageHistory) ? (job.stageHistory as unknown as StageEvent[]) : []
+  const seen = new Set(history.map((e) => e.note).filter(Boolean))
+  const logged = new Set((await tx.repairWorkEntry.findMany({
+    where: { repairItemId: job.id, byName: BY }, select: { text: true },
+  })).map((e) => e.text))
+
+  // New trail lines, each at the stage the ticket stands at once it is written.
+  let stage = job.stage
+  let trail: unknown = job.stageHistory
+  let lines = 0
+  for (const s of steps) {
+    if (!s.trail || seen.has(s.trail)) continue
+    if (s.stage && !SETTLED.has(stage) && rank(s.stage) > rank(stage)) stage = s.stage
+    trail = appendStage(trail, { stage: stage as Stage, at: s.at ?? now.toISOString(), by: null, byName: BY, note: s.trail })
+    lines++
+  }
+  const to = stageAfter(job.stage, steps)
+  const moved = to !== job.stage
+
+  const data: Prisma.RepairReportItemUncheckedUpdateManyInput = {}
+  if (lines) data.stageHistory = trail as Prisma.InputJsonValue
+  if (moved) {
+    data.stage = to
+    data.stageChangedAt = now
+    if (!job.diagnosis && clean(row.diagnosis)) data.diagnosis = clean(row.diagnosis)
+    if (to === 'completed') {
+      const reading = clean(row.readingBefore) || clean(row.readingAfter)
+        ? `Reading ${clean(row.readingBefore) ?? '-'} → ${clean(row.readingAfter) ?? '-'}` : null
+      Object.assign(data, {
+        completedAt: row.doneAt ? new Date(row.doneAt) : now, completedById: null,
+        // FactorySuite's done is the test: a job ControlTech completes is a pass.
+        testResult: 'pass', testNote: reading,
+        fixNote: clean(row.workDone) ?? clean(row.diagnosis) ?? `Done in FactorySuite (${clean(row.cardNumber) ?? 'sensor job'})`,
+      })
+    }
+  }
+  if (Object.keys(data).length) {
+    // Guarded on the stage it was read at: a move made meanwhile wins, and the next pass tries again.
+    const { count } = await tx.repairReportItem.updateMany({ where: { id: job.id, resolvedAt: null, stage: job.stage }, data })
+    if (!count) return null
+  }
+
+  for (const s of steps) {
+    if (!s.log || logged.has(s.log.text)) continue
+    await tx.repairWorkEntry.create({
+      data: {
+        organisationId: job.organisationId, repairItemId: job.id, byId: null, byName: BY,
+        kind: s.log.kind, text: s.log.text, at: s.at ? new Date(s.at) : now,
+      },
+    })
+    logged.add(s.log.text)
+    lines++
+  }
+  return lines || moved ? { job, to, moved, lines } : null
+}
+
+async function announce(a: Applied, row: RaiFactorySuiteSensorJobRow) {
+  const card = clean(row.cardNumber) ?? 'sensor job'
+  const ref = refOf(a.job, a.to)
+  const lines = [
+    { label: 'Job card', value: card },
+    ...(clean(row.technician) ? [{ label: 'Technician', value: clean(row.technician)! }] : []),
+    ...(clean(row.diagnosis) ? [{ label: 'Diagnosis', value: clean(row.diagnosis)! }] : []),
+    ...(clean(row.workDone) ? [{ label: 'Work done', value: clean(row.workDone)! }] : []),
+  ]
+  if (a.to === 'completed') {
+    await tell(ref, {
+      key: `fs-sensor-completed-${card}`, severity: 'warning', headline: 'Sensor job done in FactorySuite: verify it',
+      text: `done in FactorySuite (${card}), awaiting the Control Room${clean(row.workDone) ? `: ${clean(row.workDone)}` : ''}`,
+      lines, audience: ['channel'], source: 'repair_ticket', push: COMPLETED_PUSH,
+    })
+  } else {
+    await tell(ref, {
+      key: `fs-sensor-${a.to}-${card}`, severity: 'info', headline: 'FactorySuite sensor job progress',
+      text: a.to === 'booked' ? `workshop day booked in FactorySuite (${card})` : `arrived at the workshop (${card})`,
+      lines, audience: ['control_room', 'assignee'],
+    })
+  }
+}
+
+/**
+ * One factory's sensor jobs onto our tickets. Jobs with no ticket of ours are
+ * FactorySuite's own and are left alone; a ticket already closed is not touched.
+ */
+export async function syncSensorJobs(
+  rows: RaiFactorySuiteSensorJobRow[], opts: { silent: boolean; now?: Date },
+  report: SensorJobReport = { jobs: 0, matched: 0, moved: 0, lines: 0 },
+): Promise<SensorJobReport> {
+  const now = opts.now ?? new Date()
+  const ours = rows.filter((r) => /^RT-\d{4}-\d{5}$/.test(r.ticketNo?.trim() ?? ''))
+  report.jobs += rows.length
+  if (!ours.length) return report
+  const jobs = await prisma.repairReportItem.findMany({
+    where: { ticketNo: { in: ours.map((r) => r.ticketNo!.trim()) }, resolvedAt: null },
+    select: jobSelect,
+  })
+  const byTicket = new Map(jobs.map((j) => [j.ticketNo!, j]))
+  const touched = new Set<string>()
+  for (const row of ours) {
+    const job = byTicket.get(row.ticketNo!.trim())
+    if (!job) continue
+    report.matched++
+    try {
+      const a = await prisma.$transaction((tx) => apply(tx, job, row, now))
+      if (!a) continue
+      touched.add(job.organisationId)
+      report.lines += a.lines
+      if (a.moved) {
+        report.moved++
+        if (!opts.silent) await announce(a, row)
+      }
+    } catch (err) {
+      logger.warn({ err, ticketNo: row.ticketNo, card: row.cardNumber }, 'FactorySuite sensor job: could not apply')
+    }
+  }
+  for (const orgId of touched) emitDashboardRepairChanged(orgId)
+  return report
+}

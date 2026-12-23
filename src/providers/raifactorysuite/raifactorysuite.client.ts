@@ -506,6 +506,33 @@ export interface RaiFactorySuiteSensorTechnicianRow {
   factoryCode: string
 }
 
+/** One row of GET /sensor-jobs, as read live on 2026-12-23 (FT-01, SR-2026-0004). */
+export interface RaiFactorySuiteSensorJobRow {
+  id:          string
+  factoryCode: string
+  /** Our ticket, RT-YYYY-NNNNN; null on a job FactorySuite raised itself. */
+  ticketNo:    string | null
+  cardNumber:  string | null
+  machine:     string | null
+  sensors:     string | null
+  /** WAITING | ACCEPTED | OPEN | DONE, as seen so far. */
+  status:      string | null
+  technician:  string | null
+  acceptedAt:  string | null
+  place:       string | null
+  visitDay:    string | null
+  arrivedAt:   string | null
+  releasedAt:  string | null
+  diagnosis:   string | null
+  workDone:    string | null
+  readingBefore: string | number | null
+  readingAfter:  string | number | null
+  doneAt:      string | null
+  /** Shape not seen yet (every job read so far had none). */
+  parts:       unknown[] | null
+  remarks:     unknown[] | null
+}
+
 export class RaiFactorySuiteClient {
   constructor(
     private readonly baseUrl: string = raiFactorySuiteApi.url,
@@ -527,12 +554,22 @@ export class RaiFactorySuiteClient {
       })
       if (!res.ok) throw new Error(`RaiFactorySuite ${path} responded ${res.status}`)
       const body: unknown = await res.json()
-      // Bare array or { data: [...] } — the provider uses both.
-      const rows = Array.isArray(body) ? body : (body as { data?: unknown[] }).data ?? []
+      // Bare array, { data: [...] } or { jobs: [...] } (sensor-jobs) — the provider uses all three.
+      const rows = Array.isArray(body) ? body : (body as { data?: unknown[] }).data ?? (body as { jobs?: unknown[] }).jobs ?? []
       return rows as T[]
     } finally {
       clearTimeout(timer)
     }
+  }
+
+  /**
+   * The sensor jobs FactorySuite runs for a factory: ours (they carry our
+   * ticketNo) and its own. Isaac, 2026-12-23: the feed the sensorjob.updated
+   * and sensorcheck.updated events say to re-read, "match each job to your
+   * ticket using ticketNo".
+   */
+  async listSensorJobs(factoryCode: string): Promise<RaiFactorySuiteSensorJobRow[]> {
+    return this.get<RaiFactorySuiteSensorJobRow>(`/sensor-jobs?factoryCode=${encodeURIComponent(factoryCode)}`)
   }
 
   async listSensorTechnicians(factoryCode: string): Promise<RaiFactorySuiteSensorTechnicianRow[]> {

@@ -9,6 +9,8 @@
 import { logger } from '../../lib/logger.js'
 import { RaiFactorySuiteClient } from '../../providers/raifactorysuite/raifactorysuite.client.js'
 import { syncBreakdowns, syncJobCards, syncParts, syncRequisitions, type WorkshopSyncReport } from './factorysuite-workshop.sync.js'
+import { syncSensorJobs } from './factorysuite-sensor-jobs.js'
+import { MACHINE_FACTORY_TO_ORG } from '../../providers/raifactorysuite/raifactorysuite.machine-sync.js'
 
 const PARTS_EVERY_MS = 60 * 60_000
 /** Breakdowns need a window (≤ 31 days); a breakdown older than this is carded or dead. */
@@ -47,6 +49,13 @@ async function pass(opts: { silent: boolean; parts?: boolean }): Promise<Worksho
   try {
     await syncRequisitions(await client().listWorkshopRequisitions(), report)
   } catch (err) { logger.warn({ err }, 'FactorySuite workshop: requisitions not read') }
+  // Sensor jobs, per factory: the SR- cards FactorySuite works our sensor tickets under.
+  for (const factory of Object.keys(MACHINE_FACTORY_TO_ORG)) {
+    try {
+      const sj = await syncSensorJobs(await client().listSensorJobs(factory), { silent: opts.silent })
+      if (sj.moved || sj.lines) logger.info({ factory, ...sj }, 'FactorySuite sensor jobs synced')
+    } catch (err) { logger.warn({ err, factory }, 'FactorySuite workshop: sensor jobs not read') }
+  }
   if (opts.parts || partsWanted || Date.now() - partsAt >= PARTS_EVERY_MS) {
     try {
       await syncParts(await client().listParts(), report)
@@ -96,10 +105,12 @@ export function requestWorkshopSync(event: string) {
  * Webhook event names that belong to the workshop. The sensor job card names
  * (event.sensor.job.card, sensor.job.card.*, sensorjobcard.*) are the job
  * cards FactorySuite opens for our event.probe.accepted: the same feed, read
- * the same way (integration-events).
+ * the same way (integration-events). sensorjob.* and sensorcheck.* say a
+ * sensor job moved (Isaac, 2026-12-23): the pass re-reads /sensor-jobs.
  */
 export function isWorkshopEvent(kind: string) {
   return kind.startsWith('jobcard.') || kind.startsWith('breakdown.') || kind.startsWith('requisition.') || kind.startsWith('part.')
     || kind.startsWith('purchaseorder.')
     || /^(event\.)?sensor\.?job\.?card/.test(kind)
+    || /^(event\.)?sensor\.?(job|check)\./.test(kind)
 }
