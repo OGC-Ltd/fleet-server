@@ -48,6 +48,15 @@ export const OPS_CHUNK_DAYS = 7
  */
 export const FILL_CHUNK_DAYS = 2
 /**
+ * Voucher reads in flight at once. FactorySuite answers one read after another, so asking for a
+ * whole month at once left every read waiting behind the rest: 1 to 22 Dec (11 reads, 1,500
+ * vouchers) took 20 to 37 s a read, all past the 20 s limit, and December's report could not be
+ * made (23 Dec 2026). Three at a time came back in 12 s at most, and the month in the same 38 s.
+ */
+export const FILL_PARALLEL = 3
+/** A read whose last day is this many days before today is over: its vouchers are kept (ops-fills-store.ts). */
+export const FILL_KEEP_AFTER_DAYS = 3
+/**
  * Days in one read of the fuel requests: Mufindi made up to 227 a day in late
  * November, so 7 days (1,289 from 23 to 29 Nov) passed the feed's limit and
  * the read stopped at 1000.
@@ -189,6 +198,24 @@ export interface OpsFence extends FenceRef {
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null)
 const DAY = /^\d{4}-\d{2}-\d{2}$/
+
+/** `fn` over `items`, at most `n` at a time; the answers in the order of `items`. The first failure fails the lot. */
+export async function inTurns<T, R>(items: T[], n: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length)
+  let next = 0
+  let failed = false
+  const lane = async () => {
+    while (!failed && next < items.length) {
+      const i = next++
+      try { out[i] = await fn(items[i]!) } catch (err) { failed = true; throw err }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(n, items.length)) }, lane))
+  return out
+}
+
+/** Whether a read ending on `last` is over at `today`: FILL_KEEP_AFTER_DAYS or more before it. */
+export const fillsOver = (last: string, today: string) => addDays(last, FILL_KEEP_AFTER_DAYS) <= today
 
 /** `from`..`to` (inclusive) in reads of at most `n` days, oldest first. */
 export function dayChunks(from: string, to: string, n = OPS_CHUNK_DAYS): [string, string][] {
