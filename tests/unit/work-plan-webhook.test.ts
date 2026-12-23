@@ -213,7 +213,7 @@ describe('the work planner hook as the default webhook (19 Nov 2026)', () => {
 
   it('sends purchase orders to the workshop with the rest of its events', async () => {
     expect(await post({ event: 'purchaseorder.raised', data: { id: 'po1' } })).toMatchObject({ workshop: 1 })
-    expect(requestWorkshopSync).toHaveBeenCalledWith('purchaseorder.raised')
+    expect(requestWorkshopSync).toHaveBeenCalledWith('purchaseorder.raised', { id: 'po1' })
   })
 
   it('never stores a vehicle request or a gate delivery because its shape fits', async () => {

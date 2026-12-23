@@ -7,9 +7,11 @@ const enqueueMail = vi.hoisted(() => vi.fn(async () => ({ queued: true as const 
 vi.mock('../../src/lib/queues/outbound.js', () => ({ enqueueMail }))
 
 import { prismaMock } from '../helpers/prisma.mock.js'
-import { dayLabel, eatStamp, sensorJobSteps, stageAfter, syncSensorJobs } from '../../src/modules/repairs/factorysuite-sensor-jobs.js'
+import {
+  dayLabel, eatStamp, readable, sensorCheckLine, sensorJobSteps, stageAfter, syncSensorChecks, syncSensorJobs,
+} from '../../src/modules/repairs/factorysuite-sensor-jobs.js'
 import { isMailAllowed } from '../../src/lib/mailer/mailer.js'
-import { isWorkshopEvent } from '../../src/modules/repairs/factorysuite-workshop.runner.js'
+import { isWorkshopEvent, sensorEventKind } from '../../src/modules/repairs/factorysuite-workshop.runner.js'
 import type { RaiFactorySuiteSensorJobRow } from '../../src/providers/raifactorysuite/raifactorysuite.client.js'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -70,8 +72,8 @@ describe('sensorJobSteps', () => {
       remarks: [{ text: 'Cable chewed', by: 'Test Control Tech' }, 'Retest tomorrow'],
     }))
     expect(steps.filter((s) => !s.trail).map((s) => s.log!.text)).toEqual([
-      'Part used (SR-2026-0004): Probe cable × 2',
-      'Part used (SR-2026-0004): Fuse',
+      'Part (SR-2026-0004): Probe cable × 2',
+      'Part (SR-2026-0004): Fuse',
       'FactorySuite remark (SR-2026-0004): Cable chewed (Test Control Tech)',
       'FactorySuite remark (SR-2026-0004): Retest tomorrow',
     ])
@@ -252,5 +254,144 @@ describe('listSensorJobs', () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+})
+
+/** sensorjob.updated's data, as FactorySuite described it on 2026-12-23 (their example, our ticket and card). */
+const partNeeded = (over: Partial<RaiFactorySuiteSensorJobRow> = {}): RaiFactorySuiteSensorJobRow => ft01({
+  stage: 'PART_NEEDED', status: 'OPEN', technician: 'Jane Doe', acceptedAt: '2026-12-23T08:00:00Z',
+  place: 'WORKSHOP', visitDay: '2026-12-24', dateState: 'AGREED',
+  diagnosis: 'Probe cable cut', workDone: null, readingBefore: null, readingAfter: null, doneAt: null,
+  parts: [{ id: 'p1', approval: 'PENDING', part: 'Probe cable', quantity: 1, status: 'NEEDED',
+    expectedOn: null, orderedAt: null, receivedAt: null, fittedAt: null }],
+  remarks: [{ text: 'Cable chewed', by: 'Jane Doe', role: 'CONTROL_TECH', at: '2026-12-23T10:30:00Z' }],
+  ...over,
+})
+
+describe('the card shows what FactorySuite reports', () => {
+  it('readable: FactorySuite capitals made readable, anything else as written', () => {
+    expect(readable('PART_NEEDED')).toBe('Part needed')
+    expect(readable('CONTROL_TECH')).toBe('Control tech')
+    expect(readable('WORKSHOP')).toBe('Workshop')
+    expect(readable('Mufindi workshop')).toBe('Mufindi workshop')
+    expect(readable('  ')).toBeNull()
+    expect(readable(null)).toBeNull()
+  })
+
+  it('sensorjob.updated: its stage, the day with its state, the part with its status, the remark with its role and time', () => {
+    const steps = sensorJobSteps(partNeeded())
+    expect(steps.filter((s) => s.trail).map((s) => s.trail)).toEqual([
+      'Accepted in FactorySuite by Jane Doe (SR-2026-0004)',
+      'Workshop day in FactorySuite: Thu 24 Dec at Workshop (agreed) (SR-2026-0004)',
+      'FactorySuite: Part needed (SR-2026-0004)',
+    ])
+    expect(steps.filter((s) => !s.trail).map((s) => [s.log!.text, s.at])).toEqual([
+      ['Part (SR-2026-0004): Probe cable × 1 · Needed · Approval pending', null],
+      ['FactorySuite remark (SR-2026-0004): Cable chewed (Jane Doe, Control tech)', '2026-12-23T10:30:00Z'],
+    ])
+    // The stage line moves nothing; the agreed day still books the ticket.
+    expect(steps.find((s) => s.latest)!.stage).toBeNull()
+    expect(steps[1]!.stage).toBe('booked')
+  })
+
+  it('each change of a part is its own line', () => {
+    const line = (part: Record<string, unknown>) =>
+      sensorJobSteps(partNeeded({ parts: [{ part: 'Probe cable', quantity: 1, ...part }] })).find((s) => s.log?.text.startsWith('Part'))!.log!.text
+    expect(line({ status: 'ORDERED', approval: 'APPROVED', expectedOn: '2026-12-28' }))
+      .toBe('Part (SR-2026-0004): Probe cable × 1 · Ordered · Approval approved · Expected Mon 28 Dec')
+    expect(line({ status: 'FITTED', approval: 'APPROVED' })).toBe('Part (SR-2026-0004): Probe cable × 1 · Fitted · Approval approved')
+  })
+
+  it('a day without a state reads as before, so tickets already booked get no second line', () => {
+    expect(sensorJobSteps(partNeeded({ dateState: null, place: 'Mufindi workshop' }))[1]!.trail)
+      .toBe('Workshop day booked in FactorySuite: Thu 24 Dec at Mufindi workshop (SR-2026-0004)')
+  })
+})
+
+describe('syncSensorJobs: FactorySuite stage lines', () => {
+  beforeEach(() => {
+    p.repairReportItem.updateMany.mockReset()
+    p.repairReportItem.updateMany.mockResolvedValue({ count: 1 })
+    p.repairWorkEntry.findMany.mockResolvedValue([])
+    p.repairWorkEntry.create.mockReset()
+    p.repairWorkEntry.create.mockResolvedValue({})
+  })
+  const onTrail = (...notes: string[]) => notes.map((note) => ({ stage: 'booked', at: '', by: null, byName: 'FactorySuite', note }))
+  const written = () => (p.repairReportItem.updateMany.mock.calls.at(-1)?.[0].data.stageHistory ?? [])
+    .map((e: { note: string }) => e.note).filter((n: string) => n.startsWith('FactorySuite: '))
+
+  it('a new stage is written; the same stage read again is not', async () => {
+    p.repairReportItem.findMany.mockResolvedValue([job({ stage: 'booked', stageHistory: onTrail(...sensorJobSteps(partNeeded()).filter((s) => s.trail && !s.latest).map((s) => s.trail!), 'FactorySuite: Waiting (SR-2026-0004)') })])
+    await syncSensorJobs([partNeeded()], { silent: true })
+    expect(written()).toEqual(['FactorySuite: Waiting (SR-2026-0004)', 'FactorySuite: Part needed (SR-2026-0004)'])
+
+    p.repairReportItem.updateMany.mockClear()
+    p.repairReportItem.findMany.mockResolvedValue([job({ stage: 'booked', stageHistory: onTrail(...sensorJobSteps(partNeeded()).filter((s) => s.trail).map((s) => s.trail!)) })])
+    await syncSensorJobs([partNeeded()], { silent: true })
+    expect(p.repairReportItem.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('back to a stage it was at before: shown again', async () => {
+    const base = sensorJobSteps(partNeeded()).filter((s) => s.trail && !s.latest).map((s) => s.trail!)
+    p.repairReportItem.findMany.mockResolvedValue([job({ stage: 'booked', stageHistory: onTrail(...base, 'FactorySuite: Part needed (SR-2026-0004)', 'FactorySuite: In repair (SR-2026-0004)') })])
+    await syncSensorJobs([partNeeded()], { silent: true })
+    expect(written().at(-1)).toBe('FactorySuite: Part needed (SR-2026-0004)')
+    expect(written()).toHaveLength(3)
+  })
+})
+
+describe('sensor checks', () => {
+  const check = {
+    id: 'c1', stage: 'CHECKED', factoryCode: 'MUFINDI PAPER MILLS', machine: 'FT-01', machineName: 'Fuel tanker',
+    jobCardNumber: 'JC-0412', technicianId: 't1', technician: 'Jane Doe',
+    requestedAt: '2026-12-23T11:00:00Z', checkedAt: '2026-12-23T13:20:00Z', checkedBy: 'Jane Doe',
+    result: 'FAULT', note: 'Fuel sensor not reading',
+  }
+  const factories = { 'MUFINDI PAPER MILLS': 'KASULU' }
+
+  it('the line: stage, result, who, the note', () => {
+    expect(sensorCheckLine(check)).toBe('Sensor check in FactorySuite (JC-0412): Checked · Result: Fault · By Jane Doe · Fuel sensor not reading')
+    expect(sensorCheckLine({ ...check, stage: 'REQUESTED', result: null, checkedAt: null, checkedBy: null, note: null }))
+      .toBe('Sensor check in FactorySuite (JC-0412): Requested · Technician: Jane Doe')
+    expect(sensorCheckLine({ machine: 'FT-01' })).toBeNull()
+  })
+
+  beforeEach(() => {
+    p.organisation.findUnique.mockResolvedValue({ id: 'org' })
+    p.vehicle.findMany.mockResolvedValue([{ id: 'veh', equipmentReference: 'ft-01 ' }, { id: 'other', equipmentReference: 'FT-02' }])
+    p.repairReportItem.findFirst.mockResolvedValue(job({ stage: 'completed' }))
+    p.repairReportItem.updateMany.mockReset()
+    p.repairReportItem.updateMany.mockResolvedValue({ count: 1 })
+  })
+
+  it("goes on the machine's open ticket as a line, without moving it", async () => {
+    const r = await syncSensorChecks([check], factories)
+    expect(r).toEqual({ checks: 1, written: 1, noTicket: 0 })
+    expect(p.organisation.findUnique.mock.calls.at(-1)[0].where).toEqual({ code: 'KASULU' })
+    expect(p.repairReportItem.findFirst.mock.calls.at(-1)[0].where).toMatchObject({ vehicleId: { in: ['veh'] }, resolvedAt: null })
+    const { data } = p.repairReportItem.updateMany.mock.calls[0][0]
+    expect(data.stage).toBeUndefined()
+    expect(data.stageHistory.at(-1)).toMatchObject({
+      stage: 'completed', at: '2026-12-23T13:20:00Z', byName: 'FactorySuite',
+      note: 'Sensor check in FactorySuite (JC-0412): Checked · Result: Fault · By Jane Doe · Fuel sensor not reading',
+    })
+  })
+
+  it('already on the ticket, no open ticket, or a factory we do not serve: nothing written', async () => {
+    p.repairReportItem.findFirst.mockResolvedValue(job({ stageHistory: [{ stage: 'booked', at: '', by: null, note: sensorCheckLine(check) }] }))
+    expect((await syncSensorChecks([check], factories)).written).toBe(0)
+    p.repairReportItem.findFirst.mockResolvedValue(null)
+    expect(await syncSensorChecks([check], factories)).toEqual({ checks: 1, written: 0, noTicket: 1 })
+    expect((await syncSensorChecks([{ ...check, factoryCode: 'ELSEWHERE' }], factories)).written).toBe(0)
+    expect(p.repairReportItem.updateMany).not.toHaveBeenCalled()
+  })
+})
+
+describe('sensorEventKind: whose body the card shows', () => {
+  it('sensor jobs and checks, not the job card events', () => {
+    expect(sensorEventKind('sensorjob.updated')).toBe('job')
+    expect(sensorEventKind('event.sensor.job.updated')).toBe('job')
+    expect(sensorEventKind('sensorcheck.updated')).toBe('check')
+    for (const k of ['sensor.job.card.created', 'sensorjobcard.updated', 'jobcard.updated']) expect(sensorEventKind(k)).toBeNull()
   })
 })

@@ -528,9 +528,17 @@ export interface RaiFactorySuiteSensorJobRow {
   readingBefore: string | number | null
   readingAfter:  string | number | null
   doneAt:      string | null
-  /** Shape not seen yet (every job read so far had none). */
+  /**
+   * { part, quantity, status, approval, expectedOn, orderedAt, receivedAt,
+   * fittedAt } and { text, by, role, at }, as sensorjob.updated carries them
+   * (FactorySuite, 2026-12-23). Read loosely: no live job has had one yet.
+   */
   parts:       unknown[] | null
   remarks:     unknown[] | null
+  /** FactorySuite's own stage (PART_NEEDED, …): on the sensorjob.updated body; maybe not on the list. */
+  stage?:      string | null
+  /** The workshop day's state (AGREED, …): on the sensorjob.updated body. */
+  dateState?:  string | null
 }
 
 export class RaiFactorySuiteClient {
