@@ -3,9 +3,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 vi.mock('../../src/lib/prisma.js')
 vi.mock('../../src/lib/sse.js', () => ({ emitDashboardRepairChanged: vi.fn() }))
 vi.mock('../../src/modules/repairs/repairs.workflow.notify.js', () => ({ notifyWorkflow: vi.fn(async () => {}), COMPLETED_PUSH: {} }))
+const enqueueMail = vi.hoisted(() => vi.fn(async () => ({ queued: true as const })))
+vi.mock('../../src/lib/queues/outbound.js', () => ({ enqueueMail }))
 
 import { prismaMock } from '../helpers/prisma.mock.js'
-import { dayLabel, sensorJobSteps, stageAfter, syncSensorJobs } from '../../src/modules/repairs/factorysuite-sensor-jobs.js'
+import { dayLabel, eatStamp, sensorJobSteps, stageAfter, syncSensorJobs } from '../../src/modules/repairs/factorysuite-sensor-jobs.js'
+import { isMailAllowed } from '../../src/lib/mailer/mailer.js'
 import { isWorkshopEvent } from '../../src/modules/repairs/factorysuite-workshop.runner.js'
 import type { RaiFactorySuiteSensorJobRow } from '../../src/providers/raifactorysuite/raifactorysuite.client.js'
 
@@ -96,6 +99,15 @@ describe('stageAfter', () => {
   })
 })
 
+describe('eatStamp', () => {
+  it('Kenyan time, day month hours:minutes', () => {
+    expect(eatStamp('2026-12-23T10:35:37.340499Z')).toBe('23 Dec 13:35')
+    expect(eatStamp('2026-12-31T22:10:00Z')).toBe('1 Jan 01:10')
+    expect(eatStamp(null)).toBeNull()
+    expect(eatStamp('soon')).toBeNull()
+  })
+})
+
 describe('dayLabel', () => {
   it('a date as the trail writes it, anything else as given', () => {
     expect(dayLabel('2026-12-24')).toBe('Thu 24 Dec')
@@ -113,6 +125,9 @@ describe('isWorkshopEvent: the sensor job events FactorySuite sends', () => {
 
 describe('syncSensorJobs', () => {
   beforeEach(() => {
+    enqueueMail.mockClear()
+    p.user.findUnique.mockResolvedValue({ fullName: 'QA', email: 'qa@mufindi.example' })
+    p.organisation.findUnique.mockResolvedValue({ name: 'Mufindi Paper Mills' })
     p.repairReportItem.findMany.mockResolvedValue([job()])
     p.repairReportItem.updateMany.mockResolvedValue({ count: 1 })
     p.repairWorkEntry.findMany.mockResolvedValue([])
@@ -137,6 +152,55 @@ describe('syncSensorJobs', () => {
     ])
     expect(p.repairWorkEntry.create).toHaveBeenCalledTimes(1)
     expect(p.repairWorkEntry.create.mock.calls[0][0].data).toMatchObject({ kind: 'repair', byName: 'FactorySuite', byId: null, repairItemId: 'item' })
+  })
+
+  it('FT 01: emails the technician who accepted the job to confirm it, even on the first (silent) pass', async () => {
+    await syncSensorJobs([ft01()], { silent: true })
+    expect(p.user.findUnique.mock.calls[0][0].where).toEqual({ id: 'qa' })
+    expect(enqueueMail).toHaveBeenCalledTimes(1)
+    const [to, name, mail] = enqueueMail.mock.calls[0] as unknown as [string, string, { subject: string; text: string; category: string; html: string }]
+    expect([to, name]).toEqual(['qa@mufindi.example', 'QA'])
+    expect(mail.subject).toBe('MUFINDI - FT 01 · RT-2026-00992: done in FactorySuite, please confirm')
+    expect(mail.category).toBe('sensor-job-done')
+    expect(isMailAllowed(mail.category)).toBe(true)
+    for (const line of [
+      'Hello QA,', 'The job you accepted has been marked done in FactorySuite.', 'Unit: MUFINDI - FT 01',
+      'Ticket: RT-2026-00992 · Job card SR-2026-0004', 'Done by: Test Control Tech, 23 Dec 13:35',
+      'Diagnosis: Test', 'Work done: Test', 'Reading: 100 → 90', 'Please check the work and confirm it on the ticket.',
+    ]) expect(mail.text).toContain(line)
+    expect(mail.html).toContain('Done in FactorySuite, please confirm')
+  })
+
+  it('the email links to the site when it knows its address', async () => {
+    const { sensorJobDoneEmail } = await import('../../src/lib/mailer/templates.js')
+    const m = sensorJobDoneEmail({ technicianName: 'QA', orgName: 'Mufindi', plate: 'MUFINDI - FT 01', ticketNo: 'RT-2026-00992', link: 'https://logistics.example' })
+    expect(m.text).toContain('Open the ticket: https://logistics.example')
+    expect(m.html).toContain('Open the ticket')
+    expect(sensorJobDoneEmail({ technicianName: 'QA', orgName: 'M', plate: 'P' }).text).not.toContain('Open the ticket')
+  })
+
+  it('no email for a step short of done, nor without an accepted technician or an address', async () => {
+    await syncSensorJobs([ft01({ status: 'ACCEPTED', doneAt: null, visitDay: '2026-12-24' })], { silent: false })
+    expect(enqueueMail).not.toHaveBeenCalled()
+    p.repairReportItem.findMany.mockResolvedValue([job({ assignedToId: null, assignmentStatus: null })])
+    await syncSensorJobs([ft01()], { silent: false })
+    p.repairReportItem.findMany.mockResolvedValue([job()])
+    p.user.findUnique.mockResolvedValue({ fullName: 'QA', email: null })
+    await syncSensorJobs([ft01()], { silent: false })
+    expect(enqueueMail).not.toHaveBeenCalled()
+  })
+
+  it('a rejected verification stays rejected: the done already on the trail does not move it back', async () => {
+    const first = sensorJobSteps(ft01())
+    p.repairReportItem.findMany.mockResolvedValue([job({
+      stage: 'fixing',
+      stageHistory: first.filter((s) => s.trail).map((s) => ({ stage: 'completed', at: '', by: null, byName: 'FactorySuite', note: s.trail })),
+    })])
+    p.repairWorkEntry.findMany.mockResolvedValue(first.filter((s) => s.log).map((s) => ({ text: s.log!.text })))
+    const r = await syncSensorJobs([ft01()], { silent: false })
+    expect(r.moved).toBe(0)
+    expect(p.repairReportItem.updateMany).not.toHaveBeenCalled()
+    expect(enqueueMail).not.toHaveBeenCalled()
   })
 
   it('a second read of the same job writes nothing', async () => {

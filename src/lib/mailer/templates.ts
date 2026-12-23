@@ -435,6 +435,72 @@ export function technicianAssignedEmail(opts: {
   }
 }
 
+/**
+ * FactorySuite marked a sensor job done: the technician who accepted it here
+ * verifies it (operator, 2026-12-23: "once the job is completed in factory
+ * suite, the technician who accepted the job in our site gets an email
+ * notification, then they can confirm").
+ */
+export function sensorJobDoneEmail(opts: {
+  technicianName: string
+  orgName:        string
+  plate:          string
+  ticketNo?:      string | null | undefined
+  cardNumber?:    string | null | undefined
+  doneBy?:        string | null | undefined
+  /** "23 Dec 13:35", EAT. */
+  doneAt?:        string | null | undefined
+  diagnosis?:     string | null | undefined
+  workDone?:      string | null | undefined
+  /** "100 → 90". */
+  reading?:       string | null | undefined
+  /** APP_BASE_URL, only when the technician holds an account here. */
+  link?:          string | undefined
+}): RenderedMail {
+  const ref = opts.ticketNo ? `${opts.plate} · ${opts.ticketNo}` : opts.plate
+  const why = 'You are getting this because you accepted this repair job.'
+  const ticketLine = [opts.ticketNo, opts.cardNumber ? `Job card ${opts.cardNumber}` : null].filter(Boolean).join(' · ')
+  const doneLine = [opts.doneBy, opts.doneAt].filter(Boolean).join(', ')
+  return {
+    category: 'sensor-job-done',
+    subject: `${ref}: done in FactorySuite, please confirm`,
+    text: [
+      `Hello ${opts.technicianName},`,
+      '',
+      'The job you accepted has been marked done in FactorySuite.',
+      '',
+      `Unit: ${opts.plate}`,
+      ...(ticketLine ? [`Ticket: ${ticketLine}`] : []),
+      ...(doneLine ? [`Done by: ${doneLine}`] : []),
+      ...(opts.diagnosis ? [`Diagnosis: ${opts.diagnosis}`] : []),
+      ...(opts.workDone ? [`Work done: ${opts.workDone}`] : []),
+      ...(opts.reading ? [`Reading: ${opts.reading}`] : []),
+      '',
+      'Please check the work and confirm it on the ticket.',
+      ...(opts.link ? [`Open the ticket: ${opts.link}`] : []),
+    ].join('\n') + '\n' + textFooter(why),
+    html: shell({
+      heading: 'Done in FactorySuite, please confirm',
+      preheader: `${ref}: marked done in FactorySuite.`,
+      org: opts.orgName,
+      body:
+        para(`Hello ${esc(opts.technicianName)},`) +
+        para('The job you accepted has been marked done in FactorySuite.') +
+        docket([
+          ['Unit', code(opts.plate)],
+          ticketLine ? ['Ticket', code(ticketLine)] : null,
+          doneLine ? kv('Done by', doneLine) : null,
+          opts.diagnosis ? kv('Diagnosis', opts.diagnosis) : null,
+          opts.workDone ? kv('Work done', opts.workDone) : null,
+          opts.reading ? kv('Reading', opts.reading) : null,
+        ]) +
+        para('Please check the work and confirm it on the ticket.'),
+      action: opts.link ? { href: opts.link, label: 'Open the ticket' } : undefined,
+      reason: why,
+    }),
+  }
+}
+
 export function repairReportEmail(opts: {
   orgName:        string
   technicianName: string

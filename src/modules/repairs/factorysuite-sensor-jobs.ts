@@ -16,7 +16,10 @@
  *   visit day booked       → booked       (Workshop)
  *   arrived                → fixing       (Repair)
  *   released               → a trail line
- *   done                   → completed    (Verification: the Control Room verifies and closes)
+ *   done                   → completed    (Verification), and the technician who
+ *                            accepted the job is emailed to confirm it. They,
+ *                            or the Control Room, verify and close it
+ *                            (factorysuite-done).
  *   remarks, parts         → work log lines
  *
  * A remote fix with no visit goes from where it is straight to completed. The
@@ -24,12 +27,16 @@
  * Control Room, as for any job ControlTech completes.
  *
  * Idempotent without a table of its own: every step writes a fixed line, and
- * a line already on the trail (or work log) is not written again. A pass that
- * reads the same job twice changes nothing.
+ * a line already on the trail (or work log) is not written again, nor does it
+ * move the ticket again. A pass that reads the same job twice changes nothing,
+ * and a rejected verification stays rejected.
  */
 
 import { Prisma } from '../../../generated/prisma/client.js'
+import { env } from '../../config/env.js'
 import { logger } from '../../lib/logger.js'
+import { sensorJobDoneEmail } from '../../lib/mailer/templates.js'
+import { enqueueMail } from '../../lib/queues/outbound.js'
 import { prisma } from '../../lib/prisma.js'
 import { emitDashboardRepairChanged } from '../../lib/sse.js'
 import type { RaiFactorySuiteSensorJobRow } from '../../providers/raifactorysuite/raifactorysuite.client.js'
@@ -188,7 +195,10 @@ async function apply(tx: Tx, job: Job, row: RaiFactorySuiteSensorJobRow, now: Da
     trail = appendStage(trail, { stage: stage as Stage, at: s.at ?? now.toISOString(), by: null, byName: BY, note: s.trail })
     lines++
   }
-  const to = stageAfter(job.stage, steps)
+  // Only a step seen for the first time moves the ticket. A done the
+  // technician or the Control Room rejected (back to fixing) is not done again
+  // on the next read; a new FactorySuite step after it moves it once more.
+  const to = stageAfter(job.stage, steps.filter((s) => s.trail && !seen.has(s.trail)))
   const moved = to !== job.stage
 
   const data: Prisma.RepairReportItemUncheckedUpdateManyInput = {}
@@ -252,6 +262,49 @@ async function announce(a: Applied, row: RaiFactorySuiteSensorJobRow) {
   }
 }
 
+const EAT_MS = 3 * 3_600_000
+/** "23 Dec 13:35", Kenyan time. */
+export function eatStamp(iso: string | null | undefined): string | null {
+  if (!iso) return null
+  const t = Date.parse(iso)
+  if (Number.isNaN(t)) return null
+  const d = new Date(t + EAT_MS)
+  return `${d.getUTCDate()} ${MONTH[d.getUTCMonth()]} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`
+}
+
+/**
+ * The job is done in FactorySuite: email the technician who accepted it here,
+ * to confirm it (operator, 2026-12-23). Once per job: only the pass that moves
+ * the ticket to completed sends it. No accepted technician, or no address, no
+ * mail. Never throws: the ticket has moved either way.
+ */
+export async function mailSensorJobDone(job: Job, row: RaiFactorySuiteSensorJobRow): Promise<'queued' | 'no-technician' | 'no-email' | 'failed'> {
+  if (!job.assignedToId || job.assignmentStatus !== 'accepted') return 'no-technician'
+  try {
+    const [user, org] = await Promise.all([
+      prisma.user.findUnique({ where: { id: job.assignedToId }, select: { fullName: true, email: true } }),
+      prisma.organisation.findUnique({ where: { id: job.organisationId }, select: { name: true } }),
+    ])
+    const to = user?.email?.trim()
+    if (!to) return 'no-email'
+    const name = user?.fullName?.trim() || 'Technician'
+    const before = clean(row.readingBefore), after = clean(row.readingAfter)
+    const base = env.APP_BASE_URL.replace(/\/+$/, '')
+    await enqueueMail(to, name, sensorJobDoneEmail({
+      technicianName: name, orgName: org?.name ?? 'Fleet operations',
+      plate: job.vehicle.registrationPlate, ticketNo: job.ticketNo, cardNumber: clean(row.cardNumber),
+      doneBy: clean(row.technician), doneAt: eatStamp(row.doneAt),
+      diagnosis: clean(row.diagnosis), workDone: clean(row.workDone),
+      reading: before || after ? `${before ?? '-'} → ${after ?? '-'}` : null,
+      ...(base ? { link: base } : {}),
+    }))
+    return 'queued'
+  } catch (err) {
+    logger.error({ err, ticketNo: job.ticketNo }, 'FactorySuite sensor job: the done email could not be queued')
+    return 'failed'
+  }
+}
+
 /**
  * One factory's sensor jobs onto our tickets. Jobs with no ticket of ours are
  * FactorySuite's own and are left alone; a ticket already closed is not touched.
@@ -282,6 +335,9 @@ export async function syncSensorJobs(
       if (a.moved) {
         report.moved++
         if (!opts.silent) await announce(a, row)
+        // The email goes even on the first (silent) pass: a job done while we
+        // were not reading still needs its technician to confirm it.
+        if (a.to === 'completed') await mailSensorJobDone(job, row)
       }
     } catch (err) {
       logger.warn({ err, ticketNo: row.ticketNo, card: row.cardNumber }, 'FactorySuite sensor job: could not apply')

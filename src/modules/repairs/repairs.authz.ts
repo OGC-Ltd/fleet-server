@@ -69,7 +69,8 @@
 
 import type { RequestHandler } from 'express'
 import { prisma } from '../../lib/prisma.js'
-import { holdsPermission } from '../../middleware/authorize.js'
+import { holdsPermission, requirePermissionStrict } from '../../middleware/authorize.js'
+import { assigneeMayVerify } from './factorysuite-done.js'
 import { can, resolveSubject } from '../../lib/authz/subject.js'
 import { userHolds } from '../../lib/authz/holders.js'
 import { ForbiddenError, NotFoundError } from '../../core/errors/errors.js'
@@ -261,4 +262,23 @@ export const requireWorkableJob: RequestHandler = async (req, _res, next) => {
     }
     next()
   } catch (err) { next(err) }
+}
+
+/**
+ * Verifying a repair: `repair:verify`, or the technician who accepted a job
+ * FactorySuite marked done (factorysuite-done, operator 2026-12-23). That
+ * technician passes through the strict `repair:resolve` check, so the request
+ * still carries their vehicle scope; anyone else gets the usual refusal.
+ */
+export const requireVerifier: RequestHandler = (req, res, next) => {
+  void (async () => {
+    if (await holdsPermission(req, 'repair:verify')) return requirePermissionStrict('repair:verify')(req, res, next)
+    const job = await prisma.repairReportItem.findFirst({
+      where: { id: req.params['itemId'] as string, organisationId: req.params['orgId'] as string },
+      select: { stage: true, completedById: true, stageHistory: true, assignedToId: true, assignmentStatus: true },
+    })
+    if (!job) throw new NotFoundError('Repair job')
+    if (!assigneeMayVerify(job, req.user?.id)) return requirePermissionStrict('repair:verify')(req, res, next)
+    return requirePermissionStrict('repair:resolve')(req, res, next)
+  })().catch(next)
 }

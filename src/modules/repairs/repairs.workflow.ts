@@ -31,6 +31,7 @@ import { assertNoOutstandingParts } from './repairs.overhaul.js'
 import { canReceiveTriage } from './repairs.authz.js'
 import { repairSignedOff } from '../fuel/fuel-followup.service.js'
 import { humanKind, STAGE_LABEL } from './repairs.service.js'
+import { assigneeMayVerify } from './factorysuite-done.js'
 import { notifyWorkflow, rightHolderEmails, SECURITY_RIGHT, TICKET_PUSH, COMPLETED_PUSH, type JobRef, type WorkflowEvent } from './repairs.workflow.notify.js'
 import { holdersOf, userHolds } from '../../lib/authz/holders.js'
 import { publishProbeAccepted, publishProbeAssessed, publishProbeVerified, publishTechnicianAssigned } from '../integration-events/integration-events.js'
@@ -1206,8 +1207,10 @@ export async function verify(orgId: string, itemId: string, userId: string, dto:
     assertStage(job, ['completed'], 'verified')
     if (job.completedById === userId) throw new ForbiddenError('A repair is verified by someone other than the person who completed it')
     const at = new Date()
+    // FactorySuite's done, confirmed by the technician who accepted the job (factorysuite-done).
+    const who = assigneeMayVerify(job, userId) ? 'the technician who accepted the job' : 'the Control Room'
     if (dto.decision === 'accept') {
-      await move(tx, job, 'fixed', userId, `Verified by the Control Room${dto.note ? `: ${dto.note}` : ''}`, {
+      await move(tx, job, 'fixed', userId, `Verified by ${who}${dto.note ? `: ${dto.note}` : ''}`, {
         verifiedAt: at, verifiedById: userId, verifyNote: dto.note ?? null,
         resolvedAt: at, resolvedById: job.completedById ?? userId,
       })
@@ -1216,7 +1219,7 @@ export async function verify(orgId: string, itemId: string, userId: string, dto:
         verifyNote: dto.note ?? null, completedAt: null, completedById: null, testResult: null,
       })
     }
-    return job
+    return { ...job, who }
   })
   // The existing sign-off chain: Fuel Audit cases close, "Probe reported" lifts.
   if (dto.decision === 'accept') await repairSignedOff(orgId, itemId)
@@ -1228,7 +1231,7 @@ export async function verify(orgId: string, itemId: string, userId: string, dto:
   await tell(refOf(result, dto.decision === 'accept' ? 'fixed' : 'fixing'), dto.decision === 'accept'
     ? {
       key: 'verified', severity: 'info', headline: 'Repair verified: unit available',
-      text: 'verified by the Control Room; the unit is fixed and available', audience: ['channel'],
+      text: `verified by ${result.who}; the unit is fixed and available`, audience: ['channel'],
       source: 'repair_verified', pushUsers: technicians,
     }
     : {
