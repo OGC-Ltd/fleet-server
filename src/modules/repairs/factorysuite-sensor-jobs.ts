@@ -47,6 +47,7 @@ import { enqueueMail } from '../../lib/queues/outbound.js'
 import { prisma } from '../../lib/prisma.js'
 import { emitDashboardRepairChanged } from '../../lib/sse.js'
 import type { RaiFactorySuiteSensorJobRow } from '../../providers/raifactorysuite/raifactorysuite.client.js'
+import { isOurTicket } from '../integration-events/integration-events.js'
 import { appendStage, type StageEvent } from './repairs.repository.js'
 import { jobSelect, refOf, tell, type Job } from './repairs.workflow.js'
 import { COMPLETED_PUSH } from './repairs.workflow.notify.js'
@@ -260,8 +261,20 @@ async function apply(tx: Tx, job: Job, row: RaiFactorySuiteSensorJobRow, now: Da
   const to = stageAfter(job.stage, steps.filter((s) => !s.latest && s.trail && !seen.has(s.trail)))
   const moved = to !== job.stage
 
+  // The job goes by FactorySuite's card number from now on (operator,
+  // 2026-12-24); our RT number stays the link (linkTicketOf).
+  const card = clean(row.cardNumber)
+  // Ticket numbers are unique: a card another job already goes by is left alone.
+  const renamed = !!card && isOurTicket(job.ticketNo) && card !== job.ticketNo
+    && !(await tx.repairReportItem.findFirst({ where: { ticketNo: card }, select: { id: true } }))
+  if (renamed) {
+    trail = appendStage(trail, { stage: stage as Stage, at: now.toISOString(), by: null, byName: BY, note: `Ticket ${job.ticketNo} now goes by FactorySuite's job card ${card}` })
+    lines++
+  }
+
   const data: Prisma.RepairReportItemUncheckedUpdateManyInput = {}
   if (lines) data.stageHistory = trail as Prisma.InputJsonValue
+  if (renamed) data.ticketNo = card
   if (moved) {
     data.stage = to
     data.stageChangedAt = now
@@ -376,11 +389,20 @@ export async function syncSensorJobs(
   const ours = rows.filter((r) => /^RT-\d{4}-\d{5}$/.test(r.ticketNo?.trim() ?? ''))
   report.jobs += rows.length
   if (!ours.length) return report
+  // A job that already took its card's number is found through the events
+  // that carried our RT number to FactorySuite (linkTicketOf).
+  const rts = [...new Set(ours.map((r) => r.ticketNo!.trim()))]
+  const events = await prisma.integrationEvent.findMany({
+    where: { ticketNo: { in: rts }, repairItemId: { not: null } }, select: { ticketNo: true, repairItemId: true },
+  })
   const jobs = await prisma.repairReportItem.findMany({
-    where: { ticketNo: { in: ours.map((r) => r.ticketNo!.trim()) }, resolvedAt: null },
+    where: { resolvedAt: null, OR: [{ ticketNo: { in: rts } }, { id: { in: [...new Set(events.map((e) => e.repairItemId!))] } }] },
     select: jobSelect,
   })
-  const byTicket = new Map(jobs.map((j) => [j.ticketNo!, j]))
+  const byId = new Map(jobs.map((j) => [j.id, j]))
+  const byTicket = new Map<string, Job>()
+  for (const e of events) { const j = byId.get(e.repairItemId!); if (j && e.ticketNo) byTicket.set(e.ticketNo, j) }
+  for (const j of jobs) if (j.ticketNo && isOurTicket(j.ticketNo)) byTicket.set(j.ticketNo, j)
   const touched = new Set<string>()
   for (const row of ours) {
     const job = byTicket.get(row.ticketNo!.trim())

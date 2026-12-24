@@ -56,6 +56,24 @@ export function isSensorJob(job: ProbeJob): boolean {
 
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null)
 
+/** One of our ticket numbers: RT-2026-00123. */
+export const isOurTicket = (t: string | null | undefined) => !!t && /^RT-\d{4}-\d{5}$/.test(t.trim())
+
+/**
+ * The ticket number FactorySuite knows the job by. Once FactorySuite opens a
+ * job card for one of our tickets, the job goes by the card's number
+ * (operator, 2026-12-24: "the ticket number changed to that of the job created
+ * in factorysuite"), but FactorySuite links its cards and our events by OUR
+ * number, so every event keeps sending the RT number the first one carried.
+ */
+export async function linkTicketOf(itemId: string, current: string | null): Promise<string | null> {
+  if (!current || isOurTicket(current)) return current
+  const first = await prisma.integrationEvent.findFirst({
+    where: { repairItemId: itemId, ticketNo: { startsWith: 'RT-' } }, orderBy: { seq: 'asc' }, select: { ticketNo: true },
+  })
+  return first?.ticketNo ?? current
+}
+
 /**
  * Everything FactorySuite needs about the accepted job: our ticket, the unit
  * (with FactorySuite's own machine reference where we hold it), the sensor as
@@ -99,6 +117,7 @@ export async function buildProbeAccepted(itemId: string, eventId: string, at: Da
     }),
   ])
   const v = job.vehicle
+  const ticketNo = await linkTicketOf(job.id, job.ticketNo)
   return {
     version: CONTRACT_VERSION,
     eventId,
@@ -106,7 +125,7 @@ export async function buildProbeAccepted(itemId: string, eventId: string, at: Da
     occurredAt: at.toISOString(),
     organisation: job.organisation,
     ticket: {
-      number: job.ticketNo,
+      number: ticketNo,
       issuedAt: iso(job.ticketIssuedAt),
       jobId: job.id,
       stage: job.stage,
@@ -247,8 +266,9 @@ export async function publishProbeAccepted(itemId: string): Promise<string | nul
     const at = new Date()
     const payload = await buildProbeAccepted(itemId, id, at)
     if (!payload) return null
-    await recordEvent({ id, organisationId: job.organisationId, type: PROBE_ACCEPTED, repairItemId: itemId, ticketNo: job.ticketNo, payload })
-    logger.info({ eventId: id, itemId, ticketNo: job.ticketNo }, 'event.probe.accepted recorded')
+    const ticketNo = await linkTicketOf(itemId, job.ticketNo)
+    await recordEvent({ id, organisationId: job.organisationId, type: PROBE_ACCEPTED, repairItemId: itemId, ticketNo, payload })
+    logger.info({ eventId: id, itemId, ticketNo }, 'event.probe.accepted recorded')
     return id
   } catch (err) {
     logger.error({ err, itemId }, 'event.probe.accepted could not be recorded')
@@ -278,8 +298,9 @@ async function publishFollowUp(itemId: string, type: string, section: Record<str
     const id = crypto.randomUUID()
     const base = await buildProbeAccepted(itemId, id, new Date(), type)
     if (!base) return null
-    await recordEvent({ id, organisationId: job.organisationId, type, repairItemId: itemId, ticketNo: job.ticketNo, payload: { ...base, ...section } })
-    logger.info({ eventId: id, itemId, ticketNo: job.ticketNo }, `${type} recorded`)
+    const ticketNo = await linkTicketOf(itemId, job.ticketNo)
+    await recordEvent({ id, organisationId: job.organisationId, type, repairItemId: itemId, ticketNo, payload: { ...base, ...section } })
+    logger.info({ eventId: id, itemId, ticketNo }, `${type} recorded`)
     return id
   } catch (err) {
     logger.error({ err, itemId }, `${type} could not be recorded`)

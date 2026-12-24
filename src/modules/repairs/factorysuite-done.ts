@@ -19,14 +19,25 @@ export interface DoneShape {
   stageHistory: unknown
 }
 
-/** Completed by FactorySuite: the move to completed was FactorySuite's, and no one here completed it. */
+/**
+ * Completed by FactorySuite: the move INTO completed was FactorySuite's, and
+ * no one here completed it. Entries logged while the job already stood
+ * completed are notes, not moves: FactorySuite's acknowledgements of our
+ * events land under the organisation's name ("Offgrid acknowledged the
+ * accepted job"), and reading the newest of them refused MUFINDI - FT 13's
+ * technician (SR-2026-0003, 2026-12-24). So walk back over the trailing run
+ * of completed (and stageless) entries and judge its first.
+ */
 export function doneInFactorySuite(job: DoneShape): boolean {
   if (job.stage !== 'completed' || job.completedById) return false
   const trail = Array.isArray(job.stageHistory) ? (job.stageHistory as { stage?: string; byName?: string | null }[]) : []
+  let moveIn: { stage?: string; byName?: string | null } | null = null
   for (let i = trail.length - 1; i >= 0; i--) {
-    if (trail[i]?.stage === 'completed') return trail[i]?.byName === BY
+    const stage = trail[i]?.stage
+    if (stage === 'completed') moveIn = trail[i]!
+    else if (stage) break
   }
-  return false
+  return moveIn?.byName === BY
 }
 
 /** The technician who accepted the job, on a job FactorySuite marked done. */
