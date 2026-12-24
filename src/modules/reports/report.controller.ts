@@ -5,7 +5,7 @@ import * as service from './report.service.js'
 import { generateReportPdf, PDF_REPORT_KINDS, type PdfReportKind } from './report-pdf.service.js'
 import { loadEndOfShift, orgHeading } from './end-of-shift.data.js'
 import { endOfShiftDoc, reportNumber, endOfShiftFileName, type ShiftDoc } from './end-of-shift.pdf.js'
-import type { CreatePeriodDto, CreateEngineSessionDto, ListPeriodQuery, ListEngineSessionQuery, ListSummaryQuery, MovementReportQuery, MovementEventsQuery, MovementPdfBody, EndOfShiftQuery, EndOfShiftBody, ShiftDocBody, TankersReportBody, TatFuelReportQuery, ProbeReportQuery, RecoveryReportQuery } from './report.schema.js'
+import type { CreatePeriodDto, CreateEngineSessionDto, ListPeriodQuery, ListEngineSessionQuery, ListSummaryQuery, MovementReportQuery, MovementEventsQuery, MovementPdfBody, EndOfShiftQuery, EndOfShiftBody, ShiftDocBody, TankersReportBody, TatFuelReportQuery, ProbeReportQuery, RecoveryReportQuery, TripBreakdownQuery } from './report.schema.js'
 import { getMovementReport, editedMovementReport, type MovementReport } from './movement-report.service.js'
 import { getMovementEvents } from './movement-events.service.js'
 import { getTankersReport } from './tankers-report.service.js'
@@ -17,6 +17,8 @@ import { getRecoveryVehicleReport } from './recovery-report.service.js'
 import { reportPool, sendReport, type ReportFile } from '../../lib/offload/report-jobs.js'
 import type { PostedReport } from '../../lib/offload/cpu-tasks.js'
 import { recoveryReportFileName, renderRecoveryReportPdf } from './recovery-report.pdf.js'
+import { getTripBreakdown } from './trip-breakdown.service.js'
+import { renderTripBreakdownPdf, tripBreakdownFileName } from './trip-breakdown.pdf.js'
 import { getDashcamHealthReport as fetchDashcamHealth } from '../dashcam/dashcam-health.service.js'
 import { renderDashcamHealthPdf, dashcamHealthFileName } from '../dashcam/dashcam-health.pdf.js'
 import { getFleetRegister } from './fleet-register.service.js'
@@ -315,6 +317,18 @@ export const downloadRecoveryReport: RequestHandler = async (req, res, next) => 
     const q = req.query as unknown as RecoveryReportQuery
     const report = await getRecoveryVehicleReport(p(req, 'orgId'), q.day, req.authz?.vehicleIds ?? null, q.vehicle)
     sendPdf(res, await renderRecoveryReportPdf(report, q.landscape === '1'), recoveryReportFileName(q.day, q.vehicle))
+  } catch (err) { next(err) }
+}
+
+/**
+ * GET /organisations/:orgId/reports/trip-breakdown.pdf?vehicleId&from&to — one
+ * unit's days cut into 20 km sections, read from Wialon (operator, 24 Dec 2026).
+ */
+export const downloadTripBreakdown: RequestHandler = async (req, res, next) => {
+  try {
+    const q = req.query as unknown as TripBreakdownQuery
+    const report = await getTripBreakdown(p(req, 'orgId'), q.vehicleId, q.from, q.to, req.authz?.vehicleIds ?? null)
+    sendPdf(res, await renderTripBreakdownPdf(report), tripBreakdownFileName(report.plate, q.from, q.to))
   } catch (err) { next(err) }
 }
 
