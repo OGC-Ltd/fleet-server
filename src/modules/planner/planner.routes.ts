@@ -44,6 +44,8 @@ router.get('/factory-fuel/kept', requirePermission('fuel_filling:read'), validat
 // headers, planned output, field records and work locations' fences
 // (factory-ops.ts). A fuel report, so the fuel fillings' right.
 router.get('/factory-ops', requirePermission('fuel_filling:read'), validateQuery(factoryFuelQuerySchema), ctrl.factoryOps)
+// Fuel Metrics › Fuel Stock: FactorySuite's tanks, dips, deliveries, transfers and differences (operator, 24 Dec 2026)
+router.get('/fuel-stock', requirePermission('fuel_filling:read'), validateQuery(factoryFuelQuerySchema), ctrl.fuelStock)
 // Reports › Fuel › Fuelling Plan: one day's plans and requests against the
 // pumps (fuelling-plan.ts), as figures and as the PDF
 router.get('/fuelling-plan', requirePermission('fuel_filling:read'), validateQuery(fuellingPlanQuerySchema), ctrl.fuellingPlan)

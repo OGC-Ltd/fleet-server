@@ -3,6 +3,7 @@ import { sendSuccess } from '../../core/response/response.js'
 import * as svc from './planner.service.js'
 import { workPlansForMap, usualPumpsFor, factoryFuelFor, factoryFuelRefillsFor, factoryFuelShiftsFor, keptShiftsFor, factoryOperatorsFor, factorySupervisorsFor, planSubmissionsFor, factoryOpsFor } from './work-plans.service.js'
 import { tankDays as tankDaysFor } from './tank-days.js'
+import { fuelStockFor } from './fuel-stock.service.js'
 import { workPlanUpdatesFor } from './work-plan-watch.js'
 import type { PreviewSheet, SaveSheet, PlanListQuery, StopUpdate, PlanList, CustomerFence, WorkPlansQuery, PlanSubmissionsQuery, FactoryFuelQuery, FactoryFuelRefillsQuery, FuellingPlanQuery } from './planner.schema.js'
 import { buildFuellingPlan, fuellingLead, type FuellingPlan } from './fuelling-plan.js'
@@ -114,6 +115,14 @@ export const factoryFuel: RequestHandler = async (req, res, next) => {
   try {
     const q = req.query as unknown as FactoryFuelQuery
     sendSuccess(res, await factoryFuelFor(p(req, 'orgId'), q.from, q.to))
+  } catch (err) { next(err) }
+}
+
+/** Fuel Metrics › Fuel Stock: FactorySuite's fuel stock for the range, or `{ factory: null }` (fuel-stock.service.ts). */
+export const fuelStock: RequestHandler = async (req, res, next) => {
+  try {
+    const q = req.query as unknown as FactoryFuelQuery
+    sendSuccess(res, await fuelStockFor(p(req, 'orgId'), q.from, q.to))
   } catch (err) { next(err) }
 }
 
