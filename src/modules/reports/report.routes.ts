@@ -10,6 +10,7 @@ import {
   listEngineSessionQuerySchema,
   listSummaryQuerySchema,
   recoveryReportQuerySchema,
+  tripBreakdownQuerySchema,
   movementReportQuerySchema,
   movementEventsQuerySchema,
   movementPdfBodySchema,
@@ -75,6 +76,7 @@ router.get('/reports/alarm-distribution', requirePermission('vehicle:read'), val
 router.get('/reports/unauthorized-passengers', requirePermission('telemetry:read'), validateQuery(dayRangeQuerySchema), ranged.unauthorizedPassengers)
 router.get('/reports/recovery', requirePermission('telemetry:read'), validateQuery(recoveryReportQuerySchema), reportGate, ctrl.getRecoveryReport)
 router.get('/reports/recovery.pdf', requirePermission('telemetry:read'), validateQuery(recoveryReportQuerySchema), reportGate, ctrl.downloadRecoveryReport)
+router.get('/reports/trip-breakdown.pdf', requirePermission('telemetry:read'), validateQuery(tripBreakdownQuerySchema), reportGate, ctrl.downloadTripBreakdown)
 // The rows the page made, for one organisation or several together, drawn on the letterhead.
 // User-read users need this renderer for the group-scoped Login Activity report;
 // telemetry-read report users retain access to their existing editable reports.

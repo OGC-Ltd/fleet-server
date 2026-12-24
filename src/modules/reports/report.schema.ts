@@ -151,6 +151,25 @@ export const recoveryReportQuerySchema = z.object({
 })
 export type RecoveryReportQuery = z.infer<typeof recoveryReportQuerySchema>
 
+const isCalendarDay = (day: string) => {
+  const t = Date.parse(`${day}T00:00:00Z`)
+  return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === day
+}
+/** The Trip breakdown's request: one unit, fleet days first to last, a week at most (operator, 24 Dec 2026). */
+export const tripBreakdownQuerySchema = z.object({
+  vehicleId: z.string().min(1),
+  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'from must be YYYY-MM-DD'),
+  to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'to must be YYYY-MM-DD'),
+}).superRefine(({ from, to }, ctx) => {
+  if (!isCalendarDay(from)) ctx.addIssue({ code: 'custom', path: ['from'], message: 'from must be a valid calendar date' })
+  if (!isCalendarDay(to)) ctx.addIssue({ code: 'custom', path: ['to'], message: 'to must be a valid calendar date' })
+  if (!isCalendarDay(from) || !isCalendarDay(to)) return
+  const days = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000 + 1
+  if (days < 1) ctx.addIssue({ code: 'custom', path: ['to'], message: 'to must not be before from' })
+  else if (days > 7) ctx.addIssue({ code: 'custom', path: ['to'], message: 'Pick 7 days at most' })
+})
+export type TripBreakdownQuery = z.infer<typeof tripBreakdownQuerySchema>
+
 const PROBE_REPORT_MAX_DAYS = 31
 /** The Probe Disconnection Report's request: fleet days, first to last. */
 export const probeReportQuerySchema = z.object({

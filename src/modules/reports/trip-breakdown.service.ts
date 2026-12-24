@@ -1,0 +1,174 @@
+/**
+ * Trip breakdown (operator, 24 Dec 2026): a unit's days read straight from
+ * Wialon and shaped by ./trip-breakdown.ts. Wialon and not our telemetry: our
+ * rows are thinned and carry no raw probe values, and the report is cut on the
+ * tracker's own odometer and the probe's own calibration.
+ *
+ * The Wialon unit is the one the vehicle is linked to. When that one gives no
+ * litres and another Wialon unit carries the same plate with a calibrated
+ * probe, that one is read instead: KCC 386Z has an old FMB140 unit beside the
+ * one carrying its probes (operator: "like we did for KCC").
+ *
+ * Days are read one after another on one session: a week is seven message
+ * loads, and reports that fanned out reads have exhausted the pool before.
+ */
+import { env } from '../../config/env.js'
+import { logger } from '../../lib/logger.js'
+import { prisma } from '../../lib/prisma.js'
+import { BadRequestError, NotFoundError } from '../../core/errors/errors.js'
+import { fleetDayBounds } from '../../lib/provider-time.js'
+import { reverseGeocode, cachedPlace } from '../../lib/geocode.js'
+import { WialonClient } from '../../providers/wialon/wialon.client.js'
+import { wialonIdOf } from './speed-report.service.js'
+import { pointsOf, tankLabel, tanksOf, tripDay, type Point, type Tank, type TripDay, type WialonMsg, type WialonSensor } from './trip-breakdown.js'
+
+export const MAX_DAYS = 7
+const PAGE = 5_000
+/** Place names wait no longer than this in all; any still unknown show their coordinates. */
+const PLACES_BUDGET_MS = 40_000
+
+export interface BreakdownDay {
+  /** YYYY-MM-DD, Nairobi. */
+  day: string
+  /** The window read, ms. */
+  from: number
+  to: number
+  /** The day had not ended when it was read. */
+  running: boolean
+  trip: TripDay
+}
+
+export interface TripBreakdown {
+  plate: string
+  type: string
+  orgName: string
+  tanks: Array<{ label: string; capacity: number }>
+  days: BreakdownDay[]
+  /** Full place label of a reading, by its time (s); null: none known. */
+  places: Record<number, string | null>
+  generatedAt: number
+}
+
+interface WialonUnit { id: number; nm: string; sens?: Record<string, WialonSensor> }
+
+async function findUnits(client: WialonClient, spec: { propName: string; propValueMask: string }): Promise<WialonUnit[]> {
+  const res = await client.call<{ items?: WialonUnit[] }>('core/search_items', {
+    spec: { itemsType: 'avl_unit', sortType: spec.propName, ...spec }, force: 1, flags: 0x1 | 0x1000, from: 0, to: 0,
+  })
+  return res.items ?? []
+}
+
+const sensorsOf = (u: WialonUnit) => Object.values(u.sens ?? {})
+
+/** The vehicle's own Wialon unit, or a same-plate unit that carries the probes. */
+export async function pickUnit(client: WialonClient, linkedId: number, plate: string): Promise<{ unit: WialonUnit; tanks: Tank[] }> {
+  const [linked] = await findUnits(client, { propName: 'sys_id', propValueMask: String(linkedId) })
+  if (!linked) throw new NotFoundError('Wialon unit')
+  const own = tanksOf(sensorsOf(linked))
+  if (own.length) return { unit: linked, tanks: own }
+  const mask = `*${plate.trim().replace(/\s+/g, '*')}*`
+  const others = (await findUnits(client, { propName: 'sys_name', propValueMask: mask }).catch(() => []))
+    .filter(u => u.id !== linkedId)
+  for (const u of others) {
+    const tanks = tanksOf(sensorsOf(u))
+    if (tanks.length) return { unit: u, tanks }
+  }
+  return { unit: linked, tanks: [] }
+}
+
+async function readDay(client: WialonClient, itemId: number, from: number, to: number): Promise<WialonMsg[]> {
+  const loaded = await client.call<{ count?: number }>('messages/load_interval', {
+    itemId, timeFrom: from, timeTo: to, flags: 0, flagsMask: 0, loadCount: 0,
+  })
+  const total = loaded.count ?? 0
+  const out: WialonMsg[] = []
+  try {
+    for (let i = 0; i < total; i += PAGE) {
+      const page = await client.call<Record<string, WialonMsg> | WialonMsg[]>('messages/get_messages', {
+        indexFrom: i, indexTo: Math.min(i + PAGE, total) - 1,
+      })
+      for (const m of Array.isArray(page) ? page : Object.values(page)) if (m && typeof m.t === 'number') out.push({ t: m.t, pos: m.pos, p: m.p })
+    }
+  } finally {
+    await client.call('messages/unload', {}).catch(() => { /* best effort */ })
+  }
+  return out
+}
+
+/** Every YYYY-MM-DD from `from` to `to`, both included. */
+export function daysBetween(from: string, to: string): string[] {
+  const out: string[] = []
+  for (let t = Date.parse(`${from}T00:00:00Z`); t <= Date.parse(`${to}T00:00:00Z`); t += 86_400_000) out.push(new Date(t).toISOString().slice(0, 10))
+  return out
+}
+
+/** The readings each report names a place for: the working day's ends and every section's. */
+export function namedPoints(days: BreakdownDay[]): Point[] {
+  const out: Point[] = []
+  for (const d of days) {
+    const w = d.trip.work
+    if (!w) continue
+    out.push(w[0]!, w[w.length - 1]!)
+    for (const s of d.trip.sections) out.push(s.start, s.end)
+  }
+  return out
+}
+
+async function placesFor(points: Point[]): Promise<Record<number, string | null>> {
+  const out: Record<number, string | null> = {}
+  const deadline = Date.now() + PLACES_BUDGET_MS
+  for (const p of points) {
+    if (p.t in out || p.lat == null || p.lng == null) continue
+    const left = deadline - Date.now()
+    out[p.t] = left <= 0
+      ? cachedPlace(p.lat, p.lng)
+      : await Promise.race([reverseGeocode(p.lat, p.lng), new Promise<null>(r => setTimeout(() => r(null), left))])
+  }
+  return out
+}
+
+/** "CPO - Menengai - KCN 913F" -> "CPO"; else our own vehicle type, in words. */
+function typeOf(wialonName: string, vehicleType: string): string {
+  const parts = wialonName.split(' - ').map(s => s.trim())
+  if (parts.length >= 3 && parts[0]) return parts[0]
+  return vehicleType.replace(/_/g, ' ').toLowerCase().replace(/^./, c => c.toUpperCase())
+}
+
+export async function getTripBreakdown(orgId: string, vehicleId: string, from: string, to: string, allowed: Set<string> | null, now = Date.now()): Promise<TripBreakdown> {
+  const days = daysBetween(from, to)
+  if (!days.length) throw new BadRequestError('The first day must not be after the last')
+  if (days.length > MAX_DAYS) throw new BadRequestError(`Pick ${MAX_DAYS} days at most`)
+  if (allowed && !allowed.has(vehicleId)) throw new NotFoundError('Vehicle')
+  const vehicle = await prisma.vehicle.findFirst({
+    where: { id: vehicleId, organisationId: orgId },
+    select: { registrationPlate: true, name: true, vehicleType: true, deviceId: true, organisation: { select: { name: true } } },
+  })
+  if (!vehicle) throw new NotFoundError('Vehicle')
+  const linkedId = wialonIdOf(vehicle.deviceId)
+  if (linkedId == null) throw new BadRequestError('This unit is not on Wialon, so it has no trip breakdown')
+
+  const client = new WialonClient(env.WIALON_TOKEN || process.env['access_token'] || '', env.WIALON_API_URL)
+  try {
+    const { unit, tanks } = await pickUnit(client, linkedId, vehicle.registrationPlate ?? vehicle.name)
+    const out: BreakdownDay[] = []
+    for (const day of days) {
+      const b = fleetDayBounds(day)
+      if (!b || b.from.getTime() > now) continue
+      const toMs = Math.min(b.to.getTime(), now)
+      const msgs = await readDay(client, unit.id, Math.floor(b.from.getTime() / 1000), Math.floor(toMs / 1000) - 1)
+      out.push({ day, from: b.from.getTime(), to: toMs, running: toMs < b.to.getTime(), trip: tripDay(pointsOf(msgs, tanks)) })
+    }
+    if (!out.length) throw new BadRequestError('Those days have not started yet')
+    return {
+      plate: vehicle.registrationPlate ?? vehicle.name,
+      type: typeOf(unit.nm, vehicle.vehicleType),
+      orgName: vehicle.organisation.name,
+      tanks: tanks.map(t => ({ label: tankLabel(t), capacity: t.capacity })),
+      days: out,
+      places: await placesFor(namedPoints(out)),
+      generatedAt: now,
+    }
+  } finally {
+    await client.logout().catch((err: unknown) => logger.debug({ err }, 'Trip breakdown: Wialon logout failed'))
+  }
+}
