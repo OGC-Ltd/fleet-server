@@ -541,6 +541,19 @@ export interface RaiFactorySuiteSensorJobRow {
   dateState?:  string | null
 }
 
+/**
+ * GET /fuel/stock's six lists, passed on as FactorySuite gives them (the page
+ * mirrors FactorySuite; nothing here is worked out on our side).
+ */
+export interface RaiFactorySuiteFuelStock {
+  tanks:       Record<string, unknown>[]
+  days:        Record<string, unknown>[]
+  dips:        Record<string, unknown>[]
+  deliveries:  Record<string, unknown>[]
+  transfers:   Record<string, unknown>[]
+  differences: Record<string, unknown>[]
+}
+
 export class RaiFactorySuiteClient {
   constructor(
     private readonly baseUrl: string = raiFactorySuiteApi.url,
@@ -689,6 +702,32 @@ export class RaiFactorySuiteClient {
     const q = new URLSearchParams({ from, to, limit: '1000' })
     if (factoryCode) q.set('factoryCode', factoryCode)
     return this.get<RaiFactorySuiteSivRow>(`/fuel/sivs?${q}`)
+  }
+
+  /**
+   * A factory's fuel stock over `from`..`to` (both inclusive, at most 31 days):
+   * `{ tanks, days, dips, deliveries, transfers, differences }`, one object,
+   * not a list. Read live on 2026-12-24: only MUFINDI PAPER MILLS has rows;
+   * an organisation's own code is "Unknown factory code".
+   */
+  async getFuelStock(from: string, to: string, factoryCode: string): Promise<RaiFactorySuiteFuelStock> {
+    const q = new URLSearchParams({ factoryCode, from, to })
+    const path = `/fuel/stock?${q}`
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+    try {
+      const res = await fetch(`${this.baseUrl}${path}`, {
+        headers: { accept: 'application/json', 'X-API-Key': this.apiKey },
+        signal:  controller.signal,
+      })
+      if (!res.ok) throw new Error(`RaiFactorySuite /fuel/stock responded ${res.status}`)
+      const body = (await res.json()) as Partial<Record<keyof RaiFactorySuiteFuelStock, unknown>> & { data?: unknown }
+      const o = (body.data && typeof body.data === 'object' && !Array.isArray(body.data) ? body.data : body) as Record<string, unknown>
+      const list = (k: string) => (Array.isArray(o[k]) ? (o[k] as Record<string, unknown>[]) : [])
+      return { tanks: list('tanks'), days: list('days'), dips: list('dips'), deliveries: list('deliveries'), transfers: list('transfers'), differences: list('differences') }
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   /** Field audits, checks or sightings over `from`..`to` — see RaiFactorySuiteFieldRow. */
