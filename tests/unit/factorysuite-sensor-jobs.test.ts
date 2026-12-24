@@ -132,6 +132,8 @@ describe('syncSensorJobs', () => {
     p.organisation.findUnique.mockResolvedValue({ name: 'Mufindi Paper Mills' })
     p.repairReportItem.findMany.mockResolvedValue([job()])
     p.repairReportItem.updateMany.mockResolvedValue({ count: 1 })
+    p.repairReportItem.findFirst.mockResolvedValue(null)
+    p.integrationEvent.findMany.mockResolvedValue([{ ticketNo: 'RT-2026-00992', repairItemId: 'item' }])
     p.repairWorkEntry.findMany.mockResolvedValue([])
     p.repairWorkEntry.create.mockResolvedValue({})
   })
@@ -140,7 +142,7 @@ describe('syncSensorJobs', () => {
     const now = new Date('2026-12-23T14:00:00Z')
     const r = await syncSensorJobs([ft01()], { silent: true, now })
     expect(r).toMatchObject({ jobs: 1, matched: 1, moved: 1 })
-    expect(p.repairReportItem.findMany.mock.calls[0][0].where).toMatchObject({ ticketNo: { in: ['RT-2026-00992'] }, resolvedAt: null })
+    expect(p.repairReportItem.findMany.mock.calls[0][0].where).toEqual({ resolvedAt: null, OR: [{ ticketNo: { in: ['RT-2026-00992'] } }, { id: { in: ['item'] } }] })
     const { where, data } = p.repairReportItem.updateMany.mock.calls[0][0]
     expect(where).toEqual({ id: 'item', resolvedAt: null, stage: 'awaiting_assessment' })
     expect(data.stage).toBe('completed')
@@ -150,8 +152,11 @@ describe('syncSensorJobs', () => {
     expect(data.resolvedAt).toBeUndefined()
     expect(data.verifiedAt).toBeUndefined()
     expect(data.stageHistory.map((e: { stage: string; byName: string }) => [e.stage, e.byName])).toEqual([
-      ['awaiting_assessment', 'FactorySuite'], ['completed', 'FactorySuite'],
+      ['awaiting_assessment', 'FactorySuite'], ['completed', 'FactorySuite'], ['completed', 'FactorySuite'],
     ])
+    // The ticket now goes by FactorySuite's card number (operator, 2026-12-24).
+    expect(data.ticketNo).toBe('SR-2026-0004')
+    expect(data.stageHistory.at(-1).note).toBe("Ticket RT-2026-00992 now goes by FactorySuite's job card SR-2026-0004")
     expect(p.repairWorkEntry.create).toHaveBeenCalledTimes(1)
     expect(p.repairWorkEntry.create.mock.calls[0][0].data).toMatchObject({ kind: 'repair', byName: 'FactorySuite', byId: null, repairItemId: 'item' })
   })
@@ -195,7 +200,7 @@ describe('syncSensorJobs', () => {
   it('a rejected verification stays rejected: the done already on the trail does not move it back', async () => {
     const first = sensorJobSteps(ft01())
     p.repairReportItem.findMany.mockResolvedValue([job({
-      stage: 'fixing',
+      stage: 'fixing', ticketNo: 'SR-2026-0004',
       stageHistory: first.filter((s) => s.trail).map((s) => ({ stage: 'completed', at: '', by: null, byName: 'FactorySuite', note: s.trail })),
     })])
     p.repairWorkEntry.findMany.mockResolvedValue(first.filter((s) => s.log).map((s) => ({ text: s.log!.text })))
@@ -208,7 +213,7 @@ describe('syncSensorJobs', () => {
   it('a second read of the same job writes nothing', async () => {
     const first = sensorJobSteps(ft01())
     p.repairReportItem.findMany.mockResolvedValue([job({
-      stage: 'completed',
+      stage: 'completed', ticketNo: 'SR-2026-0004',
       stageHistory: first.filter((s) => s.trail).map((s) => ({ stage: 'completed', at: '', by: null, byName: 'FactorySuite', note: s.trail })),
     })])
     p.repairWorkEntry.findMany.mockResolvedValue(first.filter((s) => s.log).map((s) => ({ text: s.log!.text })))
@@ -223,8 +228,21 @@ describe('syncSensorJobs', () => {
     p.repairReportItem.findMany.mockResolvedValue([])
     const r = await syncSensorJobs([ft01({ ticketNo: null }), ft01({ ticketNo: 'RT-2026-00001' })], { silent: true })
     expect(r).toMatchObject({ jobs: 2, matched: 0, moved: 0 })
-    expect(p.repairReportItem.findMany.mock.calls[0][0].where.ticketNo).toEqual({ in: ['RT-2026-00001'] })
+    expect(p.repairReportItem.findMany.mock.calls[0][0].where.OR[0].ticketNo).toEqual({ in: ['RT-2026-00001'] })
     expect(p.repairReportItem.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('a renamed job is still found through the RT number its events carried', async () => {
+    p.repairReportItem.findMany.mockResolvedValue([job({ ticketNo: 'SR-2026-0004' })])
+    const r = await syncSensorJobs([ft01()], { silent: true })
+    expect(r).toMatchObject({ matched: 1, moved: 1 })
+    expect(p.repairReportItem.updateMany.mock.calls[0][0].data.ticketNo).toBeUndefined()
+  })
+
+  it('a card number another job already goes by is not taken', async () => {
+    p.repairReportItem.findFirst.mockResolvedValue({ id: 'other' })
+    await syncSensorJobs([ft01()], { silent: true })
+    expect(p.repairReportItem.updateMany.mock.calls[0][0].data.ticketNo).toBeUndefined()
   })
 
   it('a move made meanwhile wins: no work-log lines on a lost race', async () => {
@@ -326,7 +344,7 @@ describe('syncSensorJobs: FactorySuite stage lines', () => {
     expect(written()).toEqual(['FactorySuite: Waiting (SR-2026-0004)', 'FactorySuite: Part needed (SR-2026-0004)'])
 
     p.repairReportItem.updateMany.mockClear()
-    p.repairReportItem.findMany.mockResolvedValue([job({ stage: 'booked', stageHistory: onTrail(...sensorJobSteps(partNeeded()).filter((s) => s.trail).map((s) => s.trail!)) })])
+    p.repairReportItem.findMany.mockResolvedValue([job({ stage: 'booked', ticketNo: 'SR-2026-0004', stageHistory: onTrail(...sensorJobSteps(partNeeded()).filter((s) => s.trail).map((s) => s.trail!)) })])
     await syncSensorJobs([partNeeded()], { silent: true })
     expect(p.repairReportItem.updateMany).not.toHaveBeenCalled()
   })

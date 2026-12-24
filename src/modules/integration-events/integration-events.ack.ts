@@ -19,6 +19,7 @@ import { Prisma } from '../../../generated/prisma/client.js'
 import { logger } from '../../lib/logger.js'
 import { prisma } from '../../lib/prisma.js'
 import { emitDashboardRepairChanged } from '../../lib/sse.js'
+import { isOurTicket } from './integration-events.js'
 import { appendStage } from '../repairs/repairs.repository.js'
 import type { Stage } from '../repairs/repairs.schema.js'
 import { requestWorkshopSync } from '../repairs/factorysuite-workshop.runner.js'
@@ -86,8 +87,13 @@ export async function handleAck(
       },
     })
     if (!found.repairItemId) return
-    const job = await tx.repairReportItem.findUnique({ where: { id: found.repairItemId }, select: { stage: true, stageHistory: true } })
+    const job = await tx.repairReportItem.findUnique({ where: { id: found.repairItemId }, select: { stage: true, stageHistory: true, ticketNo: true } })
     if (!job) return
+    // The job goes by the card's number from now on (operator, 2026-12-24);
+    // our RT number stays the link FactorySuite matches on (linkTicketOf).
+    const card = newCard ? shortCard(newCard) : null
+    const rename = !!card && isOurTicket(job.ticketNo) && card !== job.ticketNo
+      && !(await tx.repairReportItem.findFirst({ where: { ticketNo: card }, select: { id: true } }))
     const who = scope?.by ?? 'FactorySuite'
     const what = found.type === 'event.probe.assessed' ? 'the assessment'
       : found.type === 'event.probe.verified' ? 'the verification' : 'the accepted job'
@@ -98,8 +104,10 @@ export async function handleAck(
       where: { id: found.repairItemId },
       data: {
         stageHistory: appendStage(job.stageHistory, {
-          stage: job.stage as Stage, at: now.toISOString(), by: null, byName: who, note,
+          stage: job.stage as Stage, at: now.toISOString(), by: null, byName: who,
+          note: rename ? `${note}: the ticket now goes by ${card}` : note,
         }) as unknown as Prisma.InputJsonValue,
+        ...(rename ? { ticketNo: card } : {}),
       },
     })
   })

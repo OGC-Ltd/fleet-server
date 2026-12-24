@@ -31,6 +31,25 @@ describe('doneInFactorySuite', () => {
     expect(doneInFactorySuite(done({ stage: 'fixing' }))).toBe(false)
     expect(doneInFactorySuite(done({ stageHistory: null }))).toBe(false)
   })
+  it('acknowledgements logged after FactorySuite completed it do not count as the move (MUFINDI - FT 13, SR-2026-0003)', () => {
+    const trail = [
+      { stage: 'awaiting_assessment', byName: 'QA' },
+      { stage: 'awaiting_assessment', byName: 'FactorySuite', note: 'Accepted in FactorySuite by Rai logistics (SR-2026-0003)' },
+      { stage: 'completed', byName: 'FactorySuite', note: 'Repair done by Rai logistics in FactorySuite (SR-2026-0003)' },
+      { stage: 'completed', byName: 'FactorySuite', note: 'FactorySuite: Work done (SR-2026-0003)' },
+      { stage: 'completed', byName: 'Offgrid', note: 'Offgrid acknowledged the accepted job' },
+      { byName: 'Offgrid', note: '' },
+      { stage: 'completed', byName: 'Offgrid', note: 'Offgrid acknowledged the accepted job' },
+    ]
+    expect(doneInFactorySuite(done({ stageHistory: trail }))).toBe(true)
+    expect(assigneeMayVerify(done({ stageHistory: trail }), 'qa')).toBe(true)
+  })
+  it('a job sent back and completed again here is judged on the second move in', () => {
+    expect(doneInFactorySuite(done({ stageHistory: [
+      { stage: 'completed', byName: 'FactorySuite' }, { stage: 'fixing', byName: 'Room' },
+      { stage: 'completed', byName: 'QA' }, { stage: 'completed', byName: 'Offgrid' },
+    ] }))).toBe(false)
+  })
 })
 
 describe('assigneeMayVerify', () => {

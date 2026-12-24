@@ -10,7 +10,7 @@ vi.mock('../../src/modules/repairs/factorysuite-workshop.runner.js', async (orig
 
 import { prismaMock } from '../helpers/prisma.mock.js'
 import {
-  isSensorJob, publishProbeAccepted, publishProbeAssessed, publishProbeVerified, technicianOf,
+  isOurTicket, isSensorJob, linkTicketOf, publishProbeAccepted, publishProbeAssessed, publishProbeVerified, technicianOf,
   PROBE_ACCEPTED, PROBE_ASSESSED, PROBE_VERIFIED,
 } from '../../src/modules/integration-events/integration-events.js'
 import { backoffMs, pushDue, sign } from '../../src/modules/integration-events/integration-events.push.js'
@@ -274,6 +274,22 @@ describe('the acknowledgement', () => {
     expect(emitDashboardRepairChanged).toHaveBeenCalledWith('org')
   })
 
+  it('the job then goes by the card\'s number, unless another job already does (operator, 2026-12-24)', async () => {
+    p.integrationEvent.findFirst.mockResolvedValue({ ...stored, type: 'event.probe.accepted' })
+    p.repairReportItem.findUnique.mockResolvedValue({ stage: 'awaiting_assessment', stageHistory: [], ticketNo: 'RT-2026-00939' })
+    p.repairReportItem.findFirst.mockResolvedValue(null)
+    expect(await handleAck({ eventId: 'ev1', jobCardNumber: 'SR-2026-0003' }, new Date(), { orgIds: ['org'], by: 'Offgrid' })).toBe('acknowledged')
+    const data = p.repairReportItem.update.mock.calls[0][0].data
+    expect(data.ticketNo).toBe('SR-2026-0003')
+    expect(data.stageHistory.at(-1).note).toBe('Offgrid acknowledged the accepted job and opened job card SR-2026-0003: the ticket now goes by SR-2026-0003')
+
+    p.repairReportItem.update.mockClear()
+    p.integrationEvent.findFirst.mockResolvedValue({ ...stored, type: 'event.probe.accepted' })
+    p.repairReportItem.findFirst.mockResolvedValue({ id: 'other' })
+    await handleAck({ eventId: 'ev1', jobCardNumber: 'SR-2026-0003' })
+    expect(p.repairReportItem.update.mock.calls[0][0].data.ticketNo).toBeUndefined()
+  })
+
   it('finds the event by our ticket when no eventId comes', async () => {
     expect(await handleAck({ ticketNumber: 'RT-2026-00123' })).toBe('acknowledged')
     expect(p.integrationEvent.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { ticketNo: 'RT-2026-00123' } }))
@@ -310,5 +326,20 @@ describe('sensor job cards', () => {
       expect(isWorkshopEvent(k)).toBe(true)
     }
     expect(isWorkshopEvent('event.probe.acknowledged')).toBe(false)
+  })
+})
+
+describe('linkTicketOf: FactorySuite keeps hearing our RT number', () => {
+  it('our number as it is; a card number gives way to the RT number the first event carried', async () => {
+    expect(isOurTicket('RT-2026-00939')).toBe(true)
+    expect(isOurTicket('SR-2026-0003')).toBe(false)
+    p.integrationEvent.findFirst.mockReset()
+    expect(await linkTicketOf('item', 'RT-2026-00939')).toBe('RT-2026-00939')
+    expect(p.integrationEvent.findFirst).not.toHaveBeenCalled()
+    p.integrationEvent.findFirst.mockResolvedValue({ ticketNo: 'RT-2026-00939' })
+    expect(await linkTicketOf('item', 'SR-2026-0003')).toBe('RT-2026-00939')
+    p.integrationEvent.findFirst.mockResolvedValue(null)
+    expect(await linkTicketOf('item', 'JC-2026-1353')).toBe('JC-2026-1353')
+    expect(await linkTicketOf('item', null)).toBeNull()
   })
 })
