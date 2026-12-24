@@ -192,6 +192,13 @@ export const PERMISSION_CATALOGUE = {
   // of their jobs in the app, not by push. Kept on technicians: given to
   // everyone, every account would appear in the assignee picker.
   'repair:take_jobs':      'Be handed repair jobs (told in the app, not by push)',
+  // A RESTRICTION, like vehicle:flagged_only: whoever holds it sees on Auto
+  // Workshop only the cards of their own jobs and of ControlTech jobs, with no
+  // history or workshop-wide figures. On no role (operator, 2026-12-24: every
+  // technician sees the whole board, as Jobs lists it, "but have a rule to
+  // hide"); IAM sets it per role or person. Read off the grants, never
+  // through holds(): the wildcard must not narrow a super admin.
+  'repair:workshop_own_cards': 'Auto Workshop: see only the cards of your own jobs',
   // Opened by suspected malicious damage on a repair; never gates the repair.
   'security_case:read':    'View security investigations',
   'security_case:update':  'Update security investigations',
@@ -249,6 +256,9 @@ export const ALL_PERMISSIONS = Object.keys(PERMISSION_CATALOGUE) as PermissionSl
 /** See `vehicle:flagged_only` in the catalogue. */
 export const FLAGGED_ONLY: PermissionSlug = 'vehicle:flagged_only'
 
+/** See `repair:workshop_own_cards` in the catalogue. */
+export const WORKSHOP_OWN_CARDS: PermissionSlug = 'repair:workshop_own_cards'
+
 /** The wildcard. Held only by super_admin, satisfies every check. */
 export const WILDCARD: PermissionSlug = 'platform:admin'
 
@@ -290,7 +300,8 @@ export const FULL_ACCESS = 'access:full'
 
 /**
  * What FULL_ACCESS does NOT carry:
- * - `vehicle:flagged_only` is a restriction: it would narrow the person.
+ * - `vehicle:flagged_only` and `repair:workshop_own_cards` are restrictions:
+ *   they would narrow the person.
  * - `organisation:create` / `:delete` act on tenants, not inside one.
  * - The rights that TELL somebody or HAND them work: full access must not
  *   start mailing, pushing or assigning jobs to the person. IAM gives those
@@ -298,7 +309,7 @@ export const FULL_ACCESS = 'access:full'
  * - The platform markers and the wildcard, never given to a person.
  */
 export const FULL_ACCESS_EXCLUDED: ReadonlySet<string> = new Set([
-  'vehicle:flagged_only',
+  'vehicle:flagged_only', 'repair:workshop_own_cards',
   'organisation:create', 'organisation:delete',
   'notification:push_control_room', 'notification:push_tickets',
   'notification:push_completed', 'notification:push_stores',

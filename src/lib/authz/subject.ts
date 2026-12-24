@@ -30,7 +30,7 @@
 import { prisma } from '../prisma.js'
 import { getCacheRedis } from '../redis.js'
 import { logger } from '../logger.js'
-import { FLAGGED_ONLY, FULL_ACCESS, WILDCARD, fullAccessRights } from '../permissions.js'
+import { FLAGGED_ONLY, FULL_ACCESS, WILDCARD, WORKSHOP_OWN_CARDS, fullAccessRights } from '../permissions.js'
 import { emitAccessChanged } from '../sse.js'
 
 // v2 (2026-12-23): Workshop-only technicians and ControlTech, so no subject cached before it is read.
@@ -604,4 +604,10 @@ export async function feedSourcesFor(userId: string, orgId: string): Promise<str
  */
 export async function feedGrantsFor(userId: string, orgId: string): Promise<string[]> {
   return restrictedSourcesHeld(await resolveSubject(userId), orgId)
+}
+
+/** Auto Workshop narrowed to their own jobs' cards in this organisation (`repair:workshop_own_cards`), never for a platform administrator. */
+export async function workshopOwnCardsIn(userId: string, orgId: string): Promise<boolean> {
+  const subject = await resolveSubject(userId)
+  return !subject.isPlatform && !!subject.orgs.get(orgId)?.permissions.has(WORKSHOP_OWN_CARDS)
 }

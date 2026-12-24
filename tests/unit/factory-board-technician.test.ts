@@ -1,12 +1,12 @@
 /**
- * Auto Workshop for a technician (operator, 2026-11-21): only the cards of
- * their ControlTech jobs that went on to the workshop, no booked-and-released
- * history and no workshop-wide figures.
+ * Auto Workshop (operator, 2026-12-24): everyone sees the whole board on their
+ * units, as Jobs lists it. `repair:workshop_own_cards`, on no role, hides the
+ * rest: only the cards of their ControlTech and own jobs, no history or figures.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-const flagged = vi.hoisted(() => ({ on: true }))
-vi.mock('../../src/lib/authz/subject.js', () => ({ flaggedOnlyIn: vi.fn(async () => flagged.on) }))
+const own = vi.hoisted(() => ({ on: false }))
+vi.mock('../../src/lib/authz/subject.js', () => ({ workshopOwnCardsIn: vi.fn(async () => own.on) }))
 vi.mock('../../src/modules/repairs/factorysuite-workshop.sync.js', () => ({
   searchParts: vi.fn(), vehicleJobCards: vi.fn(),
   workshopBoard: vi.fn(async () => ({
@@ -19,7 +19,7 @@ vi.mock('../../src/modules/repairs/factorysuite-workshop.sync.js', () => ({
       { id: 'c6', vehicleId: 'v1', repairItem: { queue: 'workshop', assignedToId: 'u1', assignmentStatus: 'accepted' } },
       { id: 'c7', vehicleId: 'v1', repairItem: { queue: 'workshop', assignedToId: 'u1', assignmentStatus: 'declined' } },
     ],
-    moves: [{ vehicle: { id: 'v1' } }],
+    moves: [{ vehicle: { id: 'v1' } }, { vehicle: { id: 'v2' } }],
     summary: { cards: 40 },
   })),
 }))
@@ -36,21 +36,33 @@ async function read(vehicleIds: Set<string> | null) {
   return (json.mock.calls[0]![0] as { data: { open: { id: string }[]; moves: unknown[]; summary: unknown } }).data
 }
 
-describe('the Auto Workshop board for a technician', () => {
-  beforeEach(() => { flagged.on = true })
+describe('the Auto Workshop board', () => {
+  beforeEach(() => { own.on = false })
 
-  it("shows only their ControlTech and My jobs cards, with no history or figures", async () => {
+  it('shows every card on the caller’s units, with the history and figures', async () => {
+    const out = await read(new Set(['v1']))
+    expect(out.open.map((c) => c.id)).toEqual(['c1', 'c2', 'c4', 'c5', 'c6', 'c7'])
+    expect(out.moves).toHaveLength(1)
+    expect(out.summary).toEqual({ cards: 40 })
+  })
+
+  it('shows the whole board to an unscoped caller', async () => {
+    const out = await read(null)
+    expect(out.open).toHaveLength(7)
+    expect(out.moves).toHaveLength(2)
+  })
+
+  it('with the own-cards rule: only their ControlTech and own jobs, no history or figures', async () => {
+    own.on = true
     const out = await read(new Set(['v1']))
     expect(out.open.map((c) => c.id)).toEqual(['c1', 'c5', 'c6'])
     expect(out.moves).toEqual([])
     expect(out.summary).toBeNull()
   })
 
-  it('leaves a vehicle-scoped non-technician as before', async () => {
-    flagged.on = false
-    const out = await read(new Set(['v1']))
-    expect(out.open.map((c) => c.id)).toEqual(['c1', 'c2', 'c4', 'c5', 'c6', 'c7'])
-    expect(out.moves).toHaveLength(1)
-    expect(out.summary).toEqual({ cards: 40 })
+  it('the own-cards rule narrows an unscoped caller too', async () => {
+    own.on = true
+    const out = await read(null)
+    expect(out.open.map((c) => c.id)).toEqual(['c1', 'c3', 'c5', 'c6'])
   })
 })
