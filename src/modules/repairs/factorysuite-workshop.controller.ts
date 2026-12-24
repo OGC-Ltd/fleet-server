@@ -2,7 +2,7 @@ import type { Request, RequestHandler } from 'express'
 import { z } from 'zod'
 import { sendSuccess } from '../../core/response/response.js'
 import { ForbiddenError } from '../../core/errors/errors.js'
-import { flaggedOnlyIn } from '../../lib/authz/subject.js'
+import { workshopOwnCardsIn } from '../../lib/authz/subject.js'
 import { jobCardsBetween, searchParts, vehicleJobCards as cardsOf, workshopBoard } from './factorysuite-workshop.sync.js'
 
 const p = (req: Request, key: string) => req.params[key] as string
@@ -34,20 +34,18 @@ export const board = handle(async (req) => {
   const q = boardQuery.parse(req.query)
   const out = await workshopBoard(p(req, 'orgId'), q.days ?? 7)
   const s = scope(req)
-  // A technician sees only the cards of their ControlTech jobs that went on
-  // to the workshop: no other card on the unit, no booked-and-released
-  // history, no workshop-wide figures (operator, 2026-11-21: "technicians
-  // don't need to see what is in the autoworkshop unless it's a unit under
-  // their controltech page that was flagged and has progressed into the
-  // autoworkshop").
-  if (s && req.authz && await flaggedOnlyIn(req.authz.userId, p(req, 'orgId'))) {
+  // Everyone sees the whole board on their units, as Jobs lists it (operator,
+  // 2026-12-24: Jobs showed 10 units in the workshop, Auto Workshop 1).
+  // `repair:workshop_own_cards`, on no role, hides the rest: only the cards of
+  // their ControlTech jobs and of their own jobs (My jobs), no booked-and-
+  // released history, no workshop-wide figures (the 2026-11-21 technician rule).
+  if (req.authz && await workshopOwnCardsIn(req.authz.userId, p(req, 'orgId'))) {
     const me = req.authz.userId
-    // A card of a ControlTech job, or of one of their own jobs (My jobs)
     const theirs = (j: NonNullable<(typeof out.open)[number]['repairItem']>) => j.queue === 'controltech'
       || (j.assignedToId === me && j.assignmentStatus !== 'declined') || j.workshopTechnicianId === me
     return {
       ...out,
-      open: out.open.filter((c) => c.vehicleId && s.has(c.vehicleId) && !!c.repairItem && theirs(c.repairItem)),
+      open: out.open.filter((c) => (!s || (c.vehicleId && s.has(c.vehicleId))) && !!c.repairItem && theirs(c.repairItem)),
       moves: [],
       summary: null,
     }
