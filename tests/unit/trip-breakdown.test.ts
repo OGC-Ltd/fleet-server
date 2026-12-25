@@ -15,7 +15,7 @@ import { prismaMock } from '../helpers/prisma.mock.js'
 import { workshopSpans } from '../../src/modules/repairs/workshop-presence.js'
 import {
   pointsOf, tanksOf, tripDay, againstWords, rankWords, shortPlace, kmPerL, durationWords, isHeavy,
-  sectionAt, eventsBySection, speedingSummary, secondsWords,
+  sectionAt, eventsBySection, speedingSummary, secondsWords, paramsSent,
   type DayEvents, type WialonMsg, type WialonSensor,
 } from '../../src/modules/reports/trip-breakdown.js'
 import { MAX_LISTED, renderTripBreakdownPdf, tripBreakdownFileName } from '../../src/modules/reports/trip-breakdown.pdf.js'
@@ -366,5 +366,82 @@ describe('Trip breakdown: the PDF with events', () => {
     const harsh = Array.from({ length: 35 }, (_, k) => ({ t: T0 + 3600 + k * 1200, kind: 'accel' as const, kmh: 40 }))
     const buf = await renderTripBreakdownPdf(report([day(700, 0.3)], ONE, {}, [{ harsh, speeding: [] }]))
     expect(pages(buf)).toBe(2 + 35)
+  })
+})
+
+// ── the summary, and a table that never splits a word (operator, 25 Dec 2026) ─
+describe('Trip breakdown: summary without the section pages', () => {
+  const q = (o: Record<string, string>) => tripBreakdownQuerySchema.parse({ vehicleId: 'v1', from: '2026-12-24', to: '2026-12-24', ...o })
+  it('asks for the full report unless sections=false', () => {
+    expect(q({}).sections).toBe(true)
+    expect(q({ sections: 'true' }).sections).toBe(true)
+    expect(q({ sections: 'false' }).sections).toBe(false)
+    expect(tripBreakdownQuerySchema.safeParse({ vehicleId: 'v1', from: '2026-12-24', to: '2026-12-24', sections: 'no' }).success).toBe(false)
+  })
+  it('names the summary as such', () => {
+    expect(tripBreakdownFileName('KCN 913F', '2026-12-25', '2026-12-25', true)).toBe('Trip-breakdown-KCN-913F-25-Dec-2026-summary.pdf')
+    expect(tripBreakdownFileName('KCN 913F', '2026-12-20', '2026-12-24', true)).toBe('Trip-breakdown-KCN-913F-20-Dec-2026-to-24-Dec-2026-summary.pdf')
+  })
+  it('ends each day after its table: cover pages only, events and table kept', async () => {
+    const full = await renderTripBreakdownPdf(report([day(45, 0.5)], ONE, {}, [EV]))
+    const sum = await renderTripBreakdownPdf(report([day(45, 0.5)], ONE, {}, [EV]), { sections: false })
+    expect(pages(full)).toBe(1 + 3)
+    expect(pages(sum)).toBe(1)
+    const w = words(sum)
+    expect(w).toContain('2 · 6 min in all · highest 94 km/h (limit 80 km/h)')
+    expect(w).toContain('Whole day')
+    expect(w).not.toContain('EVENTS IN THIS SECTION')
+  })
+  it('a long day’s summary keeps its continued table, a range keeps every day', async () => {
+    expect(pages(await renderTripBreakdownPdf(report([day(700, 0.3)], ONE), { sections: false }))).toBe(2)
+    expect(pages(await renderTripBreakdownPdf(report([day(45, 0.5), day(45, 0.5)], ONE), { sections: false }))).toBe(2)
+  })
+})
+
+describe('Trip breakdown: the sections table splits no word or figure', () => {
+  for (const [name, probe] of [['with a probe', ONE], ['without', []]] as Array<[string, WialonSensor[]]>) {
+    it(`headers and two-digit section numbers stay whole, ${name}`, async () => {
+      const tokens = words(await renderTripBreakdownPdf(report([day(700, 0.3)], probe), { sections: false })).split(/\s+/)
+      for (const h of probe.length ? ['LITRES', 'KM/L', 'HARSH', 'L/100', 'FROM', 'TO', 'STILL'] : ['STILL', 'TOP', 'KM/H', 'HARSH']) expect(tokens).toContain(h)
+      for (const broken of ['LITRE', 'FRO', 'STIL', 'HARS']) expect(tokens).not.toContain(broken)
+      for (let i = 10; i <= 35; i++) expect(tokens).toContain(String(i))
+    })
+  }
+})
+
+// ── a probe the tracker never sends (KCF 185A, 25 Dec 2026) ──────────────────
+// Wialon lists a 400 L sensor on io_89 ahead of the 600 L main tank on io_270;
+// the tracker sends only io_270, and every reading used to be dropped ("did not move").
+describe('Trip breakdown: a fuel sensor the tracker never sends', () => {
+  const KCF: WialonSensor[] = [
+    { n: 'Fuel Level Qty (400L Tank)', t: 'fuel level', p: 'io_89', tbl: [{ x: 0, a: 0.1, b: 0 }, { x: 4000, a: 0, b: 400 }] },
+    { n: 'Main Tank Fuel (600 QTy)', t: 'fuel level', p: 'io_270', tbl: LINE },
+  ]
+  const msgs = day(45, 0.5)
+  it('passes over the probe never sent and reads the one that is', () => {
+    expect(tanksOf(KCF).map(t => t.param)).toEqual(['io_89'])                     // as before: the first calibrated
+    expect(tanksOf(KCF, paramsSent(msgs)).map(t => t.param)).toEqual(['io_270'])
+  })
+  it('so the day has its readings, its sections and its litres', () => {
+    const t = tripDay(pointsOf(msgs, tanksOf(KCF, paramsSent(msgs))))
+    expect(t.points).toHaveLength(msgs.length)
+    expect(t.work).not.toBeNull()
+    expect(t.km).toBeCloseTo(45, 5)
+    expect(t.used).toBeCloseTo(22.5, 5)
+    expect(tripDay(pointsOf(msgs, tanksOf(KCF))).work).toBeNull()                // the fault, kept for the record
+  })
+  it('a unit sending no probe at all gets the distance-only report; no readings at all, the probes as set', () => {
+    const noFuel = msgs.map(m => ({ ...m, p: { io_16: m.p!['io_16'] } }))
+    expect(tanksOf(KCF, paramsSent(noFuel))).toEqual([])
+    expect(tripDay(pointsOf(noFuel, [])).km).toBeCloseTo(45, 5)
+    expect(tanksOf(KCF, paramsSent([])).map(t => t.param)).toEqual(['io_89'])
+  })
+  it('a two-tank sum is kept when both tanks are sent, and the single units unchanged', () => {
+    const both = day(45, 0.5, 3000, m => { m.p!['io_273'] = 2000 })
+    expect(tanksOf(TWO, paramsSent(both)).map(t => t.param)).toEqual(['io_270', 'io_273'])
+    expect(tanksOf(ONE, paramsSent(msgs)).map(t => t.param)).toEqual(['io_270'])
+  })
+  it('counts a parameter only when a reading carries a value for it', () => {
+    expect([...paramsSent([{ t: 1, p: { io_16: 5, io_89: null, io_9: '' } }, { t: 2, p: null }])]).toEqual(['io_16'])
   })
 })

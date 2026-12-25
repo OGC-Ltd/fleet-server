@@ -321,14 +321,14 @@ export const downloadRecoveryReport: RequestHandler = async (req, res, next) => 
 }
 
 /**
- * GET /organisations/:orgId/reports/trip-breakdown.pdf?vehicleId&from&to — one
+ * GET /organisations/:orgId/reports/trip-breakdown.pdf?vehicleId&from&to[&sections=false] — one
  * unit's days cut into 20 km sections, read from Wialon (operator, 24 Dec 2026).
  */
 export const downloadTripBreakdown: RequestHandler = async (req, res, next) => {
   try {
     const q = req.query as unknown as TripBreakdownQuery
     const report = await getTripBreakdown(p(req, 'orgId'), q.vehicleId, q.from, q.to, req.authz?.vehicleIds ?? null)
-    sendPdf(res, await renderTripBreakdownPdf(report), tripBreakdownFileName(report.plate, q.from, q.to))
+    sendPdf(res, await renderTripBreakdownPdf(report, { sections: q.sections }), tripBreakdownFileName(report.plate, q.from, q.to, !q.sections))
   } catch (err) { next(err) }
 }
 

@@ -54,17 +54,29 @@ const calibrated = (s: WialonSensor | undefined) => Boolean(s?.tbl && s.tbl.leng
 /**
  * The tanks a unit's sensors read, or [] for a unit with no calibrated probe.
  * A fuel-level sensor that adds others by name ("[Main…]+[Reserve…]") comes
- * first, so a two-tank unit is read tank by tank.
+ * first, so a two-tank unit is read tank by tank. Given the parameters the
+ * tracker sent (paramsSent), a probe it never sent is passed over.
  */
-export function tanksOf(sensors: WialonSensor[]): Tank[] {
+export function tanksOf(sensors: WialonSensor[], sent?: Set<string>): Tank[] {
+  // Only a probe the tracker sends (KCF 185A, 25 Dec 2026: a stale 400 L sensor on
+  // io_89, never sent, stood ahead of the real io_270 one and every reading was
+  // dropped). With no readings to go by, every calibrated probe counts.
+  const ok = (s: WialonSensor | undefined) => calibrated(s) && (!sent?.size || sent.has(s!.p))
   const byName = new Map(sensors.map(s => [s.n, s]))
   const fuel = sensors.filter(s => s.t === 'fuel level')
   for (const s of fuel) {
     const refs = [...(s.p ?? '').matchAll(/\[([^\]]+)\]/g)].map(m => m[1]!)
-    if (refs.length && refs.every(r => calibrated(byName.get(r)))) return refs.map(r => tankOf(byName.get(r)!))
+    if (refs.length && refs.every(r => ok(byName.get(r)))) return refs.map(r => tankOf(byName.get(r)!))
   }
-  const one = fuel.find(calibrated)
+  const one = fuel.find(ok)
   return one ? [tankOf(one)] : []
+}
+
+/** Every parameter that carries a value in at least one of the readings. */
+export function paramsSent(msgs: WialonMsg[]): Set<string> {
+  const out = new Set<string>()
+  for (const m of msgs) for (const [k, v] of Object.entries(m.p ?? {})) if (v != null && v !== '') out.add(k)
+  return out
 }
 
 /** The tank name as the cover reads it: "2.Main Tank Fuel Level Qty (392L)" -> "Main Tank". */

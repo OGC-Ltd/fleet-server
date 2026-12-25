@@ -160,6 +160,8 @@ export const tripBreakdownQuerySchema = z.object({
   vehicleId: z.string().min(1),
   from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'from must be YYYY-MM-DD'),
   to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'to must be YYYY-MM-DD'),
+  /** "false": the summary, each day's cover and table only (operator, 25 Dec 2026). Default: the full report. */
+  sections: z.enum(['true', 'false']).optional().transform(v => v !== 'false'),
 }).superRefine(({ from, to }, ctx) => {
   if (!isCalendarDay(from)) ctx.addIssue({ code: 'custom', path: ['from'], message: 'from must be a valid calendar date' })
   if (!isCalendarDay(to)) ctx.addIssue({ code: 'custom', path: ['to'], message: 'to must be a valid calendar date' })
