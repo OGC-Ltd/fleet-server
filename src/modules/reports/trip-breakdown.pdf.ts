@@ -5,6 +5,8 @@
  * Per day: a cover (the day's figures, the parked stretches either side, the
  * sections at a glance, continued on as many pages as it needs), then a page
  * a section (five figures, the tank level across it, where it began and ended).
+ * Harsh acceleration, harsh braking and overspeeding: the day's totals on the
+ * cover, a count a section in its table, and each event on its section's page.
  * A day the unit did not move is one short page. A unit with no fuel probe
  * gets the same pages with every litre figure and the tank chart left out.
  * Helvetica's WinAnsi has no "→", so the arrows are drawn.
@@ -12,8 +14,9 @@
 import PDFDocument from 'pdfkit'
 import { C, F, MM, PAGE_W, PAGE_H, SIDE, BODY_W, drawLetterhead } from '../../lib/pdf/letterhead.js'
 import {
-  SECTION_KM, STILL_KMH, againstWords, durationWords, f1, isHeavy, kmPerL, lPer100, rankWords, shortPlace,
-  type Point, type Section,
+  SECTION_KM, STILL_KMH, againstWords, countWords, durationWords, eventsBySection, f1, isHeavy, kmPerL, lPer100, rankWords,
+  secondsWords, shortPlace, speedingSummary,
+  type DayEvents, type Point, type Section,
 } from './trip-breakdown.js'
 import type { BreakdownDay, TripBreakdown } from './trip-breakdown.service.js'
 
@@ -184,31 +187,39 @@ function h2(c: Ctx, s: string, y: number): number {
 }
 
 // ── the day's cover ────────────────────────────────────────────────────────
-const TABLE_COLS = (fuel: boolean) => (fuel
-  ? [7, 22, 12, 13, 12, 15, 13, 13, 11, 66]
-  : [8, 24, 14, 16, 14, 108])
+// Points, each column as narrow as its figures (and header) allow; the place column takes the rest.
+// "Over-speed" breaks at its hyphen onto two lines, as "L/100 km" does.
+const FUEL_COLS = [20, 57, 34, 37, 30, 39, 39, 34, 32, 32, 28]
+const PLAIN_COLS = [20, 57, 34, 28, 34, 39, 39]
+const TABLE_COLS = (fuel: boolean) => { const w = fuel ? FUEL_COLS : PLAIN_COLS; return [...w, BODY_W - w.reduce((a, b) => a + b, 0)] }
 const TABLE_HEAD = (fuel: boolean) => (fuel
-  ? ['#', 'Time', 'km', 'Litres', 'km/L', 'L/100 km', 'From', 'To', 'Still', 'From → to']
-  : ['#', 'Time', 'km', 'Still', 'Top km/h', 'From → to'])
-const NUMERIC = (fuel: boolean) => new Set(fuel ? [2, 3, 4, 5, 6, 7, 8] : [2, 3, 4])
+  ? ['#', 'Time', 'km', 'Litres', 'km/L', 'Harsh', 'Over-speed', 'L/100 km', 'From', 'To', 'Still', 'From → to']
+  : ['#', 'Time', 'km', 'Still', 'Top km/h', 'Harsh', 'Over-speed', 'From → to'])
+const NUMERIC = (fuel: boolean) => new Set(fuel ? [2, 3, 4, 5, 6, 7, 8, 9, 10] : [2, 3, 4, 5, 6])
+/** A section's (or the day's) counts for the table: harsh acceleration and braking together, then overspeeding. */
+const countCells = (ev: DayEvents): GCell[] => [
+  { text: ev.harsh.length ? String(ev.harsh.length) : DASH, align: 'right' },
+  { text: ev.speeding.length ? String(ev.speeding.length) : DASH, align: 'right' },
+]
 
 function headRow(fuel: boolean): GRow {
   const num = NUMERIC(fuel)
   return { cells: TABLE_HEAD(fuel).map((h, i) => (h === 'From → to' ? { th: true, pair: ['From', 'to'], size: 7.4 } : { th: true, text: h.toUpperCase(), size: 7.4, align: num.has(i) ? 'right' : 'left' })) }
 }
 
-function sectionRow(c: Ctx, s: Section, i: number, rate: number | null): GRow {
+function sectionRow(c: Ctx, s: Section, i: number, rate: number | null, ev: DayEvents): GRow {
   const place = (p: Point) => shortPlace(c.r.places[p.t] ?? null) ?? coords(p)
   const still = s.stillMinutes >= 1 ? String(Math.round(s.stillMinutes)) : ''
   const time = `${hm(s.start.t)}–${hm(s.end.t)}`
   if (!c.fuel) {
-    return { cells: [{ text: String(i) }, { text: time }, { text: f1(s.km), align: 'right' }, { text: still, align: 'right' }, { text: String(Math.round(s.maxKmh)), align: 'right' }, { pair: [place(s.start), place(s.end)], size: 7.8 }] }
+    return { cells: [{ text: String(i) }, { text: time }, { text: f1(s.km), align: 'right' }, { text: still, align: 'right' }, { text: String(Math.round(s.maxKmh)), align: 'right' }, ...countCells(ev), { pair: [place(s.start), place(s.end)], size: 7.8 }] }
   }
   return {
     fill: isHeavy(s, rate) ? HOT : undefined,
     cells: [
       { text: String(i) }, { text: time }, { text: f1(s.km), align: 'right' },
       { text: s.used == null ? '' : f1(s.used), align: 'right' }, { text: r2(kmPerL(s.km, s.used)), align: 'right' },
+      ...countCells(ev),
       { text: lPer100(s.km, s.used) == null ? '' : f1(lPer100(s.km, s.used)!), align: 'right' },
       { text: s.start.l == null ? '' : f1(s.start.l), align: 'right' }, { text: s.end.l == null ? '' : f1(s.end.l), align: 'right' },
       { text: still, align: 'right' }, { pair: [place(s.start), place(s.end)], size: 7.8 },
@@ -248,6 +259,12 @@ function dayCover(c: Ctx, d: BreakdownDay) {
   } else {
     rows.push({ cells: [{ th: true, text: 'Distance' }, { text: `${f1(t.km)} km`, span: 3 }] })
   }
+  const ev = d.events
+  rows.push({ cells: [
+    { th: true, text: 'Harsh acceleration' }, { text: countWords(ev.harsh.filter(h => h.kind === 'accel').length) },
+    { th: true, text: 'Harsh braking' }, { text: countWords(ev.harsh.filter(h => h.kind === 'brake').length) },
+  ] })
+  rows.push({ cells: [{ th: true, text: 'Overspeeding' }, { text: speedingSummary(ev.speeding), span: 3 }] })
   rows.push({ cells: [{ th: true, text: 'Route' }, { pair: [full(first), full(last)], span: 3 }] })
   if (r.tanks.length > 1) {
     const list = r.tanks.map(tk => `${tk.label} ${Math.round(tk.capacity)} L`).join(', ')
@@ -286,14 +303,17 @@ function dayCover(c: Ctx, d: BreakdownDay) {
   const widths = TABLE_COLS(c.fuel)
   const scale = BODY_W / widths.reduce((a, b) => a + b, 0)
   const grid = new Grid(doc, widths.map(x => x * scale), 8.2, 0.9 * MM)
-  const body: GRow[] = t.sections.map((s, i) => sectionRow(c, s, i + 1, rate))
+  const bySection = eventsBySection(t.sections, ev)
+  const body: GRow[] = t.sections.map((s, i) => sectionRow(c, s, i + 1, rate, bySection[i]!))
+  // The day's counts: every event of the day, parked stretches included, as the summary above.
   body.push(c.fuel
     ? { strong: true, cells: [
       { text: '' }, { text: 'Whole day' }, { text: f1(t.km), align: 'right' }, { text: f1(t.used!), align: 'right' }, { text: r2(rate), align: 'right' },
+      ...countCells(ev),
       { text: lPer100(t.km, t.used) == null ? '' : f1(lPer100(t.km, t.used)!), align: 'right' },
       { text: f1(first.l!), align: 'right' }, { text: f1(last.l!), align: 'right' }, { text: '' }, { pair: [short(first), short(last)], size: 7.8 },
     ] }
-    : { strong: true, cells: [{ text: '' }, { text: 'Whole day' }, { text: f1(t.km), align: 'right' }, { text: '' }, { text: '' }, { pair: [short(first), short(last)], size: 7.8 }] })
+    : { strong: true, cells: [{ text: '' }, { text: 'Whole day' }, { text: f1(t.km), align: 'right' }, { text: '' }, { text: '' }, ...countCells(ev), { pair: [short(first), short(last)], size: 7.8 }] })
   const note = c.fuel ? `Shaded rows are sections where the burn was at least a fifth heavier than the day’s average.${rankWords(t.sections)}` : ''
   const noteH = (s: string) => { doc.font(F.reg).fontSize(8); return doc.heightOfString(s, { width: BODY_W }) + 3 * MM }
 
@@ -372,7 +392,30 @@ function chart(c: Ctx, s: Section, y: number): number {
   return y + H * k
 }
 
-function sectionPage(c: Ctx, d: BreakdownDay, s: Section, i: number, rate: number | null) {
+/** At most this many events listed on a section's page; the rest are counted under the list. */
+export const MAX_LISTED = 16
+
+/** "Events in this section": each harsh event and overspeeding case, in time order. Returns where it ends. */
+function eventList(c: Ctx, ev: DayEvents, y: number): number {
+  const rows: Array<{ t: number; row: GRow }> = [
+    ...ev.harsh.map(h => ({ t: h.t, row: { cells: [
+      { text: h.kind === 'brake' ? 'Harsh braking' : 'Harsh acceleration' }, { text: hms(h.t) },
+      { text: h.kmh == null ? DASH : `${Math.round(h.kmh)} km/h` },
+    ] } })),
+    ...ev.speeding.map(s => ({ t: s.t, row: { cells: [
+      { text: 'Overspeeding' }, { text: `${hm(s.t)} – ${hm(s.endT)}` },
+      { text: `${secondsWords(s.sec)} · peak ${Math.round(s.peakKmh)} km/h, limit ${Math.round(s.limitKmh)} km/h` },
+    ] } })),
+  ].sort((a, b) => a.t - b.t)
+  if (!rows.length) return y
+  y = h2(c, 'Events in this section', y - 4 * MM)
+  const g = new Grid(c.doc, [BODY_W * 0.24, BODY_W * 0.2, BODY_W * 0.56], 8.6)
+  for (const { row } of rows.slice(0, MAX_LISTED)) y = g.draw(row, y)
+  if (rows.length > MAX_LISTED) y += 1.5 * MM + text(c.doc, `And ${rows.length - MAX_LISTED} more in this section.`, SIDE, y + 1.5 * MM, BODY_W, { size: 8, color: C.mut })
+  return y + 4 * MM
+}
+
+function sectionPage(c: Ctx, d: BreakdownDay, s: Section, i: number, rate: number | null, ev: DayEvents) {
   const { doc, r } = c
   const N = d.trip.sections.length
   newPage(c)
@@ -404,6 +447,7 @@ function sectionPage(c: Ctx, d: BreakdownDay, s: Section, i: number, rate: numbe
     doc.font(F.reg).fontSize(7.4).fillColor(C.mut).text(label.toUpperCase(), x, y + 8.6 * MM, { width: bw, align: 'center', characterSpacing: 0.35, lineBreak: false })
   })
   y += bh + 3 * MM
+  y = eventList(c, ev, y)
   if (c.fuel) y = chart(c, s, y) + 4 * MM
   else y += 2 * MM
 
@@ -459,7 +503,8 @@ export async function renderTripBreakdownPdf(r: TripBreakdown): Promise<Buffer> 
     if (!d.trip.work) { stillDay(c, d); continue }
     dayCover(c, d)
     const rate = c.fuel ? kmPerL(d.trip.km, d.trip.used) : null
-    d.trip.sections.forEach((s, i) => sectionPage(c, d, s, i + 1, rate))
+    const bySection = eventsBySection(d.trip.sections, d.events)
+    d.trip.sections.forEach((s, i) => sectionPage(c, d, s, i + 1, rate, bySection[i]!))
   }
   doc.end()
   return done

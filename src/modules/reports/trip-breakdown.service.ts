@@ -20,7 +20,11 @@ import { fleetDayBounds } from '../../lib/provider-time.js'
 import { reverseGeocode, cachedPlace } from '../../lib/geocode.js'
 import { WialonClient } from '../../providers/wialon/wialon.client.js'
 import { wialonIdOf } from './speed-report.service.js'
-import { pointsOf, tankLabel, tanksOf, tripDay, type Point, type Tank, type TripDay, type WialonMsg, type WialonSensor } from './trip-breakdown.js'
+import { inSpans, workshopSpans } from '../repairs/workshop-presence.js'
+import {
+  pointsOf, tankLabel, tanksOf, tripDay,
+  type DayEvents, type HarshEvent, type Point, type SpeedingEvent, type Tank, type TripDay, type WialonMsg, type WialonSensor,
+} from './trip-breakdown.js'
 
 export const MAX_DAYS = 7
 const PAGE = 5_000
@@ -36,6 +40,8 @@ export interface BreakdownDay {
   /** The day had not ended when it was read. */
   running: boolean
   trip: TripDay
+  /** Harsh acceleration, harsh braking and overspeeding within the window. */
+  events: DayEvents
 }
 
 export interface TripBreakdown {
@@ -93,6 +99,46 @@ async function readDay(client: WialonClient, itemId: number, from: number, to: n
     await client.call('messages/unload', {}).catch(() => { /* best effort */ })
   }
   return out
+}
+
+/**
+ * The unit's harsh acceleration, harsh braking and overspeeding over [from, to]
+ * (ms), as the Trip report reads them: harsh events from the trackers' own
+ * reports, overspeeding from our cases. A harsh acceleration while the unit
+ * was in the workshop is not driving and is left out, as there.
+ */
+export async function readEvents(vehicleId: string, from: number, to: number): Promise<DayEvents> {
+  const gte = new Date(from), lte = new Date(to)
+  const harsh = await prisma.providerAlert.findMany({
+    where: { vehicleId, type: { in: ['HARSH_ACCELERATION', 'HARSH_BRAKING'] }, createdAt: { gte, lte } },
+    orderBy: { createdAt: 'asc' },
+    select: { type: true, createdAt: true, raw: true },
+  })
+  const speeding = await prisma.speedingIncident.findMany({
+    where: { vehicleId, startedAt: { gte, lte } },
+    orderBy: { startedAt: 'asc' },
+    select: { startedAt: true, endedAt: true, durationSec: true, peakKmh: true, limitKmh: true },
+  })
+  const shop = harsh.some(h => h.type === 'HARSH_ACCELERATION') ? await workshopSpans([vehicleId], gte, lte) : new Map()
+  const kmhOf = (raw: unknown): number | null => {
+    const v = (raw as Record<string, unknown> | null)?.['speedKmh']
+    return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null
+  }
+  return {
+    harsh: harsh
+      .filter(h => !(h.type === 'HARSH_ACCELERATION' && inSpans(shop, vehicleId, h.createdAt)))
+      .map((h): HarshEvent => ({ t: Math.floor(h.createdAt.getTime() / 1000), kind: h.type === 'HARSH_BRAKING' ? 'brake' : 'accel', kmh: kmhOf(h.raw) })),
+    speeding: speeding.map((s): SpeedingEvent => ({
+      t: Math.floor(s.startedAt.getTime() / 1000), endT: Math.floor(s.endedAt.getTime() / 1000),
+      sec: s.durationSec, peakKmh: s.peakKmh, limitKmh: s.limitKmh,
+    })),
+  }
+}
+
+/** The events of [from, to] (ms), out of a range's. */
+export function eventsIn(ev: DayEvents, from: number, to: number): DayEvents {
+  const a = from / 1000, b = to / 1000
+  return { harsh: ev.harsh.filter(h => h.t >= a && h.t < b), speeding: ev.speeding.filter(s => s.t >= a && s.t < b) }
 }
 
 /** Every YYYY-MM-DD from `from` to `to`, both included. */
@@ -156,9 +202,12 @@ export async function getTripBreakdown(orgId: string, vehicleId: string, from: s
       if (!b || b.from.getTime() > now) continue
       const toMs = Math.min(b.to.getTime(), now)
       const msgs = await readDay(client, unit.id, Math.floor(b.from.getTime() / 1000), Math.floor(toMs / 1000) - 1)
-      out.push({ day, from: b.from.getTime(), to: toMs, running: toMs < b.to.getTime(), trip: tripDay(pointsOf(msgs, tanks)) })
+      out.push({ day, from: b.from.getTime(), to: toMs, running: toMs < b.to.getTime(), trip: tripDay(pointsOf(msgs, tanks)), events: { harsh: [], speeding: [] } })
     }
     if (!out.length) throw new BadRequestError('Those days have not started yet')
+    // Read once for the whole range, then shared out day by day.
+    const ev = await readEvents(vehicleId, out[0]!.from, out[out.length - 1]!.to)
+    for (const d of out) d.events = eventsIn(ev, d.from, d.to)
     return {
       plate: vehicle.registrationPlate ?? vehicle.name,
       type: typeOf(unit.nm, vehicle.vehicleType),

@@ -17,6 +17,8 @@
  *   • the reading that crosses a 20 km line closes one section and opens the
  *     next, so sections join with no gap in distance, time or fuel.
  * A unit with no calibrated fuel probe gets the same sections with no litres.
+ * Harsh acceleration, harsh braking and overspeeding are counted for the day
+ * and placed in their sections (see "events that burn fuel" below).
  */
 
 export const SECTION_KM = 20
@@ -213,6 +215,54 @@ export function durationWords(minutes: number): string {
   const m = Math.round(minutes)
   return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`
 }
+
+// ── events that burn fuel (operator, 25 Dec 2026) ───────────────────────────
+// Harsh acceleration, harsh braking and overspeeding, on the cover as the day's
+// totals and in each section that had any: "incidents that could result in high
+// fuel consumption". Read from our own records, the ones the Trip report, the
+// Speed report and the driver scores read; times in seconds like the readings.
+
+/** A harsh acceleration or braking the tracker reported. */
+export interface HarshEvent { t: number; kind: 'accel' | 'brake'; kmh: number | null }
+/** An overspeeding case: first to last over-limit fix. */
+export interface SpeedingEvent { t: number; endT: number; sec: number; peakKmh: number; limitKmh: number }
+export interface DayEvents { harsh: HarshEvent[]; speeding: SpeedingEvent[] }
+
+/**
+ * The section an event at `t` falls in, or -1 outside the working day (parked
+ * before or after; still in the day's totals). Sections join, so a time on a
+ * boundary belongs to the section it opens; the last section keeps its end. An
+ * overspeeding case counts where it began.
+ */
+export function sectionAt(sections: Section[], t: number): number {
+  for (let i = 0; i < sections.length; i++) {
+    const s = sections[i]!
+    if (t >= s.start.t && (t < s.end.t || (i === sections.length - 1 && t <= s.end.t))) return i
+  }
+  return -1
+}
+
+/** The day's events, section by section. */
+export function eventsBySection(sections: Section[], ev: DayEvents): DayEvents[] {
+  const out: DayEvents[] = sections.map(() => ({ harsh: [], speeding: [] }))
+  for (const h of ev.harsh) { const i = sectionAt(sections, h.t); if (i >= 0) out[i]!.harsh.push(h) }
+  for (const s of ev.speeding) { const i = sectionAt(sections, s.t); if (i >= 0) out[i]!.speeding.push(s) }
+  return out
+}
+
+/** "40 s" under a minute, else as durationWords. */
+export const secondsWords = (sec: number) => (sec < 60 ? `${Math.round(sec)} s` : durationWords(sec / 60))
+
+/** "2 · 6 min in all · highest 94 km/h (limit 80 km/h)", or "None". */
+export function speedingSummary(list: SpeedingEvent[]): string {
+  if (!list.length) return 'None'
+  const total = list.reduce((a, s) => a + s.sec, 0)
+  const top = list.reduce((a, b) => (b.peakKmh > a.peakKmh ? b : a))
+  return `${list.length} · ${secondsWords(total)} in all · highest ${Math.round(top.peakKmh)} km/h (limit ${Math.round(top.limitKmh)} km/h)`
+}
+
+/** A count, or "None". */
+export const countWords = (n: number) => (n ? String(n) : 'None')
 
 /** A place label shortened for the tables: no road in front, no country behind. */
 export function shortPlace(full: string | null): string | null {
