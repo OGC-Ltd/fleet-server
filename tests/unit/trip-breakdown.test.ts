@@ -2,14 +2,24 @@
  * The Trip breakdown (operator, 24 Dec 2026): the hand-made "fuel by 20 km
  * section" reports' rules, and the PDF itself read back.
  */
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
 import zlib from 'node:zlib'
+
+vi.mock('../../src/lib/prisma.js')
+vi.mock('../../src/modules/repairs/workshop-presence.js', async (orig) => ({
+  ...(await orig<typeof import('../../src/modules/repairs/workshop-presence.js')>()),
+  workshopSpans: vi.fn(async () => new Map()),
+}))
+
+import { prismaMock } from '../helpers/prisma.mock.js'
+import { workshopSpans } from '../../src/modules/repairs/workshop-presence.js'
 import {
   pointsOf, tanksOf, tripDay, againstWords, rankWords, shortPlace, kmPerL, durationWords, isHeavy,
-  type WialonMsg, type WialonSensor,
+  sectionAt, eventsBySection, speedingSummary, secondsWords,
+  type DayEvents, type WialonMsg, type WialonSensor,
 } from '../../src/modules/reports/trip-breakdown.js'
-import { renderTripBreakdownPdf, tripBreakdownFileName } from '../../src/modules/reports/trip-breakdown.pdf.js'
-import { daysBetween, namedPoints, pickUnit, type TripBreakdown } from '../../src/modules/reports/trip-breakdown.service.js'
+import { MAX_LISTED, renderTripBreakdownPdf, tripBreakdownFileName } from '../../src/modules/reports/trip-breakdown.pdf.js'
+import { daysBetween, eventsIn, namedPoints, pickUnit, readEvents, type TripBreakdown } from '../../src/modules/reports/trip-breakdown.service.js'
 import { tripBreakdownQuerySchema } from '../../src/modules/reports/report.schema.js'
 
 // A straight-line table: raw 0..4000 is 0..400 L.
@@ -189,11 +199,13 @@ function words(buf: Buffer): string {
   return out
 }
 
-function report(msgs: WialonMsg[][], sensors: WialonSensor[], o: Partial<TripBreakdown> = {}): TripBreakdown {
+const NONE: DayEvents = { harsh: [], speeding: [] }
+
+function report(msgs: WialonMsg[][], sensors: WialonSensor[], o: Partial<TripBreakdown> = {}, events: DayEvents[] = []): TripBreakdown {
   const tanks = tanksOf(sensors)
   const days = msgs.map((m, i) => {
     const d = new Date((T0 + i * 86400) * 1000 + 3 * 3600_000).toISOString().slice(0, 10)
-    return { day: d, from: (T0 + i * 86400) * 1000, to: (T0 + (i + 1) * 86400) * 1000, running: false, trip: tripDay(pointsOf(m, tanks)) }
+    return { day: d, from: (T0 + i * 86400) * 1000, to: (T0 + (i + 1) * 86400) * 1000, running: false, trip: tripDay(pointsOf(m, tanks)), events: events[i] ?? NONE }
   })
   const places: Record<number, string | null> = {}
   for (const p of namedPoints(days)) places[p.t] = 'Mombasa Road, Mazeras, Rabai'
@@ -247,5 +259,112 @@ describe('Trip breakdown: the PDF', () => {
     const w = words(await renderTripBreakdownPdf(r))
     expect(w).toContain('to 17:20, day still running')
     expect(w).toContain('Standing since')
+  })
+})
+
+// ── harsh driving and overspeeding (operator, 25 Dec 2026) ───────────────────
+// day(45, …): working day from T0+3540; sections end at T0+4740, T0+5940, T0+6240.
+const EV: DayEvents = {
+  harsh: [
+    { t: T0 + 100, kind: 'accel', kmh: null },        // parked before the run: the day's, no section's
+    { t: T0 + 3600, kind: 'accel', kmh: 38 },          // section 1
+    { t: T0 + 4740, kind: 'brake', kmh: 52 },          // on the line: opens section 2
+  ],
+  speeding: [
+    { t: T0 + 3700, endT: T0 + 3820, sec: 120, peakKmh: 85, limitKmh: 80 },   // section 1
+    { t: T0 + 6000, endT: T0 + 6240, sec: 240, peakKmh: 94.4, limitKmh: 80 }, // section 3
+  ],
+}
+
+describe('Trip breakdown: harsh driving and overspeeding', () => {
+  const t = tripDay(pointsOf(day(45, 0.5), tanksOf(ONE)))
+  it('places an event in the section its time falls in; a boundary opens the next; outside the run is none', () => {
+    expect(sectionAt(t.sections, T0 + 3540)).toBe(0)
+    expect(sectionAt(t.sections, T0 + 4739)).toBe(0)
+    expect(sectionAt(t.sections, T0 + 4740)).toBe(1)
+    expect(sectionAt(t.sections, T0 + 6240)).toBe(2)   // the last section keeps its end
+    expect(sectionAt(t.sections, T0 + 6300)).toBe(-1)
+    expect(sectionAt(t.sections, T0 + 100)).toBe(-1)
+  })
+  it('shares the day’s events out by section', () => {
+    const by = eventsBySection(t.sections, EV)
+    expect(by.map(e => e.harsh.length)).toEqual([1, 1, 0])
+    expect(by.map(e => e.speeding.length)).toEqual([1, 0, 1])
+  })
+  it('words the overspeeding summary', () => {
+    expect(speedingSummary(EV.speeding)).toBe('2 · 6 min in all · highest 94 km/h (limit 80 km/h)')
+    expect(speedingSummary([])).toBe('None')
+    expect(secondsWords(40)).toBe('40 s')
+    expect(secondsWords(240)).toBe('4 min')
+  })
+  it('a range’s events are shared out to each day', () => {
+    const two = { harsh: [{ t: T0 + 10, kind: 'accel' as const, kmh: null }, { t: T0 + 86400 + 10, kind: 'brake' as const, kmh: null }], speeding: [] }
+    expect(eventsIn(two, T0 * 1000, (T0 + 86400) * 1000).harsh.map(h => h.kind)).toEqual(['accel'])
+    expect(eventsIn(two, (T0 + 86400) * 1000, (T0 + 2 * 86400) * 1000).harsh.map(h => h.kind)).toEqual(['brake'])
+  })
+})
+
+describe('Trip breakdown: reading the events', () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const p = prismaMock as any
+  beforeEach(() => { vi.mocked(workshopSpans).mockResolvedValue(new Map()) })
+  it('reads harsh acceleration and braking with the tracker’s speed, and overspeeding cases', async () => {
+    p.providerAlert.findMany.mockResolvedValue([
+      { type: 'HARSH_ACCELERATION', createdAt: new Date((T0 + 3600) * 1000), raw: { speedKmh: 38.4 } },
+      { type: 'HARSH_BRAKING', createdAt: new Date((T0 + 4740) * 1000), raw: { speedKmh: 0 } },
+    ])
+    p.speedingIncident.findMany.mockResolvedValue([
+      { startedAt: new Date((T0 + 3700) * 1000), endedAt: new Date((T0 + 3820) * 1000), durationSec: 120, peakKmh: 85, limitKmh: 80 },
+    ])
+    const ev = await readEvents('v1', T0 * 1000, (T0 + 86400) * 1000)
+    expect(ev.harsh).toEqual([{ t: T0 + 3600, kind: 'accel', kmh: 38.4 }, { t: T0 + 4740, kind: 'brake', kmh: null }])
+    expect(ev.speeding).toEqual([{ t: T0 + 3700, endT: T0 + 3820, sec: 120, peakKmh: 85, limitKmh: 80 }])
+    expect(p.providerAlert.findMany.mock.calls[0][0].where).toMatchObject({ vehicleId: 'v1', type: { in: ['HARSH_ACCELERATION', 'HARSH_BRAKING'] } })
+  })
+  it('leaves out a harsh acceleration in the workshop, keeps the braking', async () => {
+    p.providerAlert.findMany.mockResolvedValue([
+      { type: 'HARSH_ACCELERATION', createdAt: new Date((T0 + 3600) * 1000), raw: null },
+      { type: 'HARSH_BRAKING', createdAt: new Date((T0 + 3660) * 1000), raw: null },
+    ])
+    p.speedingIncident.findMany.mockResolvedValue([])
+    vi.mocked(workshopSpans).mockResolvedValue(new Map([['v1', [{ from: T0 * 1000, to: (T0 + 7200) * 1000 }]]]) as never)
+    const ev = await readEvents('v1', T0 * 1000, (T0 + 86400) * 1000)
+    expect(ev.harsh.map(h => h.kind)).toEqual(['brake'])
+  })
+})
+
+describe('Trip breakdown: the PDF with events', () => {
+  it('puts the day’s totals on the cover, a count a section in its table, and each event on its page', async () => {
+    const buf = await renderTripBreakdownPdf(report([day(45, 0.5)], ONE, {}, [EV]))
+    expect(pages(buf)).toBe(1 + 3)
+    const w = words(buf)
+    expect(w).toContain('Harsh acceleration')
+    expect(w).toContain('Harsh braking')
+    expect(w).toContain('2 · 6 min in all · highest 94 km/h (limit 80 km/h)')
+    expect(w).toContain('HARSH')
+    expect(w).toMatch(/OVER-\s*\n?\s*SPEED/)
+    expect(w).toContain('EVENTS IN THIS SECTION')
+    expect(w).toContain('38 km/h')
+    expect(w).toContain('2 min · peak 85 km/h, limit 80 km/h')
+    expect(w).toContain('4 min · peak 94 km/h, limit 80 km/h')
+    expect((w.match(/EVENTS IN THIS SECTION/g) ?? []).length).toBe(3)
+  })
+  it('says None on a day with no events, and lists none', async () => {
+    const w = words(await renderTripBreakdownPdf(report([day(45, 0.5)], ONE)))
+    expect(w).toContain('None')
+    expect(w).not.toContain('EVENTS IN THIS SECTION')
+  })
+  it('a section crowded with events still fits its page, the rest counted', async () => {
+    const harsh = Array.from({ length: 25 }, (_, k) => ({ t: T0 + 3600 + k * 10, kind: 'brake' as const, kmh: 40 }))
+    for (const probe of [ONE, []]) {
+      const buf = await renderTripBreakdownPdf(report([day(45, 0.5)], probe, {}, [{ harsh, speeding: [] }]))
+      expect(pages(buf)).toBe(1 + 3)
+      expect(words(buf)).toContain(`And ${25 - MAX_LISTED} more in this section.`)
+    }
+  })
+  it('a long day with events still carries its table on, no page lost', async () => {
+    const harsh = Array.from({ length: 35 }, (_, k) => ({ t: T0 + 3600 + k * 1200, kind: 'accel' as const, kmh: 40 }))
+    const buf = await renderTripBreakdownPdf(report([day(700, 0.3)], ONE, {}, [{ harsh, speeding: [] }]))
+    expect(pages(buf)).toBe(2 + 35)
   })
 })
