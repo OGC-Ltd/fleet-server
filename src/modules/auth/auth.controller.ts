@@ -85,7 +85,7 @@ export const meHandler: RequestHandler = async (req, res, next) => {
     // list has to come from the organisations table rather than from the
     // subject's own memberships.
     const orgIds = subject.isPlatform ? undefined : [...subject.orgs.keys()]
-    const [orgs, seen] = await Promise.all([
+    const [orgs, seen, held] = await Promise.all([
       prisma.organisation.findMany({
         where:   orgIds ? { id: { in: orgIds } } : undefined,
         select:  { id: true, name: true, code: true },
@@ -98,11 +98,23 @@ export const meHandler: RequestHandler = async (req, res, next) => {
       // falls back to its own per-browser record.
       prisma.user.findUnique({ where: { id: userId }, select: { tourSeenVersion: true } })
         .catch(() => undefined),
+      // The roles this person holds, by slug: one role reaches every organisation they belong to, so the
+      // same slug repeats once per membership. Other apps that sign in with Logistics (Rai's console)
+      // decide what the person may do from it.
+      prisma.userRole.findMany({
+        where:  { userId, revokedAt: null },
+        select: { role: { select: { slug: true, name: true } } },
+        orderBy: { assignedAt: 'desc' },
+      }),
     ])
+    const roles = [...new Map(held.map((h) => [h.role.slug, h.role])).values()]
 
     sendSuccess(res, {
       user: seen === undefined ? req.user : { ...req.user, tourSeenVersion: seen?.tourSeenVersion ?? null },
       isPlatform: subject.isPlatform,
+      /** Every role held, newest first; `role` is the first (a person holds one role everywhere). */
+      roles,
+      role: roles[0] ?? null,
       platformPermissions: [...subject.platformPermissions],
       organisations: orgs.map((o) => {
         const grant = subject.orgs.get(o.id)
