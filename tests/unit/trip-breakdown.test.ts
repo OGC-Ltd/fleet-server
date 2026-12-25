@@ -368,3 +368,43 @@ describe('Trip breakdown: the PDF with events', () => {
     expect(pages(buf)).toBe(2 + 35)
   })
 })
+
+// ── the summary, and a table that never splits a word (operator, 25 Dec 2026) ─
+describe('Trip breakdown: summary without the section pages', () => {
+  const q = (o: Record<string, string>) => tripBreakdownQuerySchema.parse({ vehicleId: 'v1', from: '2026-12-24', to: '2026-12-24', ...o })
+  it('asks for the full report unless sections=false', () => {
+    expect(q({}).sections).toBe(true)
+    expect(q({ sections: 'true' }).sections).toBe(true)
+    expect(q({ sections: 'false' }).sections).toBe(false)
+    expect(tripBreakdownQuerySchema.safeParse({ vehicleId: 'v1', from: '2026-12-24', to: '2026-12-24', sections: 'no' }).success).toBe(false)
+  })
+  it('names the summary as such', () => {
+    expect(tripBreakdownFileName('KCN 913F', '2026-12-25', '2026-12-25', true)).toBe('Trip-breakdown-KCN-913F-25-Dec-2026-summary.pdf')
+    expect(tripBreakdownFileName('KCN 913F', '2026-12-20', '2026-12-24', true)).toBe('Trip-breakdown-KCN-913F-20-Dec-2026-to-24-Dec-2026-summary.pdf')
+  })
+  it('ends each day after its table: cover pages only, events and table kept', async () => {
+    const full = await renderTripBreakdownPdf(report([day(45, 0.5)], ONE, {}, [EV]))
+    const sum = await renderTripBreakdownPdf(report([day(45, 0.5)], ONE, {}, [EV]), { sections: false })
+    expect(pages(full)).toBe(1 + 3)
+    expect(pages(sum)).toBe(1)
+    const w = words(sum)
+    expect(w).toContain('2 · 6 min in all · highest 94 km/h (limit 80 km/h)')
+    expect(w).toContain('Whole day')
+    expect(w).not.toContain('EVENTS IN THIS SECTION')
+  })
+  it('a long day’s summary keeps its continued table, a range keeps every day', async () => {
+    expect(pages(await renderTripBreakdownPdf(report([day(700, 0.3)], ONE), { sections: false }))).toBe(2)
+    expect(pages(await renderTripBreakdownPdf(report([day(45, 0.5), day(45, 0.5)], ONE), { sections: false }))).toBe(2)
+  })
+})
+
+describe('Trip breakdown: the sections table splits no word or figure', () => {
+  for (const [name, probe] of [['with a probe', ONE], ['without', []]] as Array<[string, WialonSensor[]]>) {
+    it(`headers and two-digit section numbers stay whole, ${name}`, async () => {
+      const tokens = words(await renderTripBreakdownPdf(report([day(700, 0.3)], probe), { sections: false })).split(/\s+/)
+      for (const h of probe.length ? ['LITRES', 'KM/L', 'HARSH', 'L/100', 'FROM', 'TO', 'STILL'] : ['STILL', 'TOP', 'KM/H', 'HARSH']) expect(tokens).toContain(h)
+      for (const broken of ['LITRE', 'FRO', 'STIL', 'HARS']) expect(tokens).not.toContain(broken)
+      for (let i = 10; i <= 35; i++) expect(tokens).toContain(String(i))
+    })
+  }
+})

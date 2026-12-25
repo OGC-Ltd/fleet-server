@@ -42,10 +42,10 @@ const r2 = (v: number | null) => (v == null ? '' : v.toFixed(2))
 const coords = (p: Point) => (p.lat == null || p.lng == null ? '' : `${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}`)
 
 /** "Trip-breakdown-KCN-913F-24-Dec-2026.pdf", or "…-20-Dec-2026-to-24-Dec-2026.pdf". */
-export function tripBreakdownFileName(plate: string, from: string, to: string): string {
+export function tripBreakdownFileName(plate: string, from: string, to: string, summary = false): string {
   const d = (day: string) => { const [y, m, dd] = day.split('-').map(Number); return `${dd}-${MON3[m! - 1]}-${y}` }
   const p = plate.trim().replace(/\s+/g, '-').replace(/[^A-Za-z0-9-]/g, '')
-  return `Trip-breakdown-${p}-${d(from)}${from === to ? '' : `-to-${d(to)}`}.pdf`
+  return `Trip-breakdown-${p}-${d(from)}${from === to ? '' : `-to-${d(to)}`}${summary ? '-summary' : ''}.pdf`
 }
 
 // ── drawing ────────────────────────────────────────────────────────────────
@@ -187,11 +187,28 @@ function h2(c: Ctx, s: string, y: number): number {
 }
 
 // ── the day's cover ────────────────────────────────────────────────────────
-// Points, each column as narrow as its figures (and header) allow; the place column takes the rest.
-// "Over-speed" breaks at its hyphen onto two lines, as "L/100 km" does.
-const FUEL_COLS = [20, 57, 34, 37, 30, 39, 39, 34, 32, 32, 28]
-const PLAIN_COLS = [20, 57, 34, 28, 34, 39, 39]
-const TABLE_COLS = (fuel: boolean) => { const w = fuel ? FUEL_COLS : PLAIN_COLS; return [...w, BODY_W - w.reduce((a, b) => a + b, 0)] }
+/**
+ * The table's column widths, measured: each column as wide as its widest
+ * figure or its header's longest word ("Over-speed" breaks after its hyphen,
+ * "L/100 km" at its space), so no word or figure is ever split; the place
+ * column (the last) takes the rest. Fixed widths split "15" and "LITRES".
+ */
+export function fitColumns(doc: Doc, rows: GRow[], width = BODY_W): number[] {
+  const n = rows[0]!.cells.length
+  const need = new Array<number>(n - 1).fill(0)
+  for (const row of rows) {
+    let i = 0
+    for (const c of row.cells) {
+      if (i < n - 1 && (c.span ?? 1) === 1 && !c.pair) {
+        doc.font(c.th || c.bold || row.strong ? F.bold : F.reg).fontSize(c.size ?? 8.2)
+        const pieces = c.th ? (c.text ?? '').split(/\s+|(?<=-)/) : [c.text ?? '']
+        for (const s of pieces) need[i] = Math.max(need[i]!, doc.widthOfString(s) + 2 * PAD + 1)
+      }
+      i += c.span ?? 1
+    }
+  }
+  return [...need, width - need.reduce((a, b) => a + b, 0)]
+}
 const TABLE_HEAD = (fuel: boolean) => (fuel
   ? ['#', 'Time', 'km', 'Litres', 'km/L', 'Harsh', 'Over-speed', 'L/100 km', 'From', 'To', 'Still', 'From → to']
   : ['#', 'Time', 'km', 'Still', 'Top km/h', 'Harsh', 'Over-speed', 'From → to'])
@@ -300,9 +317,6 @@ function dayCover(c: Ctx, d: BreakdownDay) {
   y = lst.draw(stretch(d.running ? 'Standing since' : 'Standing after', t.after!.from, t.after!.to), y)
 
   y = h2(c, 'The sections at a glance', y)
-  const widths = TABLE_COLS(c.fuel)
-  const scale = BODY_W / widths.reduce((a, b) => a + b, 0)
-  const grid = new Grid(doc, widths.map(x => x * scale), 8.2, 0.9 * MM)
   const bySection = eventsBySection(t.sections, ev)
   const body: GRow[] = t.sections.map((s, i) => sectionRow(c, s, i + 1, rate, bySection[i]!))
   // The day's counts: every event of the day, parked stretches included, as the summary above.
@@ -318,6 +332,7 @@ function dayCover(c: Ctx, d: BreakdownDay) {
   const noteH = (s: string) => { doc.font(F.reg).fontSize(8); return doc.heightOfString(s, { width: BODY_W }) + 3 * MM }
 
   const head = headRow(c.fuel)
+  const grid = new Grid(doc, fitColumns(doc, [head, ...body]), 8.2, 0.9 * MM)
   y = grid.draw(head, y)
   let k = 0
   while (k < body.length) {
@@ -493,7 +508,12 @@ function stillDay(c: Ctx, d: BreakdownDay) {
   footer(c)
 }
 
-export async function renderTripBreakdownPdf(r: TripBreakdown): Promise<Buffer> {
+/**
+ * The PDF. `sections: false` (operator, 25 Dec 2026): each day ends after its
+ * cover and "sections at a glance" table, with no page per section.
+ */
+export async function renderTripBreakdownPdf(r: TripBreakdown, o: { sections?: boolean } = {}): Promise<Buffer> {
+  const withSections = o.sections ?? true
   const doc = new PDFDocument({ size: [PAGE_W, PAGE_H], margin: 0, autoFirstPage: true, info: { Title: `Trip breakdown · ${r.plate}`, Author: 'OGC Monitoring' } })
   const chunks: Buffer[] = []
   doc.on('data', (b: Buffer) => chunks.push(b))
@@ -504,7 +524,7 @@ export async function renderTripBreakdownPdf(r: TripBreakdown): Promise<Buffer> 
     dayCover(c, d)
     const rate = c.fuel ? kmPerL(d.trip.km, d.trip.used) : null
     const bySection = eventsBySection(d.trip.sections, d.events)
-    d.trip.sections.forEach((s, i) => sectionPage(c, d, s, i + 1, rate, bySection[i]!))
+    if (withSections) d.trip.sections.forEach((s, i) => sectionPage(c, d, s, i + 1, rate, bySection[i]!))
   }
   doc.end()
   return done
