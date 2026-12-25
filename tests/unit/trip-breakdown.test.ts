@@ -15,7 +15,7 @@ import { prismaMock } from '../helpers/prisma.mock.js'
 import { workshopSpans } from '../../src/modules/repairs/workshop-presence.js'
 import {
   pointsOf, tanksOf, tripDay, againstWords, rankWords, shortPlace, kmPerL, durationWords, isHeavy,
-  sectionAt, eventsBySection, speedingSummary, secondsWords,
+  sectionAt, eventsBySection, speedingSummary, secondsWords, paramsSent,
   type DayEvents, type WialonMsg, type WialonSensor,
 } from '../../src/modules/reports/trip-breakdown.js'
 import { MAX_LISTED, renderTripBreakdownPdf, tripBreakdownFileName } from '../../src/modules/reports/trip-breakdown.pdf.js'
@@ -407,4 +407,41 @@ describe('Trip breakdown: the sections table splits no word or figure', () => {
       for (let i = 10; i <= 35; i++) expect(tokens).toContain(String(i))
     })
   }
+})
+
+// ── a probe the tracker never sends (KCF 185A, 25 Dec 2026) ──────────────────
+// Wialon lists a 400 L sensor on io_89 ahead of the 600 L main tank on io_270;
+// the tracker sends only io_270, and every reading used to be dropped ("did not move").
+describe('Trip breakdown: a fuel sensor the tracker never sends', () => {
+  const KCF: WialonSensor[] = [
+    { n: 'Fuel Level Qty (400L Tank)', t: 'fuel level', p: 'io_89', tbl: [{ x: 0, a: 0.1, b: 0 }, { x: 4000, a: 0, b: 400 }] },
+    { n: 'Main Tank Fuel (600 QTy)', t: 'fuel level', p: 'io_270', tbl: LINE },
+  ]
+  const msgs = day(45, 0.5)
+  it('passes over the probe never sent and reads the one that is', () => {
+    expect(tanksOf(KCF).map(t => t.param)).toEqual(['io_89'])                     // as before: the first calibrated
+    expect(tanksOf(KCF, paramsSent(msgs)).map(t => t.param)).toEqual(['io_270'])
+  })
+  it('so the day has its readings, its sections and its litres', () => {
+    const t = tripDay(pointsOf(msgs, tanksOf(KCF, paramsSent(msgs))))
+    expect(t.points).toHaveLength(msgs.length)
+    expect(t.work).not.toBeNull()
+    expect(t.km).toBeCloseTo(45, 5)
+    expect(t.used).toBeCloseTo(22.5, 5)
+    expect(tripDay(pointsOf(msgs, tanksOf(KCF))).work).toBeNull()                // the fault, kept for the record
+  })
+  it('a unit sending no probe at all gets the distance-only report; no readings at all, the probes as set', () => {
+    const noFuel = msgs.map(m => ({ ...m, p: { io_16: m.p!['io_16'] } }))
+    expect(tanksOf(KCF, paramsSent(noFuel))).toEqual([])
+    expect(tripDay(pointsOf(noFuel, [])).km).toBeCloseTo(45, 5)
+    expect(tanksOf(KCF, paramsSent([])).map(t => t.param)).toEqual(['io_89'])
+  })
+  it('a two-tank sum is kept when both tanks are sent, and the single units unchanged', () => {
+    const both = day(45, 0.5, 3000, m => { m.p!['io_273'] = 2000 })
+    expect(tanksOf(TWO, paramsSent(both)).map(t => t.param)).toEqual(['io_270', 'io_273'])
+    expect(tanksOf(ONE, paramsSent(msgs)).map(t => t.param)).toEqual(['io_270'])
+  })
+  it('counts a parameter only when a reading carries a value for it', () => {
+    expect([...paramsSent([{ t: 1, p: { io_16: 5, io_89: null, io_9: '' } }, { t: 2, p: null }])]).toEqual(['io_16'])
+  })
 })

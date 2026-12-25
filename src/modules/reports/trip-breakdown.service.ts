@@ -22,7 +22,7 @@ import { WialonClient } from '../../providers/wialon/wialon.client.js'
 import { wialonIdOf } from './speed-report.service.js'
 import { inSpans, workshopSpans } from '../repairs/workshop-presence.js'
 import {
-  pointsOf, tankLabel, tanksOf, tripDay,
+  paramsSent, pointsOf, tankLabel, tanksOf, tripDay,
   type DayEvents, type HarshEvent, type Point, type SpeedingEvent, type Tank, type TripDay, type WialonMsg, type WialonSensor,
 } from './trip-breakdown.js'
 
@@ -195,16 +195,19 @@ export async function getTripBreakdown(orgId: string, vehicleId: string, from: s
 
   const client = new WialonClient(env.WIALON_TOKEN || process.env['access_token'] || '', env.WIALON_API_URL)
   try {
-    const { unit, tanks } = await pickUnit(client, linkedId, vehicle.registrationPlate ?? vehicle.name)
-    const out: BreakdownDay[] = []
+    const { unit } = await pickUnit(client, linkedId, vehicle.registrationPlate ?? vehicle.name)
+    const read: Array<{ day: string; from: number; to: number; running: boolean; msgs: WialonMsg[] }> = []
     for (const day of days) {
       const b = fleetDayBounds(day)
       if (!b || b.from.getTime() > now) continue
       const toMs = Math.min(b.to.getTime(), now)
       const msgs = await readDay(client, unit.id, Math.floor(b.from.getTime() / 1000), Math.floor(toMs / 1000) - 1)
-      out.push({ day, from: b.from.getTime(), to: toMs, running: toMs < b.to.getTime(), trip: tripDay(pointsOf(msgs, tanks)), events: { harsh: [], speeding: [] } })
+      read.push({ day, from: b.from.getTime(), to: toMs, running: toMs < b.to.getTime(), msgs })
     }
-    if (!out.length) throw new BadRequestError('Those days have not started yet')
+    if (!read.length) throw new BadRequestError('Those days have not started yet')
+    // The tanks chosen from the probes the tracker actually sent over the range.
+    const tanks = tanksOf(sensorsOf(unit), paramsSent(read.flatMap(r => r.msgs)))
+    const out: BreakdownDay[] = read.map(({ msgs, ...r }) => ({ ...r, trip: tripDay(pointsOf(msgs, tanks)), events: { harsh: [], speeding: [] } }))
     // Read once for the whole range, then shared out day by day.
     const ev = await readEvents(vehicleId, out[0]!.from, out[out.length - 1]!.to)
     for (const d of out) d.events = eventsIn(ev, d.from, d.to)
