@@ -10,7 +10,9 @@ import { z } from 'zod'
  * way, so the default is only ever read by callers that do not know about it.
  */
 export const loginSchema = z.object({
-  email: z.string().email(),
+  // Every stored email is lower case with no spaces around it, and login looks it up exactly. A phone that
+  // capitalises the first letter ("Op7@...") or a pasted trailing space used to be "Invalid credentials".
+  email: z.string().trim().toLowerCase().pipe(z.email()),
   password: z.string().min(8),
   remember: z.boolean().optional().default(true),
 })
