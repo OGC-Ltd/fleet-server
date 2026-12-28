@@ -28,19 +28,22 @@
  * is enough, so a single day can be judged; the unit's figure is the litres it
  * burned over the standard for its judged shifts.
  *
- * The rest is the document's:
+ * A machine off the plan is judged on the month as one block (user, 28 Dec
+ * 2026, replacing the document's median refill, which dropped refills and
+ * mixed the work of every refill with the litres of the kept ones):
  *
- *   - Each refill is compared with the fuel its standard allows for the work
- *     logged since the PREVIOUS refill: rate × hours (L/h machines) or
- *     km ÷ rate (km/L vehicles). 100% = on standard; higher is worse.
- *   - A unit's figure is its MEDIAN refill, so one bad reading cannot move it.
- *   - Refills above 5× or below one-tenth of standard are reading errors, not
- *     consumption, and are left out of the median and the excess.
- *   - Excess litres = fuel put in above standard across the usable refills
- *     of a judged unit; a unit not judged adds none, so the fleet's excess is
- *     a share of the litres judged.
- *   - A unit is judged on at least 5 usable refills (3 for CASE tractors,
- *     which refill rarely).
+ *   - Work = the meter at the latest fill − the meter at the fuelling before
+ *     the first (hours for L/h machines, km for km/L vehicles); without
+ *     readings, the tracker's work from the first fill to the last.
+ *   - Fuel = every pump fill over that span; standard = rate × hours or
+ *     km ÷ rate. 100% = on standard; higher is worse.
+ *   - A month above 5× or below one-tenth of standard is a reading error, not
+ *     consumption, and is not judged.
+ *   - Judged on at least 5 fills (3 for CASE tractors, which refill rarely).
+ *
+ * Excess litres are net, on shifts and blocks alike: fuel used over the
+ * standard for the month, less nothing for a machine under it. A unit not
+ * judged adds none, so the fleet's excess is a share of the litres judged.
  *
  * Pure: the service reads the rows, this file does the arithmetic, so the
  * whole method is testable without a database.
@@ -69,6 +72,9 @@ export interface ReviewFill {
   source?: FillSource
   /** Pump issues: the meter step the issue records (hours or km since the previous fuelling). */
   meterWork?: number | null
+  /** Pump issues: the meter read at the previous fuelling and at this one, as the issue records them. */
+  meterFrom?: number | null
+  meterTo?: number | null
   /** Pump issues: what the tank rose by on the probe (FactorySuite's sensor check), when it read. */
   tankL?: number | null
   /** Pump issues: FactorySuite's MATCH / MISMATCH / NO_SENSOR / NO_READING. */
@@ -94,6 +100,8 @@ export interface ReviewShift {
   day: string
   /** The shift's window start (ISO); the shift number's order within the day. */
   at: string
+  /** The shift's window end (ISO), when known: its hours are never more than the window (user, 28 Dec 2026). */
+  end?: string | null
   /** Engine hours the tracker logged inside the shift window. */
   hours: number | null
   consumedL: number | null
@@ -160,6 +168,8 @@ export interface ReviewUnit {
   status: UnitStatus
   /** Refills logged against next to no work — the "meter readings to correct" list. */
   nearZeroWork: number
+  /** Where a unit judged on its refills took its work from: its own meter, end less start, or the tracker. */
+  blockFrom?: 'meter' | 'tracker' | null
   /** What `ratio` was judged on: the machine's planned shifts, its refills, or nothing. */
   judgedOn: 'shifts' | 'refills' | null
   /** Planned shifts it worked in the period, and of them the ones judged. */
@@ -394,7 +404,8 @@ export function meterStep(f: ReviewFill, prev: ReviewFill | null, basis: RateBas
  */
 export function judgeShifts(v: ReviewVehicle, shifts: ReviewShift[]): ReviewShiftRow[] {
   const rate = v.rate != null && v.rate > 0 ? v.rate : null
-  return [...shifts].sort((a, b) => a.at.localeCompare(b.at)).map(sh => {
+  return [...shifts].sort((a, b) => a.at.localeCompare(b.at)).map(raw => {
+    const sh = capToWindow(raw)
     const std = rate != null && v.basis === 'HOURS' && sh.hours != null && sh.hours > 0 ? rate * sh.hours : null
     const ratio = std != null && sh.consumedL != null ? sh.consumedL / std : null
     const skip: ReviewShiftRow['skip'] = sh.consumedL == null ? (sh.why === 'negative' ? 'negative' : 'no-probe')
@@ -404,6 +415,33 @@ export function judgeShifts(v: ReviewVehicle, shifts: ReviewShift[]): ReviewShif
       : null
     return { ...sh, standardL: std, ratio, skip }
   })
+}
+
+/** A shift's hours, never more than its window's length (29 Dec shifts read more engine hours than their window). */
+export function capToWindow(sh: ReviewShift): ReviewShift {
+  if (sh.hours == null || !sh.end) return sh
+  const windowH = (Date.parse(sh.end) - Date.parse(sh.at)) / 3_600_000
+  return Number.isFinite(windowH) && windowH > 0 && sh.hours > windowH ? { ...sh, hours: windowH } : sh
+}
+
+/**
+ * The month as one block, on the machine's own meter (user, 28 Dec 2026: "take the odometer from the 1st and
+ * subtract it from today's odometer to get the hours, then see how much fuel it has been issued, then divide"):
+ * the work is the meter at the latest fill less the meter at the fuelling before the first, and the fuel is every
+ * pump fill from the first to the latest, readings or not. A mistyped reading in between cancels out. Null when
+ * the readings are missing, go backwards, or give more work than the days allow.
+ */
+export function meterBlock(fills: ReviewFill[], basis: RateBasis): { work: number; litres: number; fills: number } | null {
+  const pump = fills.filter(f => f.source === 'pump')
+  const first = pump.findIndex(f => f.meterFrom != null && Number.isFinite(f.meterFrom))
+  let last = -1
+  for (let i = pump.length - 1; i >= 0; i--) if (pump[i]!.meterTo != null && Number.isFinite(pump[i]!.meterTo)) { last = i; break }
+  if (first < 0 || last < first) return null
+  const work = pump[last]!.meterTo! - pump[first]!.meterFrom!
+  const span = pump.slice(first, last + 1)
+  const days = Math.max(1, Math.ceil((pump[last]!.at.getTime() - pump[first]!.at.getTime()) / DAY_MS)) + MAX_METER_UNTIMED_DAYS
+  if (!(work > 0) || work > MAX_METER_A_DAY[basis] * days) return null
+  return { work, litres: span.reduce((t, f) => t + f.litres, 0), fills: span.length }
 }
 
 export function reviewUnit(
@@ -438,9 +476,16 @@ export function reviewUnit(
   const pumpFills = sorted.filter(f => f.source === 'pump')
   const read = pumpFills.filter(f => f.tankL != null)
 
-  const usable = rows.filter(r => r.record === 'near' || r.record === 'over')
   const min = group === 'CASE tractors' ? MIN_REFILLS_TRACTOR : MIN_REFILLS
-  const refillRatio = usable.length >= min ? median(usable.map(r => r.ratio!)) : null
+  // The month on the meter, end less start; without readings, the tracker's work from the first fill to the last
+  // against the fills after the first (user, 28 Dec 2026)
+  const onMeter = rate && basis ? meterBlock(sorted, basis) : null
+  const block: { work: number; litres: number; fills: number } | null = !(rate && basis) ? null
+    : onMeter
+      ?? (sorted.length >= 2 ? { work: workBetween(work, sorted[0]!.at.getTime(), sorted[sorted.length - 1]!.at.getTime()), litres: litres - sorted[0]!.litres, fills: sorted.length - 1 } : null)
+  const blockStd = block && block.work > 0 ? (basis === 'HOURS' ? rate! * block.work : block.work / rate!) : null
+  const blockRatio = block && blockStd ? block.litres / blockStd : null
+  const refillRatio = block && block.fills >= min && blockRatio != null && classify(blockRatio) !== 'implausible' ? blockRatio : null
 
   // A machine on the plan is judged on the shifts it worked, from one shift.
   const shiftRows = basis === 'HOURS' ? judgeShifts(v, shifts) : []
@@ -449,11 +494,10 @@ export function reviewUnit(
   const shiftStandardL = judged.reduce((s, r) => s + r.standardL!, 0)
   const byShifts = judged.length > 0 && shiftStandardL > 0
   const ratio = byShifts ? consumedL / shiftStandardL : refillRatio
-  // Above standard and the litres judged count only for a unit with a
-  // figure, so the fleet's excess is a share of what was judged.
-  const excessL = byShifts
-    ? judged.reduce((s, r) => s + Math.max(0, r.consumedL! - r.standardL!), 0)
-    : refillRatio != null ? usable.reduce((s, r) => s + Math.max(0, r.litres - r.standardL!), 0) : 0
+  // Above standard and the litres judged count only for a unit with a figure, so the fleet's excess is a share of
+  // what was judged. Net over the month (user, 28 Dec 2026): shifts or fuel under standard offset those over it.
+  const excessL = byShifts ? Math.max(0, consumedL - shiftStandardL)
+    : refillRatio != null ? Math.max(0, block!.litres - blockStd!) : 0
   const nearZero = basis ? rows.filter(r => r.work < NEAR_ZERO[basis]).length : 0
 
   return {
@@ -463,17 +507,18 @@ export function reviewUnit(
     probeL: sorted.filter(f => f.source !== 'pump').reduce((s, f) => s + f.litres, 0),
     tankL: read.reduce((s, f) => s + f.tankL!, 0),
     issuedWithTankL: read.reduce((s, f) => s + f.litres, 0),
-    refills: sorted.length, usableRefills: usable.length,
+    refills: sorted.length, usableRefills: refillRatio != null ? block!.fills : 0,
     ratio, excessL,
     // Pump meters cover refill to refill; telemetry covers the whole period.
     work: byShifts ? judged.reduce((s, r) => s + r.hours!, 0)
-      : rows.some(r => r.workFrom === 'meter') ? rows.reduce((s, r) => s + r.work, 0) : totalWork,
+      : refillRatio != null ? block!.work : totalWork,
     status: statusOf(ratio), nearZeroWork: nearZero,
     judgedOn: byShifts ? 'shifts' : refillRatio != null ? 'refills' : null,
+    blockFrom: !byShifts && refillRatio != null ? (onMeter ? 'meter' : 'tracker') : null,
     shifts: shiftRows.length, judgedShifts: judged.length,
     noProbeShifts: shiftRows.filter(r => r.skip === 'no-probe' || r.skip === 'negative').length,
     consumedL, shiftStandardL, shiftHours: judged.reduce((s, r) => s + r.hours!, 0),
-    judgedL: byShifts ? consumedL : refillRatio != null ? usable.reduce((s, r) => s + r.litres, 0) : 0,
+    judgedL: byShifts ? consumedL : refillRatio != null ? block!.litres : 0,
     ...(opts.withRefills ? { refillRows: rows, shiftRows } : {}),
   }
 }
@@ -488,6 +533,7 @@ export function pumpFill(i: RaiFactorySuiteFuelIssueRow, day: string): ReviewFil
   return {
     at, litres, source: 'pump',
     meterWork: prev != null && now != null ? now - prev : null,
+    meterFrom: prev ?? null, meterTo: now ?? null,
     tankL: rise != null && Number.isFinite(rise) ? rise : null,
     check: i.sensorCheck ?? null,
     siv: i.siv ?? null,
