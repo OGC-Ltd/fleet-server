@@ -104,7 +104,7 @@ async function plannedShifts(orgId: string, from: string, to: string) {
       seen.add(key)
       out.push({
         machine: r.machine, factory: r.factoryCode, vehicleId: r.vehicleId,
-        shift: { day: r.day, at: r.windowStart!.toISOString(), hours: r.hours, consumedL: r.consumedL, why: r.consumedWhy, issuedL: r.issuedL },
+        shift: { day: r.day, at: r.windowStart!.toISOString(), end: r.windowEnd?.toISOString() ?? null, hours: r.hours, consumedL: r.consumedL, why: r.consumedWhy, issuedL: r.issuedL },
       })
     }
     return out

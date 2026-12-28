@@ -94,10 +94,18 @@ describe('a unit', () => {
     expect(u.status).toBe('over')
     expect(u.excessL).toBeGreaterThan(600)
   })
-  it('drops reading errors from the median and the excess', () => {
-    const u = reviewUnit(EX, fills(i => (i === 5 ? 5000 : 90)), d)
-    expect(u.ratio!).toBeCloseTo(0.9, 2)
-    expect(u.excessL).toBe(0)
+  // The month as one block (user, 28 Dec 2026): 11 days × 10 h from the first fill to the last, against the fills
+  // after the first; no fill is dropped, and under-standard days offset the over-standard ones
+  it('judges the month as one block, every fill counted, net', () => {
+    const u = reviewUnit(EX, fills(i => (i === 5 ? 300 : 90)), d)
+    expect(u.work).toBeCloseTo(110, 5)
+    expect(u.judgedL).toBe(10 * 90 + 300)
+    expect(u.ratio!).toBeCloseTo(1200 / 1100, 5)
+    expect(u.excessL).toBeCloseTo(100, 5)
+    expect(u.usableRefills).toBe(11)
+  })
+  it('does not judge a month no engine could burn', () => {
+    expect(reviewUnit(EX, fills(i => (i === 5 ? 5000 : 90)), d).ratio).toBeNull()
   })
   it('is not judged without a standard or with too few refills', () => {
     expect(reviewUnit({ ...EX, rate: null }, fills(() => 100), d).status).toBe('unassessed')
@@ -159,10 +167,10 @@ describe('pump issues', () => {
   const k = keys(8)
   const d = days(k, () => ({ engineSeconds: 36_000 }))
   const pump = (i: number, over: Partial<ReviewFill> = {}): ReviewFill => ({
-    at: at(k[i]!), litres: 96, source: 'pump', meterWork: 8, tankL: 90, check: 'MATCH', siv: `SIV-${i}`, ...over,
+    at: at(k[i]!), litres: 96, source: 'pump', meterWork: 8, meterFrom: 100 + 8 * i, meterTo: 108 + 8 * i, tankL: 90, check: 'MATCH', siv: `SIV-${i}`, ...over,
   })
 
-  it('judges each issue on its own meter step, the first one too', () => {
+  it('judges the month on the meter, end less start, the first issue too', () => {
     const u = reviewUnit(EX, k.map((_, i) => pump(i)), d, { withRefills: true })
     expect(u.refillRows).toHaveLength(8)
     expect(u.refillRows!.every(r => r.workFrom === 'meter' && r.work === 8)).toBe(true)
@@ -172,6 +180,18 @@ describe('pump issues', () => {
     expect(u.tankL).toBe(8 * 90)
     expect(u.issuedWithTankL).toBe(8 * 96)
     expect(u.work).toBe(64)
+  })
+  it('lets a mistyped reading between the first and the last cancel out (T532ERL, 8–9 Dec 2026)', () => {
+    const typo = k.map((_, i) => pump(i, i === 3 ? { meterTo: 999 } : i === 4 ? { meterFrom: 999 } : {}))
+    const u = reviewUnit(EX, typo, d)
+    expect(u.work).toBe(64)
+    expect(u.ratio!).toBeCloseTo(1.2, 5)
+    expect(u.excessL).toBeCloseTo(8 * 96 - 640, 5)
+  })
+  it('counts a fill with no reading inside the span (DG-12, 7 Dec 2026)', () => {
+    const u = reviewUnit(EX, k.map((_, i) => pump(i, i === 3 ? { meterFrom: null, meterTo: null, meterWork: null } : {})), d)
+    expect(u.work).toBe(64)
+    expect(u.judgedL).toBe(8 * 96)
   })
   it('falls back to telemetry hours where the meter step is missing or impossible', () => {
     expect(meterStep(pump(1, { meterWork: null }), pump(0), 'HOURS')).toBeNull()
@@ -229,6 +249,21 @@ describe('planned shifts', () => {
     expect(u.judgedShifts).toBe(1)
     expect(u.noProbeShifts).toBe(2)
     expect(u.ratio).toBeCloseTo(0.9)
+  })
+
+  // Net (user, 28 Dec 2026): EX 28 used 2,564 L on its shifts against 3,082 L standard and showed 449 L above
+  it('counts above standard net over the shifts: a shift under offsets one over', () => {
+    const u = reviewUnit(EX, [], [], {}, [shift('2026-11-26', 8, 120), shift('2026-11-27', 8, 60)])
+    expect(u.ratio).toBeCloseTo(180 / 160)
+    expect(u.excessL).toBeCloseTo(20)
+    expect(reviewUnit(EX, [], [], {}, [shift('2026-11-26', 8, 90), shift('2026-11-27', 8, 40)]).excessL).toBe(0)
+  })
+
+  it('never counts more hours than the shift window', () => {
+    const long = { ...shift('2026-11-27', 12, 96), end: new Date(Date.parse(at('2026-11-27').toISOString()) + 8 * 3_600_000).toISOString() }
+    const u = reviewUnit(EX, [], [], {}, [long])
+    expect(u.work).toBeCloseTo(8)
+    expect(u.ratio).toBeCloseTo(96 / 80)
   })
 
   it('keeps km-rated units on their refills', () => {
