@@ -17,6 +17,9 @@
  *     deactivated 2026-10-16, was still on the map). If the activation status
  *     cannot be read, or more than MAX_DEACTIVATED_SHARE of a fleet is marked
  *     deactivated at once, nothing is hidden for that reason in that run.
+ *   · an entry that is not a vehicle (the fleet's notVehicleName) and has never
+ *     sent a position is kept off the live fleet too; a new name or a first
+ *     position brings it in.
  *
  * What a sync never does to a stored value: replace a vehicle type with
  * UNSPECIFIED (operators set types Wialon does not carry, e.g. the West Kenya
@@ -105,6 +108,14 @@ export function deactivatedInWialon(
   return { ids, refused: null }
 }
 
+/** Pure: the units named as something other than a vehicle that have never sent a position. */
+export function notAVehicle(
+  units: ReadonlyArray<Pick<WialonUnit, 'id' | 'nm' | 'pos'>>,
+  name: RegExp | undefined,
+): Set<number> {
+  return new Set(name ? units.filter(u => !u.pos && name.test(u.nm)).map(u => u.id) : [])
+}
+
 export interface RegistrySyncOptions {
   apply: boolean
   /**
@@ -136,7 +147,7 @@ export interface RegistrySyncReport {
   unchanged:    number
   /** Active rows whose unit is gone from Wialon. */
   toDeactivate: Array<{ plate: string; name: string; externalId: string }>
-  /** Active rows whose unit Wialon marks deactivated: they leave the live fleet. */
+  /** Active rows whose unit Wialon marks deactivated, or that are not a vehicle: they leave the live fleet. */
   toHide:       Array<{ plate: string; name: string; externalId: string }>
   /** Why no unit was hidden for being deactivated this run; null when the check ran. */
   activationSkipped: string | null
@@ -278,6 +289,8 @@ export async function syncWialonFleet(
   } catch (err) {
     activationSkipped = `activation status not read: ${errorText(err)}`
   }
+  // Not a vehicle: off the live fleet whether or not the status was read.
+  held = new Set([...held, ...notAVehicle(units, fleet.notVehicleName)])
 
   const existingRows = await prisma.vehicle.findMany({
     where:  { externalId: { in: units.map(u => `wialon:${u.id}`) } },
@@ -504,8 +517,8 @@ export async function syncWialonFleet(
   })
   applied.deactivated = gone.count
 
-  // Deactivated in Wialon: same switch, nothing deleted; undone by the update
-  // above on the first run after Wialon reactivates the unit.
+  // Deactivated in Wialon, or not a vehicle: same switch, nothing deleted; undone
+  // by the update above on the first run after that stops being so.
   if (heldIds.length > 0) {
     const hidden = await prisma.vehicle.updateMany({
       where: { organisationId: org.id, isActive: true, externalId: { in: heldIds } },
