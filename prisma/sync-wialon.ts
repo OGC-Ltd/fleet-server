@@ -127,7 +127,7 @@ async function main() {
     if (r.toUpdate.length > 8) console.log(`      … and ${r.toUpdate.length - 8} more`)
     for (const v of r.toDeactivate.slice(0, 8)) console.log(`      − ${v.plate.padEnd(28)} ${v.name} (gone from Wialon)`)
     if (r.toDeactivate.length > 8) console.log(`      … and ${r.toDeactivate.length - 8} more`)
-    for (const v of r.toHide.slice(0, 8)) console.log(`      − ${v.plate.padEnd(28)} ${v.name} (deactivated in Wialon)`)
+    for (const v of r.toHide.slice(0, 8)) console.log(`      − ${v.plate.padEnd(28)} ${v.name} (deactivated in Wialon or not a vehicle)`)
     if (r.toHide.length > 8) console.log(`      … and ${r.toHide.length - 8} more`)
     if (r.activationSkipped) console.log(`  ⚠  deactivated units not hidden: ${r.activationSkipped}`)
     if (r.handOvers.length > 0) {
