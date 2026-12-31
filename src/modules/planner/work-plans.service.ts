@@ -677,16 +677,18 @@ export interface KeptShift {
   issuedL: number | null
   consumedL: number | null
   probeUsedL: number | null
+  /** Its fuellings, and whether each is part of consumedL (shift-fuel `counted`; missing on a row kept before it: it was). */
+  fuellings: Array<Pick<ShiftFuelling, 'issueId' | 'litres' | 'counted'>>
 }
 
 export async function keptShiftsFor(
   orgId: string, from: string, to: string, scope: ReadonlySet<string> | null = null,
 ): Promise<{ from: string; to: string; shifts: KeptShift[] }> {
-  let rows: Array<{ lineId: string; day: string; machine: string; vehicleId: string | null; windowStart: Date | null; windowEnd: Date | null; hours: number | null; km: number | null; issuedL: number | null; consumedL: number | null; probeUsedL: number | null }>
+  let rows: Array<{ lineId: string; day: string; machine: string; vehicleId: string | null; windowStart: Date | null; windowEnd: Date | null; hours: number | null; km: number | null; issuedL: number | null; consumedL: number | null; probeUsedL: number | null; shiftFuellings: Prisma.JsonValue }>
   try {
     rows = await reportDb().factorySuiteFuelBefore.findMany({
       where: { organisationId: orgId, day: { gte: from, lte: to } },
-      select: { lineId: true, day: true, machine: true, vehicleId: true, windowStart: true, windowEnd: true, hours: true, km: true, issuedL: true, consumedL: true, probeUsedL: true },
+      select: { lineId: true, day: true, machine: true, vehicleId: true, windowStart: true, windowEnd: true, hours: true, km: true, issuedL: true, consumedL: true, probeUsedL: true, shiftFuellings: true },
       orderBy: [{ day: 'asc' }, { machine: 'asc' }],
     })
   } catch (err) {
@@ -703,6 +705,7 @@ export async function keptShiftsFor(
         windowStart: r.windowStart?.toISOString() ?? null, windowEnd: r.windowEnd?.toISOString() ?? null,
         hours: out ? null : r.hours, km: out ? null : r.km, issuedL: r.issuedL,
         consumedL: out ? null : r.consumedL, probeUsedL: out ? null : r.probeUsedL,
+        fuellings: (Array.isArray(r.shiftFuellings) ? r.shiftFuellings as unknown as ShiftFuelling[] : []).map(f => ({ issueId: f.issueId, litres: f.litres, counted: f.counted })),
       }
     }),
   }
@@ -836,7 +839,7 @@ async function readShiftEdges(
   const rows = await reportDb().$queryRaw<Array<{
     k: string; first: number[] | null; last: number[] | null; ten: number[] | null; work_at: Date | null
     before_at: Date | null; before_by: string | null; before_ten: number[] | null; before_last: number[] | null; before_read_at: Date | null
-    last_at: Date | null; after: number[] | null; after_at: Date | null; h_after: number | null; o_after: number | null
+    first_at: Date | null; last_at: Date | null; after: number[] | null; after_at: Date | null; h_after: number | null; o_after: number | null
     h0: number | null; h1: number | null; o0: number | null; o1: number | null
   }>>`
     WITH w AS (
@@ -883,6 +886,8 @@ async function readShiftEdges(
       -- END_GAP_MS): its end is read from the first readings once it came back.
       (SELECT max(t.captured_at) FROM vehicle_telemetries t
          WHERE t.vehicle_id = w.vid AND t.captured_at >= w.st AND t.captured_at < w.en AND t.fuel_level_ml >= 1000) AS last_at,
+      (SELECT min(t.captured_at) FROM vehicle_telemetries t
+         WHERE t.vehicle_id = w.vid AND t.captured_at >= w.st AND t.captured_at < w.en AND t.fuel_level_ml >= 1000) AS first_at,
       (SELECT array_agg(x.f) FROM (SELECT t.fuel_level_ml AS f FROM vehicle_telemetries t
          WHERE t.vehicle_id = w.vid AND t.captured_at >= w.en AND t.captured_at < w.en + ${AFTER_GAP_REACH_MS / 1000} * interval '1 second'
            AND t.fuel_level_ml >= 1000
@@ -938,7 +943,7 @@ async function readShiftEdges(
       beforeAt: r.before_at, beforeBy: r.before_by === 'refill' ? 'refill' : r.before_at ? 'work' : null,
       beforeTen: (r.before_ten ?? []).map(Number), beforeLast: (r.before_last ?? []).map(Number), beforeReadAt: r.before_read_at,
       hoursFirst: r.h0, hoursLast: r.h1, kmFirst: r.o0, kmLast: r.o1,
-      lastAt: r.last_at, after: (r.after ?? []).map(Number), afterAt: r.after_at, hoursAfter: r.h_after, kmAfter: r.o_after,
+      firstAt: r.first_at, lastAt: r.last_at, after: (r.after ?? []).map(Number), afterAt: r.after_at, hoursAfter: r.h_after, kmAfter: r.o_after,
     })
   }
   return out

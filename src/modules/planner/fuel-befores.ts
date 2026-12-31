@@ -28,9 +28,10 @@ import type { ShiftFuel, ShiftFuelling } from './shift-fuel.js'
  * What a kept row holds. 1: Fuel before only (2026-11-25). 2: the shift's
  * fuel too (2026-11-26, shift-fuel.ts: issued, probe filled, consumed, probe
  * used, the end level and the run), so every row kept at 1 is read again and
- * the earlier days fill in on their own.
+ * the earlier days fill in on their own. 3: consumed counts only the fuel that
+ * went in between the shift's two readings (2026-12-31, shift-fuel.ts `counted`).
  */
-export const KEEP_VERSION = 2
+export const KEEP_VERSION = 3
 
 /** How long after a shift's planned end its Fuel before is kept. */
 export const KEEP_SETTLE_MS = 2 * 3_600_000

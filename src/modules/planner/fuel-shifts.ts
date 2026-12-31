@@ -100,6 +100,8 @@ export interface WindowEdges {
   beforeAt?: Date | null
   beforeReadAt?: Date | null
   beforeBy?: 'work' | 'refill' | null
+  /** The first tank reading's time in the window. */
+  firstAt?: Date | null
   /** The last tank reading's time in the window, and the first readings after it ended (END_GAP_MS). */
   lastAt?: Date | null
   after?: number[]
@@ -151,6 +153,9 @@ export interface ShiftUse {
   endAt: string | null
   endGap: boolean
   endL: number | null
+  /** The tank readings' own times behind startL and endL (shift-fuel betweenReadings). */
+  startReadAt?: string | null
+  endReadAt?: string | null
   filledL: number
   theftL: number
   hours: number | null
@@ -334,7 +339,8 @@ export function shiftUse(
   const worked = (hours ?? 0) >= MIN_HOURS || (km ?? 0) >= MIN_KM
   const usedL = bal.consumedL === 0 && (bal.unrecordedL ?? 0) > 0 && worked ? null : bal.consumedL
   return {
-    ...base, usedL, startL: bal.startL, ...firstTen(w, edges), ...beforeWork(edges), endL: bal.endL, endAt: endAt.toISOString(), endGap: gap, filledL: bal.filledL, theftL: bal.theftL,
+    ...base, usedL, startL: bal.startL, ...firstTen(w, edges), ...beforeWork(edges), endL: bal.endL, endAt: endAt.toISOString(), endGap: gap,
+    startReadAt: edges.firstAt?.toISOString() ?? null, endReadAt: (gap ? edges.afterAt : edges.lastAt)?.toISOString() ?? null, filledL: bal.filledL, theftL: bal.theftL,
     hours: hours == null ? null : r2(hours), km: km == null ? null : r1(km),
   }
 }
