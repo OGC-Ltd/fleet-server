@@ -23,7 +23,7 @@ describe('shift fuel', () => {
     const [w1, w2] = m!.windows
     expect(w1).toMatchObject({ issuedL: 0, fuellings: [], probeFilledL: null, shiftStartL: 194.4, shiftStartBy: 'before', consumedL: 142.4, probeUsedL: 228, run: 7.6, runUnit: 'h' })
     expect(w2).toMatchObject({ issuedL: 576, probeFilledL: 579.2, consumedL: 9.4, probeUsedL: 186 })
-    expect(w2!.fuellings).toEqual([{ issueId: 'a', siv: 'SIV-a', litres: 576, at: '2026-11-23T13:09:00.000Z', probeFilledL: 579.2 }])
+    expect(w2!.fuellings).toEqual([{ issueId: 'a', siv: 'SIV-a', litres: 576, at: '2026-11-23T13:09:00.000Z', probeFilledL: 579.2, counted: true }])
   })
 
   it('before the first shift goes to the next that day, after the last to the last, another day to none', () => {
@@ -46,5 +46,40 @@ describe('shift fuel', () => {
     const f = { issues: [], machines: [{ reference: 'EX-17', basis: 'KM_PER_LITRE', rate: 2.5 }] } as unknown as Pick<FactoryFuel, 'issues' | 'machines'>
     const [m] = withShiftFuel([machine([{ ...s1, km: 5 }])], f, new Map())
     expect(m!.windows[0]).toMatchObject({ run: 5, runUnit: 'km', probeUsedL: 2 })
+  })
+
+  // CTR-03, December 2026: fills pumped after its shift was over read as burned in it.
+  const tank = (beforeL: number, afterL: number) => ({ beforeL, afterL, filledL: afterL - beforeL, beforeAt: null, afterAt: null, fallback: false })
+  const one = (u: ShiftUse, at: string, litres: number, t?: ReturnType<typeof tank>) =>
+    withShiftFuel([machine([u])], fuel([issue('a', at, litres)]), new Map(t ? [['a', t]] : []))[0]!.windows[0]!
+
+  it('leaves a fuelling after the end reading out of consumed, and still issued', () => {
+    const w = one(s1, '2026-11-23T17:00:00', 400)
+    expect(w).toMatchObject({ issuedL: 400, consumedL: 142.4 })
+    expect(w.fuellings[0]!.counted).toBe(false)
+  })
+
+  it('leaves out a fuelling the start reading already holds', () => {
+    // the tracker silent before work: its first reading, 06:40, came after the 06:20 fill
+    const u = { ...s1, beforeL: null, beforeAt: null, beforeBy: null, startL: 300, startReadAt: '2026-11-23T03:40:00.000Z' }
+    expect(one(u, '2026-11-23T06:20:00', 200)).toMatchObject({ issuedL: 200, consumedL: 248 })
+    // and counts one after that first reading
+    expect(one(u, '2026-11-23T08:20:00', 200)).toMatchObject({ issuedL: 200, consumedL: 448 })
+  })
+
+  it('counts the refill a shift starts before', () => {
+    const u = { ...s1, beforeAt: '2026-11-23T02:30:00.000Z', beforeBy: 'refill' as const }
+    expect(one(u, '2026-11-23T05:30:00', 100)).toMatchObject({ shiftStartBy: 'refill', consumedL: 242.4 })
+  })
+
+  it('takes the end reading on its own time when the tracker fell silent before the end', () => {
+    expect(one({ ...s1, endReadAt: '2026-11-23T08:00:00.000Z' }, '2026-11-23T13:00:00', 100)).toMatchObject({ issuedL: 100, consumedL: 142.4 })
+  })
+
+  it('tells by the tank levels when a fuelling and a reading are minutes apart', () => {
+    // 13:50 fill, shift over at 14:00: the end level 52 L is the tank before it, not after
+    expect(one(s1, '2026-11-23T13:50:00', 200, tank(53, 252))).toMatchObject({ consumedL: 142.4 })
+    // 14:05 on the pump's clock, but the end level is already the filled tank
+    expect(one({ ...s1, endL: 251 }, '2026-11-23T14:05:00', 200, tank(53, 252))).toMatchObject({ consumedL: 143.4 })
   })
 })

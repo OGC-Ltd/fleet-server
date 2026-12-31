@@ -12,7 +12,8 @@ const { keptShiftsFor } = await import('../../src/modules/planner/work-plans.ser
 const row = (o: Record<string, unknown>) => ({
   lineId: 'L1', day: '2026-11-12', machine: 'EX-01', vehicleId: 'v1',
   windowStart: new Date('2026-11-12T05:00:00Z'), windowEnd: new Date('2026-11-12T15:00:00Z'),
-  hours: 8.5, km: 3, issuedL: 120, consumedL: 110, probeUsedL: 105, ...o,
+  hours: 8.5, km: 3, issuedL: 120, consumedL: 110, probeUsedL: 105,
+  shiftFuellings: [{ issueId: 'a', siv: 'S1', litres: 120, at: '2026-11-12T16:00:00Z', probeFilledL: 118, counted: false }], ...o,
 })
 
 describe('keptShiftsFor', () => {
@@ -28,7 +29,7 @@ describe('keptShiftsFor', () => {
     expect(out).toEqual({ from: '2026-11-01', to: '2026-11-30', shifts: [{
       lineId: 'L1', day: '2026-11-12', machine: 'EX-01', vehicleId: 'v1',
       windowStart: '2026-11-12T05:00:00.000Z', windowEnd: '2026-11-12T15:00:00.000Z',
-      hours: 8.5, km: 3, issuedL: 120, consumedL: 110, probeUsedL: 105,
+      hours: 8.5, km: 3, issuedL: 120, consumedL: 110, probeUsedL: 105, fuellings: [{ issueId: 'a', litres: 120, counted: false }],
     }] })
   })
 
