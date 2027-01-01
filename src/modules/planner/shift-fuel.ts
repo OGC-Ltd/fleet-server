@@ -13,8 +13,12 @@
  *   shift's fuellings.
  * - Consumed: "(fuel start - fuel end) + issued on the individual shift": the
  *   shift's Fuel before (else the first 10 minutes of work, else its opening
- *   readings) less its end level, plus its Issued. Below nothing the readings
- *   contradict each other: no figure, `consumedWhy` "negative".
+ *   readings) less its end level, plus the Issued that went in between those
+ *   two readings (2026-12-31, `counted`). A fuelling after the end reading, or
+ *   one the start reading already holds, stays in the shift's Issued and is no
+ *   part of what it burned (CTR-03, December: 800 L pumped after its shift
+ *   had ended read as burned in it). Below nothing the readings contradict
+ *   each other: no figure, `consumedWhy` "negative".
  * - Probe used: "the total hours worked * burn rate, then we handle the
  *   individual shift": the shift's engine hours × the register's L/h, or its
  *   km ÷ km/L on a km-rated machine.
@@ -36,6 +40,11 @@ export interface ShiftFuelling {
   /** When the nozzle went in (ISO). */
   at: string | null
   probeFilledL: number | null
+  /**
+   * It went in between the shift's start and end readings, so it is part of
+   * Consumed. Missing on a row kept before KEEP_VERSION 3: all of it was.
+   */
+  counted?: boolean
 }
 
 /** What ShiftUse gains here. */
@@ -74,7 +83,29 @@ export function placeFuelling(spans: Array<{ from: number; to: number }>, t: num
   return -1
 }
 
-/** One shift's consumed, from its own readings and its issued litres. */
+/** Within this of a reading the clocks cannot say which came first: the tank's levels either side of the fuelling do. */
+export const NEAR_READING_MS = 30 * 60_000
+/** The least rise that tells the two levels apart. */
+const TELLING_RISE_L = 10
+
+/** The tank reading `levelL` at `readAt` already holds the fuelling that began at `at`. */
+function holds(levelL: number, readAt: number, at: number, tank: RefillTank | null | undefined): boolean {
+  if (Math.abs(at - readAt) <= NEAR_READING_MS && tank?.beforeL != null && tank.afterL != null && tank.afterL - tank.beforeL >= TELLING_RISE_L) {
+    return Math.abs(levelL - tank.afterL) < Math.abs(levelL - tank.beforeL)
+  }
+  return at < readAt
+}
+
+/** Whether a fuelling went in between the shift's start and end readings: only then is it in start less end. */
+export function betweenReadings(u: ShiftUse, at: number | null, tank: RefillTank | null | undefined): boolean {
+  if (at == null) return true
+  const { shiftStartL, shiftStartBy } = shiftConsumed(u, 0)
+  const startAt = u.beforeL != null ? u.beforeReadAt ?? u.beforeAt : shiftStartBy === 'first-ten' ? u.firstTenAt : u.startReadAt
+  if (shiftStartL != null && holds(shiftStartL, Date.parse(startAt ?? u.start), at, tank)) return false
+  return u.endL == null || holds(u.endL, Date.parse(u.endReadAt ?? u.endAt ?? u.end), at, tank)
+}
+
+/** One shift's consumed, from its own readings and the litres that went in between them (`betweenReadings`). */
 export function shiftConsumed(u: ShiftUse, issuedL: number): Pick<ShiftFuel, 'shiftStartL' | 'shiftStartAt' | 'shiftStartBy' | 'consumedL' | 'consumedWhy'> {
   const startL = u.beforeL ?? u.firstTenL ?? u.startL ?? null
   const shiftStartBy = u.ahead ? null : u.beforeL != null ? (u.beforeBy === 'refill' ? 'refill' : 'before') : u.firstTenL != null ? 'first-ten' : u.startL != null ? 'start' : null
@@ -121,7 +152,9 @@ export function withShiftFuel(
       ...m,
       windows: m.windows.map((u, n) => {
         const fuellings = placed[n]!.sort((a, b) => String(a.at).localeCompare(String(b.at)))
+          .map(f => ({ ...f, counted: betweenReadings(u, f.at ? Date.parse(f.at) : null, tanks.get(f.issueId)) }))
         const issuedL = r2(fuellings.reduce((s, f) => s + (f.litres ?? 0), 0))
+        const countedL = r2(fuellings.reduce((s, f) => s + (f.counted ? f.litres ?? 0 : 0), 0))
         const probed = fuellings.filter(f => f.probeFilledL != null)
         const run = byKm ? u.km : u.hours
         return {
@@ -129,7 +162,7 @@ export function withShiftFuel(
           issuedL,
           fuellings,
           probeFilledL: probed.length ? r2(probed.reduce((s, f) => s + f.probeFilledL!, 0)) : null,
-          ...shiftConsumed(u, issuedL),
+          ...shiftConsumed(u, countedL),
           runUnit: byKm ? 'km' as const : 'h' as const,
           run: run ?? null,
           rate,

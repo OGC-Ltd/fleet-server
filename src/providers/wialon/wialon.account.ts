@@ -140,6 +140,12 @@ export interface WialonFleet {
   nameMask?: RegExp
   /** Units of this fleet billed to another account, by Wialon unit id: the account boundary would leave them out. */
   extraUnitIds?: readonly number[]
+  /**
+   * Names in the account that are not a vehicle: a spare tracker listed under
+   * its serial number, a test entry. Such a unit is kept off the platform while
+   * it has never sent a position (registry-sync notAVehicle).
+   */
+  notVehicleName?: RegExp
   /** Which vehicle group a unit belongs to, read from its name. */
   groupOf:  (unitName: string) => { code: string; name: string }
   /**
@@ -200,6 +206,10 @@ const FLEETS: WialonFleet[] = [
     // are their own organisations since 2026-10-07 — excluded here, or this
     // sync would claim them back.
     nameMask:  /^\s*(west\s*sugar|wks)\b(?!\s*-\s*(kabras|nzoia)\b)/i,
+    // "WKS - 864022086612164", "WKS - D", "WKS - CMF": ten entries that never
+    // reported and were counted as units (operator, 2026-12-31). Hidden here
+    // because nobody on our side can switch them off in Wialon.
+    notVehicleName: /^\s*(west\s*sugar|wks)\s*-\s*(\d{15}|[a-z]|cmf)\s*$/i,
     groupOf:   westSugarGroup,
     // 421 of 486 name a plate. The remainder are IMEIs and single letters, and
     // 32 units share just four names between them ("West Sugar - A" fifteen

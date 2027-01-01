@@ -42,7 +42,7 @@ export interface WialonRegistryCycle {
   fleets:  Array<{
     org: string
     created: number; updated: number; deactivated: number; unchanged: number; failed: number
-    /** Units hidden because Wialon marks them deactivated. */
+    /** Units hidden: Wialon marks them deactivated, or they are not a vehicle. */
     hidden?: number
     /** Why that check did not hide anything this run. */
     activationSkipped?: string
@@ -111,7 +111,7 @@ function logChanges(r: RegistrySyncReport, apply: boolean): void {
   for (const v of r.toCreate)     logger.info({ org: r.orgCode, plate: v.plate, unit: v.name, type: v.type }, `Wialon registry: new unit ${verb}`)
   for (const v of r.toUpdate)     logger.info({ org: r.orgCode, plate: v.plate, unit: v.name, fields: v.fields }, `Wialon registry: unit update ${verb}`)
   for (const v of r.toDeactivate) logger.info({ org: r.orgCode, plate: v.plate, unit: v.name, externalId: v.externalId }, `Wialon registry: unit gone from Wialon, deactivation ${verb}`)
-  for (const v of r.toHide)       logger.info({ org: r.orgCode, plate: v.plate, unit: v.name, externalId: v.externalId }, `Wialon registry: unit deactivated in Wialon, hiding ${verb}`)
+  for (const v of r.toHide)       logger.info({ org: r.orgCode, plate: v.plate, unit: v.name, externalId: v.externalId }, `Wialon registry: unit deactivated in Wialon or not a vehicle, hiding ${verb}`)
   if (r.activationSkipped)        logger.warn({ org: r.orgCode, reason: r.activationSkipped }, 'Wialon registry: deactivated units NOT hidden this run')
   for (const h of r.handOvers)    logger.info({ org: r.orgCode, plate: h.plate, from: h.externalId }, `Wialon registry: plate hand-over ${verb}`)
   for (const f of r.applied?.failures ?? []) logger.warn({ org: r.orgCode, unit: f.name, externalId: f.externalId, error: f.error }, 'Wialon registry: unit write failed')

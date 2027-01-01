@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { isDeactivatedInWialon, deactivatedInWialon, MAX_DEACTIVATED_SHARE } from '../../src/providers/wialon/wialon.registry-sync.js'
+import { isDeactivatedInWialon, deactivatedInWialon, notAVehicle, MAX_DEACTIVATED_SHARE } from '../../src/providers/wialon/wialon.registry-sync.js'
+import { findFleet } from '../../src/providers/wialon/wialon.account.js'
 
 describe('isDeactivatedInWialon', () => {
   it('reads act 0 as deactivated and act 1 as active, whatever the date', () => {
@@ -38,5 +39,27 @@ describe('deactivatedInWialon', () => {
 
   it('a unit with no status read stays as it is', () => {
     expect(deactivatedInWialon(units, new Map()).ids.size).toBe(0)
+  })
+})
+
+describe('notAVehicle (West Kenya, 2026-12-31)', () => {
+  const rule = findFleet('WESTSUGAR')!.notVehicleName
+  const pos = { x: 34.9, y: 0.6, t: 1798000000 } as never
+  const hidden = (nm: string, p: unknown = null) => notAVehicle([{ id: 1, nm, pos: p as never }], rule).has(1)
+
+  it('takes the ten entries named after a serial number, a letter or CMF', () => {
+    for (const n of ['864022086612164', '864022086783544', '864022086794681', '864022086925376', '864022087143201',
+      '864022087143250', '864022087143649', 'CMF', 'D']) expect(hidden(`WKS - ${n}`)).toBe(true)
+  })
+  it('keeps every real unit, one that never reported and one without a plate included', () => {
+    for (const n of ['WKS - Bike - KMEJ 706U', 'WKS - Lake Agro - OLD PONTOON 322', 'WKS - KTCB 504Z', 'West Sugar-CH27112',
+      'WKS - Naitiri - ZPBE02572', 'West Sugar-KHMA 919M', 'WKS - Lake Agro - D6KXPC 00668']) expect(hidden(n)).toBe(false)
+  })
+  it('lets an entry in once it sends a position or is given a plate', () => {
+    expect(hidden('WKS - 864022086612164', pos)).toBe(false)
+    expect(hidden('WKS - Naitiri - KDX 123A')).toBe(false)
+  })
+  it('hides nothing where the fleet has no such rule', () => {
+    expect(notAVehicle([{ id: 1, nm: 'MUFINDI - 864022086612164', pos: null as never }], findFleet('KASULU')!.notVehicleName).size).toBe(0)
   })
 })
