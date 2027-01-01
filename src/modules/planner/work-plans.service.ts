@@ -36,10 +36,10 @@ import { buildFactoryOperators, type FactoryOperators } from './factory-operator
 import { meterRefill, refillFigures, refillSpan, refillWindows, type MachineRefill, type MachineRefills, type RefillWindow } from './fuel-refills.js'
 import { createHash } from 'node:crypto'
 import { asDaySeries, EDGE_READING_COUNT, type BalanceDrain, type BalanceFilling } from '../fuel/fuel-balance.js'
-import { AFTER_GAP_METER_MS, AFTER_GAP_REACH_MS, BEFORE_FALLBACK_MS, BEFORE_REACH_MS, BEFORE_TEN_MS, FIRST_TEN_MS, machineShiftUse, measureSpan, refillLookback, shiftWindows, type MachineShiftUse, type ShiftWindow, type WindowEdges } from './fuel-shifts.js'
+import { AFTER_GAP_METER_MS, AFTER_GAP_REACH_MS, BEFORE_FALLBACK_MS, BEFORE_REACH_MS, BEFORE_TEN_MS, FIRST_TEN_MS, machineShiftUse, measureSpan, refillLookback, shiftWindows, type MachineShiftUse, type ShiftUse, type ShiftWindow, type WindowEdges } from './fuel-shifts.js'
 import { reportDb } from '../../lib/report-db.js'
 import { applyKept, keepRows, KEEP_DAYS_PER_PASS, KEEP_VERSION, type KeptBefore } from './fuel-befores.js'
-import { withShiftFuel, type ShiftFuelling } from './shift-fuel.js'
+import { withShiftFuel, type ShiftFuel, type ShiftFuelling } from './shift-fuel.js'
 import type { RefillTank } from './fuel-refills.js'
 import { Prisma } from '../../../generated/prisma/client.js'
 import { addDays, buildPlanSubmissions, type PlanSubmissions } from './plan-submissions.js'
@@ -709,6 +709,64 @@ export async function keptShiftsFor(
       }
     }),
   }
+}
+
+/**
+ * One day's plan lines measured each over its own time, for the Daily Output
+ * page (daily-output.ts) where staff changed a line's working time. Unlike
+ * shiftWindows, lines of one machine that overlap are not merged: a changed
+ * time is that line's alone. `changes` gives the new start and length by line.
+ */
+export async function measureLines(
+  orgId: string, day: string, changes: ReadonlyMap<string, { start: string; hours: number }>, now = new Date(),
+): Promise<Map<string, { vehicleId: string | null; use: ShiftUse & ShiftFuel }>> {
+  const out = new Map<string, { vehicleId: string | null; use: ShiftUse & ShiftFuel }>()
+  // With the day before, as the kept figures are read, so a shift's refill lookback sees the night before
+  const fuel = await factoryFuelFor(orgId, addDays(day, -1), day)
+  if (fuel.factory === null) return out
+  const touched = new Set(fuel.lines.filter(l => changes.has(l.lineId)).map(l => foldName(l.machine)))
+  const unitOf = new Map(fuel.machines.map(m => [foldName(m.reference), m.vehicleId ?? null]))
+  const windows: ShiftWindow[] = []
+  for (const l of fuel.lines) {
+    const k = foldName(l.machine)
+    const c = changes.get(l.lineId)
+    if (!touched.has(k) || (!c && !/^APPROVED$/i.test(l.planStatus))) continue
+    const w = c ? lineWindow(l.day, c.start, c.hours) : lineWindow(l.day, l.shiftStart, l.plannedHours)
+    if (w) windows.push({ key: l.lineId, machine: l.machine, vehicleId: unitOf.get(k) ?? null, ...w, lineIds: [l.lineId] })
+  }
+  const own = { ...fuel, issues: fuel.issues.filter(i => touched.has(foldName(i.machine))) }
+  const [machines, tanks] = await Promise.all([
+    readShifts(windows, now, refillLookback(windows, own.issues)), readRefillTanks(own, null),
+  ])
+  for (const m of withShiftFuel(machines, own, tanks)) {
+    for (const u of m.windows) {
+      const id = u.lineIds[0]!
+      if (changes.has(id)) out.set(id, { vehicleId: unitOf.get(foldName(m.machine)) ?? null, use: u })
+    }
+  }
+  return out
+}
+
+/** When each window's engine first came on and was last on; no entry where the tracker gives no ignition. */
+export async function readEngineSpans(windows: Array<{ key: string; vehicleId: string; start: Date; end: Date }>): Promise<Map<string, { from: Date; to: Date }>> {
+  const out = new Map<string, { from: Date; to: Date }>()
+  if (!windows.length) return out
+  const rows = await reportDb().$queryRaw<Array<{ k: string; a: Date | null; z: Date | null }>>`
+    WITH w AS (
+      SELECT * FROM unnest(${windows.map(w => w.key)}::text[], ${windows.map(w => w.vehicleId)}::text[],
+                           ${windows.map(w => w.start)}::timestamptz[], ${windows.map(w => w.end)}::timestamptz[]) AS w(k, vid, st, en))
+    SELECT w.k, r.a, r.z FROM w CROSS JOIN LATERAL (
+      SELECT min(t.captured_at) AS a, max(t.captured_at) AS z FROM vehicle_telemetries t
+       WHERE t.vehicle_id = w.vid AND t.captured_at >= w.st AND t.captured_at < w.en AND t.engine_on AND t.ignition_known) r`
+  for (const r of rows) if (r.a && r.z) out.set(r.k, { from: r.a, to: r.z })
+  return out
+}
+
+/** The machine register's burn rates (FactorySuite), by folded reference: L/h for HOUR, km/L for KM_PER_LITRE. */
+export async function machineRates(): Promise<Map<string, { basis: string | null; rate: number | null }>> {
+  if (!client().isConfigured) return new Map()
+  const rows = await client().listMachines()
+  return new Map(rows.map(m => [foldName(m.reference), { basis: m.consumptionBasis ?? null, rate: m.expectedConsumption ?? null }]))
 }
 
 /** A missing table: the fuel-befores migration not applied yet. */

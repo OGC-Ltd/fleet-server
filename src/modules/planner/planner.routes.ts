@@ -2,7 +2,7 @@ import { Router } from 'express'
 import { authenticate, requireOrgAccess } from '../../middleware/auth.js'
 import { requirePermission } from '../../middleware/authorize.js'
 import { validateBody, validateQuery } from '../../middleware/validate.js'
-import { previewSheetSchema, saveSheetSchema, planListQuerySchema, stopUpdateSchema, customerListQuerySchema, customerFenceSchema, workPlansQuerySchema, planSubmissionsQuerySchema, factoryFuelQuerySchema, fuellingPlanQuerySchema, factoryFuelRefillsQuerySchema, planListSchema, saveOutputLogSchema } from './planner.schema.js'
+import { previewSheetSchema, saveSheetSchema, planListQuerySchema, stopUpdateSchema, customerListQuerySchema, customerFenceSchema, workPlansQuerySchema, planSubmissionsQuerySchema, factoryFuelQuerySchema, fuellingPlanQuerySchema, factoryFuelRefillsQuerySchema, planListSchema, saveOutputLogSchema, saveDailyOutputSchema, dailyOutputQuerySchema } from './planner.schema.js'
 import * as ctrl from './planner.controller.js'
 import { requireOutputLogEditor } from './output-log.js'
 
@@ -49,6 +49,10 @@ router.get('/factory-ops', requirePermission('fuel_filling:read'), validateQuery
 // runs the report reads it; only the Offgrid group saves it (user, 1 Jan 2027)
 router.get('/output-log', requirePermission('fuel_filling:read'), validateQuery(factoryFuelQuerySchema), ctrl.outputLog)
 router.post('/output-log', requirePermission('fuel_filling:read'), requireOutputLogEditor, validateBody(saveOutputLogSchema), ctrl.saveOutputLog)
+// Reports › Daily Output: the day's planned units with what the trackers gave, where the Offgrid group fills in
+// each one's output (daily-output.ts; user, 1 Jan 2027)
+router.get('/daily-output', requirePermission('fuel_filling:read'), requireOutputLogEditor, validateQuery(dailyOutputQuerySchema), ctrl.dailyOutput)
+router.put('/daily-output/:lineId', requirePermission('fuel_filling:read'), requireOutputLogEditor, validateBody(saveDailyOutputSchema), ctrl.saveDailyOutput)
 // Fuel Metrics › Fuel Stock: FactorySuite's tanks, dips, deliveries, transfers and differences (operator, 24 Dec 2026)
 router.get('/fuel-stock', requirePermission('fuel_filling:read'), validateQuery(factoryFuelQuerySchema), ctrl.fuelStock)
 // Reports › Fuel › Fuelling Plan: one day's plans and requests against the

@@ -4043,8 +4043,19 @@ model OutputLogEntry {
   machine        String
   department     String?
   planned        Float?
-  actual         Float
+  /// Null on a Daily Output row that only changes the working time, or whose figure was cleared.
+  actual         Float?
   unit           String?
+  /// FactorySuite's plan line, on a row filled in on the Daily Output page; null on an uploaded one.
+  lineId         String?  @map("line_id")
+  /// The output was typed (or cleared) on the page, so it stands over an uploaded figure.
+  outputTyped    Boolean  @default(false) @map("output_typed")
+  /// The working time where staff changed it, "HH:MM"; null keeps the plan's.
+  startTime      String?  @map("start_time")
+  endTime        String?  @map("end_time")
+  /// What the tracker gave over the changed time (planner/daily-output LineFigures), and when it was read.
+  figures        Json?
+  measuredAt     DateTime? @map("measured_at")
   fileName       String?  @map("file_name")
   sheet          String?
   /// The row in the sheet, so an entry left out of the report can be found.
@@ -4053,6 +4064,7 @@ model OutputLogEntry {
   savedByName    String?  @map("saved_by_name")
   savedAt        DateTime @default(now()) @map("saved_at")
 
+  @@unique([organisationId, lineId])
   @@index([organisationId, day])
   @@map("output_log_entries")
 }

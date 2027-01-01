@@ -140,6 +140,8 @@ export interface OpsField {
 
 /** One approved line's planned output as entered, with what the line planned for it */
 export interface OpsOutputLine {
+  /** FactorySuite's plan line, which a figure typed on the Daily Output page names */
+  lineId: string
   department: string
   day: string
   machine: string | null
@@ -354,6 +356,7 @@ export function buildFactoryOps(o: {
       if (had) had.quantity += q
       else out.set(k, { department, unit, quantity: q })
       outputLines.push({
+        lineId: l.id,
         department, day: p.startDate, machine: text(l.machine), activity: text(l.activity), unit, quantity: q,
         plannedHours: num(l.plannedHours), plannedKm: num(l.plannedKm),
       })
