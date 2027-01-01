@@ -4031,6 +4031,32 @@ model FuelLogVersion {
   @@map("fuel_log_versions")
 }
 
+/// The daily output log (planner/output-log): each planned machine's actual
+/// output, one row per entry. Mufindi's Operations performance report sets it
+/// beside the approved plan. Saving a day's entries replaces that day's.
+model OutputLogEntry {
+  id             String   @id @default(cuid())
+  organisationId String   @map("organisation_id")
+  /// YYYY-MM-DD, the plan's day.
+  day            String
+  /// As the log writes it ("MTR 10"); matched to the plan on the site.
+  machine        String
+  department     String?
+  planned        Float?
+  actual         Float
+  unit           String?
+  fileName       String?  @map("file_name")
+  sheet          String?
+  /// The row in the sheet, so an entry left out of the report can be found.
+  rowNumber      Int?     @map("row_number")
+  savedById      String?  @map("saved_by_id")
+  savedByName    String?  @map("saved_by_name")
+  savedAt        DateTime @default(now()) @map("saved_at")
+
+  @@index([organisationId, day])
+  @@map("output_log_entries")
+}
+
 // ── FactorySuite Auto Workshop (migration 20261118120000_factorysuite_workshop) ──
 // What FactorySuite last said, keyed on its own ids. The repair workflow is
 // fed from these (src/modules/repairs/factorysuite-workshop.sync.ts); see

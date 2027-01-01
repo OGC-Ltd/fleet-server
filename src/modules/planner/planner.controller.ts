@@ -3,9 +3,10 @@ import { sendSuccess } from '../../core/response/response.js'
 import * as svc from './planner.service.js'
 import { workPlansForMap, usualPumpsFor, factoryFuelFor, factoryFuelRefillsFor, factoryFuelShiftsFor, keptShiftsFor, factoryOperatorsFor, factorySupervisorsFor, planSubmissionsFor, factoryOpsFor } from './work-plans.service.js'
 import { tankDays as tankDaysFor } from './tank-days.js'
+import { outputLogFor, saveOutputLogFor } from './output-log.js'
 import { fuelStockFor } from './fuel-stock.service.js'
 import { workPlanUpdatesFor } from './work-plan-watch.js'
-import type { PreviewSheet, SaveSheet, PlanListQuery, StopUpdate, PlanList, CustomerFence, WorkPlansQuery, PlanSubmissionsQuery, FactoryFuelQuery, FactoryFuelRefillsQuery, FuellingPlanQuery } from './planner.schema.js'
+import type { PreviewSheet, SaveSheet, PlanListQuery, StopUpdate, PlanList, CustomerFence, WorkPlansQuery, PlanSubmissionsQuery, FactoryFuelQuery, FactoryFuelRefillsQuery, FuellingPlanQuery, SaveOutputLog } from './planner.schema.js'
 import { buildFuellingPlan, fuellingLead, type FuellingPlan } from './fuelling-plan.js'
 import { fuellingPlanFileName } from './fuelling-plan.pdf.js'
 import { orgHeading } from '../reports/end-of-shift.data.js'
@@ -131,6 +132,22 @@ export const factoryOps: RequestHandler = async (req, res, next) => {
   try {
     const q = req.query as unknown as FactoryFuelQuery
     sendSuccess(res, await factoryOpsFor(p(req, 'orgId'), q.from, q.to))
+  } catch (err) { next(err) }
+}
+
+/** GET …/planner/output-log?from&to — the daily output log's entries for Reports › Operations performance. */
+export const outputLog: RequestHandler = async (req, res, next) => {
+  try {
+    const q = req.query as unknown as FactoryFuelQuery
+    sendSuccess(res, await outputLogFor(p(req, 'orgId'), q.from, q.to, req.user?.id ?? null))
+  } catch (err) { next(err) }
+}
+
+/** POST …/planner/output-log — saves the uploaded log's entries, day by day. */
+export const saveOutputLog: RequestHandler = async (req, res, next) => {
+  try {
+    const by = { id: req.user?.id ?? null, name: req.user?.fullName || req.user?.email || null }
+    sendSuccess(res, await saveOutputLogFor(p(req, 'orgId'), by, req.body as SaveOutputLog), 201)
   } catch (err) { next(err) }
 }
 

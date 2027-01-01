@@ -106,6 +106,25 @@ export type PlanListQuery = z.infer<typeof planListQuerySchema>
 export type StopUpdate   = z.infer<typeof stopUpdateSchema>
 export type WorkPlansQuery = z.infer<typeof workPlansQuerySchema>
 export type PlanSubmissionsQuery = z.infer<typeof planSubmissionsQuerySchema>
+// The daily output log, read on the site from the uploaded Excel (planner/output-log).
+// Kept under the 1 MB body limit: about a year of entries.
+export const OUTPUT_LOG_MAX = 4000
+const amount = z.number().finite().min(0).max(100_000_000)
+export const saveOutputLogSchema = z.object({
+  fileName: z.string().trim().min(1).max(200),
+  entries: z.array(z.object({
+    day,
+    machine:    z.string().trim().min(1).max(60),
+    department: z.string().trim().max(120).nullish(),
+    planned:    amount.nullish(),
+    actual:     amount,
+    unit:       z.string().trim().max(40).nullish(),
+    sheet:      z.string().trim().max(120).nullish(),
+    row:        z.number().int().min(1).max(1_100_000).nullish(),
+  })).min(1).max(OUTPUT_LOG_MAX, `At most ${OUTPUT_LOG_MAX} entries in one upload`),
+})
+export type SaveOutputLog = z.infer<typeof saveOutputLogSchema>
+
 export type FactoryFuelQuery = z.infer<typeof factoryFuelQuerySchema>
 export type FuellingPlanQuery = z.infer<typeof fuellingPlanQuerySchema>
 export type FactoryFuelRefillsQuery = z.infer<typeof factoryFuelRefillsQuerySchema>

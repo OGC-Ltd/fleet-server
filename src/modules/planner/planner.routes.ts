@@ -2,8 +2,9 @@ import { Router } from 'express'
 import { authenticate, requireOrgAccess } from '../../middleware/auth.js'
 import { requirePermission } from '../../middleware/authorize.js'
 import { validateBody, validateQuery } from '../../middleware/validate.js'
-import { previewSheetSchema, saveSheetSchema, planListQuerySchema, stopUpdateSchema, customerListQuerySchema, customerFenceSchema, workPlansQuerySchema, planSubmissionsQuerySchema, factoryFuelQuerySchema, fuellingPlanQuerySchema, factoryFuelRefillsQuerySchema, planListSchema } from './planner.schema.js'
+import { previewSheetSchema, saveSheetSchema, planListQuerySchema, stopUpdateSchema, customerListQuerySchema, customerFenceSchema, workPlansQuerySchema, planSubmissionsQuerySchema, factoryFuelQuerySchema, fuellingPlanQuerySchema, factoryFuelRefillsQuerySchema, planListSchema, saveOutputLogSchema } from './planner.schema.js'
 import * as ctrl from './planner.controller.js'
+import { requireOutputLogEditor } from './output-log.js'
 
 // Planner: delivery sheets per truck and day, their customers' geofences, and
 // what happened at each stop (operator, 2026-11-11). See planner.service.
@@ -44,6 +45,10 @@ router.get('/factory-fuel/kept', requirePermission('fuel_filling:read'), validat
 // headers, planned output, field records and work locations' fences
 // (factory-ops.ts). A fuel report, so the fuel fillings' right.
 router.get('/factory-ops', requirePermission('fuel_filling:read'), validateQuery(factoryFuelQuerySchema), ctrl.factoryOps)
+// The same report's actual output: the daily output log (output-log.ts). Whoever
+// runs the report reads it; only the Offgrid group saves it (user, 1 Jan 2027)
+router.get('/output-log', requirePermission('fuel_filling:read'), validateQuery(factoryFuelQuerySchema), ctrl.outputLog)
+router.post('/output-log', requirePermission('fuel_filling:read'), requireOutputLogEditor, validateBody(saveOutputLogSchema), ctrl.saveOutputLog)
 // Fuel Metrics › Fuel Stock: FactorySuite's tanks, dips, deliveries, transfers and differences (operator, 24 Dec 2026)
 router.get('/fuel-stock', requirePermission('fuel_filling:read'), validateQuery(factoryFuelQuerySchema), ctrl.fuelStock)
 // Reports › Fuel › Fuelling Plan: one day's plans and requests against the

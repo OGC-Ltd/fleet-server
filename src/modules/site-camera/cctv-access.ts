@@ -41,6 +41,15 @@ export async function maySeeCctv (userId: string): Promise<boolean> {
   return user.groups.some((m) => isOffgridGroup(m.group))
 }
 
+/** Whether a person is in the Offgrid user group: no role stands in for it. */
+export async function inOffgridGroup (userId: string): Promise<boolean> {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { groups: { select: { group: { select: { slug: true, name: true } } } } },
+  })
+  return Boolean(user?.groups.some((m) => isOffgridGroup(m.group)))
+}
+
 export const requireCctvViewer: RequestHandler = async (req, _res, next) => {
   try {
     const id = req.user?.id
