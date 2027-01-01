@@ -763,10 +763,27 @@ export async function readEngineSpans(windows: Array<{ key: string; vehicleId: s
 }
 
 /** The machine register's burn rates (FactorySuite), by folded reference: L/h for HOUR, km/L for KM_PER_LITRE. */
-export async function machineRates(): Promise<Map<string, { basis: string | null; rate: number | null }>> {
+export type MachineRates = Map<string, { basis: string | null; rate: number | null }>
+let ratesRead: { at: number; out: Promise<MachineRates> } | null = null
+let ratesHeld: MachineRates | null = null
+export async function machineRates(): Promise<MachineRates> {
   if (!client().isConfigured) return new Map()
-  const rows = await client().listMachines()
-  return new Map(rows.map(m => [foldName(m.reference), { basis: m.consumptionBasis ?? null, rate: m.expectedConsumption ?? null }]))
+  if (!ratesRead || Date.now() - ratesRead.at >= CACHE_MS) {
+    const out = client().listMachines().then(rows =>
+      (ratesHeld = new Map(rows.map(m => [foldName(m.reference), { basis: m.consumptionBasis ?? null, rate: m.expectedConsumption ?? null }]))))
+    const mine = ratesRead = { at: Date.now(), out }
+    out.catch(() => { if (ratesRead === mine) ratesRead = null })
+  }
+  return ratesRead.out
+}
+
+/** The burn rates for a page that must not wait: the last ones read, else what comes within `waitMs`, else null. */
+export async function machineRatesNow(waitMs = 800): Promise<MachineRates | null> {
+  const read = machineRates().catch(() => null)
+  if (ratesHeld) return ratesHeld
+  let timer: NodeJS.Timeout | undefined
+  const late = new Promise<null>((done) => { timer = setTimeout(() => done(null), waitMs) })
+  return Promise.race([read, late]).finally(() => clearTimeout(timer))
 }
 
 /** A missing table: the fuel-befores migration not applied yet. */
