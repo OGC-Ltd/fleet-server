@@ -461,6 +461,8 @@ export async function pairedCameraCount(orgId: string, scope: Set<string> | null
 
 /** Today's cached day older than this means the worker has stopped: the answer says it may be stale. */
 const TODAY_STALE_MS = 15 * 60_000
+/** How far back one day's alarms are answered, from dashcam_alarms: a whole month, still in the month after. */
+const WINDOW_REACH_DAYS = 62
 
 /**
  * The organisation's dashcam alarms since `since` (to `until`, or now),
@@ -475,14 +477,20 @@ const TODAY_STALE_MS = 15 * 60_000
  *
  * Today's copy older than 15 minutes (the worker stopped) is still served,
  * marked stale. Without Redis (local dev) it is searchAlarms, live VSS.
+ *
+ * With `until`, days older than the cache's 30 are answered from dashcam_alarms
+ * as far back as WINDOW_REACH_DAYS: a monthly report made on the 31st, or in
+ * the month after, lost the month's first days (operator, 31 Dec 2026). An
+ * open-ended search keeps the 30 days, so no other reader changes.
  */
 export async function getAlarms(orgId: string, scope: Set<string> | null, since: string | undefined, until?: string): Promise<AlarmsAnswer> {
   if (!isRedisConfigured()) return searchAlarms(orgId, scope, since, until)
   const now = Date.now()
   let sinceMs = since ? Date.parse(since) : NaN
   if (!Number.isFinite(sinceMs)) sinceMs = now - DAY
-  sinceMs = Math.max(sinceMs, now - env.VSS_CACHE_DAYS * DAY)
   const askedUntil = until ? Date.parse(until) : NaN
+  const cacheFrom = now - env.VSS_CACHE_DAYS * DAY
+  sinceMs = Math.max(sinceMs, Number.isFinite(askedUntil) ? Math.min(cacheFrom, now - WINDOW_REACH_DAYS * DAY) : cacheFrom)
   const untilMs = Number.isFinite(askedUntil) ? Math.max(sinceMs, Math.min(askedUntil, now)) : now
   const from = vssTime(sinceMs), to = vssTime(untilMs)
 
@@ -498,6 +506,7 @@ export async function getAlarms(orgId: string, scope: Set<string> | null, since:
 
   // Read through: what the database answered goes into the cache, where nothing is held yet.
   for (const [d, v] of fromDb) {
+    if (dayWindow(d).to <= cacheFrom) continue   // older than the cache keeps: read from the database each time
     void storeDay(orgId, d, {
       cameras: paired?.length ?? heldCameras, incidents: v.incidents, partial: v.partial,
       through: Math.min(dayWindow(d).to, v.capturedAt), cachedAt: v.capturedAt, source: 'db',

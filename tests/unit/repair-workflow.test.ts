@@ -478,7 +478,7 @@ describe('one road for every repair', () => {
     expect(pending.data).toMatchObject({ queue: 'controltech', stage: 'forwarded' })
     expect(pending.data.ticketNo).toBeUndefined()
     const fixing = writes.find((w) => w.where.id === 'old-fixing')!
-    expect(fixing.data).toMatchObject({ queue: 'controltech', path: 'physical', faultCategory: 'fuel_probe', ticketNo: 'RT-2026-00007' })
+    expect(fixing.data).toMatchObject({ queue: 'controltech', path: 'physical', faultCategory: 'fuel_probe', ticketNo: `RT-${new Date().getUTCFullYear()}-00007` })
     expect(fixing.data.stage).toBeUndefined()
   })
 })

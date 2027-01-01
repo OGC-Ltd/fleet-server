@@ -65,6 +65,24 @@ afterEach(() => {
 })
 
 describe('getAlarms reads the cache, then the database — never VSS', () => {
+  it('a day older than the cache is answered from the database when asked with `until`, and not written back', async () => {
+    held.db.set('2026-10-20', dbDay([inc('OCT', '2026-10-20 08:00:00')]))
+    const a = await svc.getAlarms(ORG, null, at('2026-10-20 00:00:00'), at('2026-10-21 00:00:00'))
+    expect(a.incidents.map((i) => i.id)).toEqual(['OCT'])
+    expect(a.from).toBe('2026-10-20 00:00:00')
+    expect(held.written).toEqual([])
+    // Further back than two months: nothing
+    held.db.set('2026-08-01', dbDay([inc('AUG', '2026-08-01 08:00:00')]))
+    expect((await svc.getAlarms(ORG, null, at('2026-08-01 00:00:00'), at('2026-08-02 00:00:00'))).incidents).toEqual([])
+  })
+
+  it('an open-ended search still reaches 30 days', async () => {
+    held.db.set('2026-10-20', dbDay([inc('OCT', '2026-10-20 08:00:00')]))
+    const a = await svc.getAlarms(ORG, null, at('2026-10-20 00:00:00'))
+    expect(a.incidents).toEqual([])
+    expect(a.from).toBe('2026-10-27 12:00:00')
+  })
+
   it('serves cached days, newest first, trimmed to the window', async () => {
     held.cache.set('2026-11-25', day([inc('A', '2026-11-25 08:00:00'), inc('OLD', '2026-11-25 05:00:00')]))
     held.cache.set('2026-11-26', day([inc('B', '2026-11-26 09:00:00')]))
