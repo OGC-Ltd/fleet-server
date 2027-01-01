@@ -142,6 +142,8 @@ export const dailyOutputQuerySchema = z.object({
   to: day,
   /** The report also asks when each engine first came on and last went off. */
   spans: z.enum(['0', '1']).optional(),
+  /** Only what is already here, without waiting for FactorySuite or the trackers. */
+  ready: z.enum(['0', '1']).optional(),
 }).refine(q => q.from <= q.to, { message: 'from must not be after to' })
   .refine(q => (Date.parse(q.to) - Date.parse(q.from)) / 86_400_000 <= 30, { message: 'At most 31 days' })
 export type DailyOutputQuery = z.infer<typeof dailyOutputQuerySchema>
