@@ -4,7 +4,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 vi.mock('../../src/lib/prisma.js')
 vi.mock('../../src/lib/logger.js', () => ({ logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() } }))
 const wp = vi.hoisted(() => ({
-  factoryFuelShiftsFor: vi.fn(), measureLines: vi.fn(), machineRates: vi.fn(), readEngineSpans: vi.fn(),
+  factoryFuelShiftsFor: vi.fn(), measureLines: vi.fn(), machineRates: vi.fn(), machineRatesNow: vi.fn(), readEngineSpans: vi.fn(),
   eatToday: (t: number) => new Date(t + 3 * 3_600_000).toISOString().slice(0, 10),
 }))
 vi.mock('../../src/modules/planner/work-plans.service.js', () => wp)
@@ -41,6 +41,8 @@ beforeEach(() => {
   p.outputLogEntry.findMany.mockResolvedValue([])
   p.outputLogEntry.updateMany.mockResolvedValue({ count: 1 })
   p.vehicle.findMany.mockResolvedValue([{ id: 'v19', equipmentReference: 'MTR-19' }])
+  wp.machineRates.mockResolvedValue(new Map())
+  wp.machineRatesNow.mockResolvedValue(new Map())
   wp.measureLines.mockResolvedValue(new Map([['L1', { vehicleId: 'v19', use: use() }]]))
   wp.factoryFuelShiftsFor.mockResolvedValue({ factory: 'F', machines: [{ machine: 'MTR-19', windows: [use({ hours: 2 })] }] })
 })
@@ -131,7 +133,43 @@ describe('the report’s read', () => {
     const out = await read({ spans: true })
     expect(out.lines).toHaveLength(1)
     expect(out.lines[0]).toMatchObject({ lineId: 'L1', rate: 6, basis: 'HOUR', engineFrom: '2026-12-30T04:45:00.000Z', engineTo: '2026-12-30T14:45:00.000Z' })
-    expect(out.planned).toEqual([{ machine: 'MTR19', at: '2026-12-30T06:00' }, { machine: 'EX1', at: '2026-12-30T06:00' }])
+    expect(out.planned).toEqual([
+      { machine: 'MTR19', at: '2026-12-30T06:00', department: 'Irrigation', probe: true, rate: 6 }, { machine: 'EX1', at: '2026-12-30T06:00', department: 'Irrigation', probe: false, rate: null },
+    ])
+  })
+})
+
+describe('the fuel probe and the burn rate', () => {
+  // the first read of the table is the lines' own figures, the other the days whose tank was read
+  const tankRead = (rows: Array<{ machine: string; day: string }>) => p.factorySuiteFuelBefore.findMany.mockImplementation(async (q: { distinct?: unknown }) => (q.distinct ? rows : []))
+  beforeEach(() => { p.vehicle.findMany.mockResolvedValue([]); wp.factoryFuelShiftsFor.mockResolvedValue({ factory: 'F', machines: [] }) })
+  const probe = async () => (await read()).lines[0]!.probe
+  it('has one when the register says so, or the tank was read in the 14 days before', async () => {
+    tankRead([])
+    expect(await probe()).toBe(false)
+    tankRead([{ machine: 'MTR-19', day: '2026-12-16' }])
+    expect(await probe()).toBe(true)
+    tankRead([{ machine: 'MTR-19', day: '2026-12-15' }, { machine: 'MTR-20', day: DAY }])
+    expect(await probe()).toBe(false)
+    p.vehicle.findMany.mockImplementation(async (q: { where: { fuelSensorFitted?: boolean } }) => (q.where.fuelSensorFitted ? [{ equipmentReference: 'MTR-19' }] : []))
+    expect(await probe()).toBe(true)
+  })
+  it('has one when its tank was read on the day itself', async () => {
+    tankRead([])
+    wp.factoryFuelShiftsFor.mockResolvedValue({ factory: 'F', machines: [{ machine: 'MTR-19', windows: [use()] }] })
+    expect(await probe()).toBe(true)
+  })
+  it('tells no burn rate from a register that could not be read', async () => {
+    wp.machineRates.mockResolvedValue(new Map([[foldName('MTR-19'), { basis: 'HOUR', rate: 6 }]]))
+    expect((await read()).lines[0]).toMatchObject({ rate: 6, basis: 'HOUR' })
+    wp.machineRates.mockResolvedValue(new Map())
+    expect((await read()).lines[0]).toMatchObject({ rate: null })
+    wp.machineRates.mockRejectedValue(new Error('down'))
+    const out = await read()
+    expect(out.lines[0]).not.toHaveProperty('rate')
+    expect(out.complete).toBe(false)
+    wp.machineRatesNow.mockResolvedValue(null)
+    expect((await dailyOutputFor('org1', DAY, DAY, null, false, NOW, true)).complete).toBe(false)
   })
 })
 

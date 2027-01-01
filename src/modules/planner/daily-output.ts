@@ -6,7 +6,7 @@ import { lineWindow } from './factory-supervisors.js'
 import { hasFactory } from './output-log.js'
 import { foldName } from './work-plan-match.js'
 import type { ShiftFuelling } from './shift-fuel.js'
-import { eatToday, factoryFuelShiftsFor, machineRates, measureLines, readEngineSpans } from './work-plans.service.js'
+import { eatToday, factoryFuelShiftsFor, machineRates, machineRatesNow, measureLines, readEngineSpans } from './work-plans.service.js'
 import type { SaveDailyOutput } from './planner.schema.js'
 
 /**
@@ -25,6 +25,9 @@ import type { SaveDailyOutput } from './planner.schema.js'
  * FactorySuite can take ten seconds or more to give today's fuel, so the page
  * first asks for what is already here (`ready`): the units, what was filled in
  * and the kept figures. `complete` says whether any figure is still to be read.
+ *
+ * Each line says whether its unit has a fuel probe and its burn rate, which the
+ * page groups by and the report can be limited to (user, 1 Jan 2027).
  */
 
 export interface LineFigures {
@@ -178,6 +181,27 @@ async function linesOf(organisationId: string, items: Item[], entries: Entry[], 
   return { lines, complete: planDone && changedDone }
 }
 
+/** A unit has a fuel probe when the register says so, or its tank was read on the day or in the 14 days before it. */
+const PROBE_DAYS = 14
+const dayBefore = (day: string, n: number) => new Date(Date.parse(day) - n * 86_400_000).toISOString().slice(0, 10)
+/** The register alone will not do: on 31 Dec 2026, 32 of Mufindi's planned units it has as without one sent tank readings. */
+async function probesOver(organisationId: string, from: string, to: string): Promise<(machine: string, day: string) => boolean> {
+  const [fitted, read] = await Promise.all([
+    prisma.vehicle.findMany({ where: { organisationId, fuelSensorFitted: true, equipmentReference: { not: null } }, select: { equipmentReference: true } }),
+    prisma.factorySuiteFuelBefore.findMany({
+      where: { organisationId, day: { gte: dayBefore(from, PROBE_DAYS), lte: to }, OR: [{ shiftStartL: { not: null } }, { endL: { not: null } }] },
+      select: { machine: true, day: true }, distinct: ['machine', 'day'],
+    }),
+  ])
+  const has = new Set(fitted.map(v => foldName(v.equipmentReference!)))
+  const days = new Map<string, string[]>()
+  for (const r of read) days.set(foldName(r.machine), [...(days.get(foldName(r.machine)) ?? []), r.day])
+  return (machine, day) => {
+    const m = foldName(machine), since = dayBefore(day, PROBE_DAYS)
+    return has.has(m) || Boolean(days.get(m)?.some(d => d >= since && d <= day))
+  }
+}
+
 /** The approved plan lines of from..to with their figures and entries, and the uploaded entries of those days. */
 export async function dailyOutputFor(
   organisationId: string, from: string, to: string, scope: ReadonlySet<string> | null = null, spans = false, now = new Date(), ready = false,
@@ -193,17 +217,21 @@ export async function dailyOutputFor(
     }),
   ])
   let items = all.filter(i => (i.line as Line | null)?.active !== false)
-  // Every shift on the plans by machine and start, so the report can say how many units it covers of how many
-  const planned = spans ? items.map(i => ({ machine: machineKey(i.machine), at: `${i.day}T${((i.line as Line | null)?.shiftStart ?? '06:00').slice(0, 5)}` })) : []
+  const onPlan = items
   // The report prints only the units filled in: a month of every unit is a long read for nothing
   if (spans) {
     const given = new Set(entries.filter(e => e.actual != null).map(e => `${e.day}|${machineKey(e.machine)}`))
     items = items.filter(i => given.has(`${i.day}|${machineKey(i.machine)}`))
   }
   const ids = new Set(items.map(i => i.lineId))
-  const [{ lines, complete }, rates] = await Promise.all([
+  const [{ lines, complete }, rates, probed] = await Promise.all([
     linesOf(organisationId, items, entries.filter(e => e.lineId && ids.has(e.lineId)), scope, now, ready),
-    spans ? machineRates() : null,
+    // The report needs them; the page shows its units without them when the register does not answer
+    spans ? machineRates() : ready ? machineRatesNow() : machineRates().catch((err: unknown) => {
+      logger.warn({ err }, 'Daily output: the burn rates could not be read')
+      return null
+    }),
+    probesOver(organisationId, from, to),
   ])
   const engine = spans ? await readEngineSpans(lines.flatMap(l => {
     const w = lineWindow(l.day, l.start, l.shiftHours)
@@ -213,13 +241,24 @@ export async function dailyOutputFor(
     from, to,
     lines: lines.map(({ vehicleId: _hidden, ...l }) => {
       const r = rates?.get(foldName(l.machine)), s = engine?.get(l.lineId)
-      return spans ? { ...l, basis: r?.basis ?? null, rate: r?.rate ?? null, engineFrom: s?.from.toISOString() ?? null, engineTo: s?.to.toISOString() ?? null } : l
+      const kit = {
+        probe: l.tankL != null || l.leftL != null || probed(l.machine, l.day),
+        // Left out when the register could not be read, which is not the same as no burn rate
+        ...(rates ? { basis: r?.basis ?? null, rate: r?.rate ?? null } : {}),
+      }
+      return spans ? { ...l, ...kit, engineFrom: s?.from.toISOString() ?? null, engineTo: s?.to.toISOString() ?? null } : { ...l, ...kit }
     }),
-    ...(spans ? { planned } : {}),
+    // Every shift on the plans by machine and start, so the report can say how many units it covers of how many
+    ...(spans ? {
+      planned: onPlan.map(i => ({
+        machine: machineKey(i.machine), at: `${i.day}T${((i.line as Line | null)?.shiftStart ?? '06:00').slice(0, 5)}`, department: i.department,
+        probe: probed(i.machine, i.day), rate: rates?.get(foldName(i.machine))?.rate ?? null,
+      })),
+    } : {}),
     uploaded: entries.filter(e => !e.lineId && e.actual != null).map(e => ({
       day: e.day, machine: e.machine, department: e.department, planned: e.planned, actual: e.actual, unit: e.unit, sheet: e.sheet, row: e.rowNumber,
     })),
-    complete,
+    complete: complete && rates != null,
     fetchedAt: now.toISOString(),
   }
 }
