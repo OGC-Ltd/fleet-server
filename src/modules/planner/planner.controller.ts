@@ -156,7 +156,7 @@ export const saveOutputLog: RequestHandler = async (req, res, next) => {
 export const dailyOutput: RequestHandler = async (req, res, next) => {
   try {
     const q = req.query as unknown as DailyOutputQuery
-    sendSuccess(res, await dailyOutputFor(p(req, 'orgId'), q.from, q.to, req.authz?.vehicleIds ?? null, q.spans === '1'))
+    sendSuccess(res, await dailyOutputFor(p(req, 'orgId'), q.from, q.to, req.authz?.vehicleIds ?? null, q.spans === '1', new Date(), q.ready === '1'))
   } catch (err) { next(err) }
 }
 

@@ -21,6 +21,10 @@ import type { SaveDailyOutput } from './planner.schema.js'
  * measured over that time (measureLines) and stored with the row, so a month
  * is not measured again on every read. The plan itself is never changed, and
  * no other page uses the changed time.
+ *
+ * FactorySuite can take ten seconds or more to give today's fuel, so the page
+ * first asks for what is already here (`ready`): the units, what was filled in
+ * and the kept figures. `complete` says whether any figure is still to be read.
  */
 
 export interface LineFigures {
@@ -71,7 +75,7 @@ type Entry = Prisma.OutputLogEntryGetPayload<object>
 const ITEM = { lineId: true, day: true, machine: true, department: true, shiftNo: true, line: true } as const
 
 /** The figures of the lines whose working time was changed: the stored ones, or measured and stored while not final. */
-async function changedFigures(organisationId: string, entries: Entry[], now: Date): Promise<Map<string, LineFigures>> {
+async function changedFigures(organisationId: string, entries: Entry[], now: Date, ready: boolean): Promise<{ out: Map<string, LineFigures>; complete: boolean }> {
   const out = new Map<string, LineFigures>()
   const byDay = new Map<string, Entry[]>()
   for (const e of entries) {
@@ -80,6 +84,10 @@ async function changedFigures(organisationId: string, entries: Entry[], now: Dat
     if (e.figures && e.measuredAt && e.measuredAt.getTime() >= w.end.getTime() + SETTLED_MS) {
       out.set(e.lineId, e.figures as unknown as LineFigures)
     } else byDay.set(e.day, [...(byDay.get(e.day) ?? []), e])
+  }
+  if (ready) {
+    for (const e of [...byDay.values()].flat()) if (e.figures) out.set(e.lineId!, e.figures as unknown as LineFigures)
+    return { out, complete: byDay.size === 0 }
   }
   // A day at a time: each is a read of the telemetry
   for (const [day, es] of byDay) {
@@ -96,13 +104,13 @@ async function changedFigures(organisationId: string, entries: Entry[], now: Dat
       })
     }
   }
-  return out
+  return { out, complete: true }
 }
 
 /** The figures over the plan's own time: kept for a past day, else measured as the Fuel page measures them. */
-async function planFigures(organisationId: string, items: Item[], today: string): Promise<Map<string, LineFigures & { shared: string }>> {
+async function planFigures(organisationId: string, items: Item[], today: string, ready: boolean): Promise<{ out: Map<string, LineFigures & { shared: string }>; complete: boolean }> {
   const out = new Map<string, LineFigures & { shared: string }>()
-  if (!items.length) return out
+  if (!items.length) return { out, complete: true }
   const kept = await prisma.factorySuiteFuelBefore.findMany({
     where: { organisationId, lineId: { in: items.map(i => i.lineId) } },
     select: { lineId: true, day: true, machine: true, vehicleId: true, windowStart: true, hours: true, km: true, issuedL: true, shiftFuellings: true, shiftStartL: true, consumedL: true, endL: true },
@@ -115,7 +123,9 @@ async function planFigures(organisationId: string, items: Item[], today: string)
       shared: `${foldName(k.machine)}|${k.windowStart?.toISOString() ?? k.lineId}`,
     })
   }
-  for (const day of [...new Set(items.filter(i => !out.has(i.lineId)).map(i => i.day))].sort()) {
+  const left = [...new Set(items.filter(i => !out.has(i.lineId)).map(i => i.day))].sort()
+  if (ready) return { out, complete: left.length === 0 }
+  for (const day of left) {
     const [live, units] = await Promise.all([
       orBlank(factoryFuelShiftsFor(organisationId, day, day), day),
       prisma.vehicle.findMany({ where: { organisationId, equipmentReference: { not: null } }, select: { id: true, equipmentReference: true } }),
@@ -130,17 +140,17 @@ async function planFigures(organisationId: string, items: Item[], today: string)
       }
     }
   }
-  return out
+  return { out, complete: true }
 }
 
 /** The approved lines given, each as the page shows it. */
-async function linesOf(organisationId: string, items: Item[], entries: Entry[], scope: ReadonlySet<string> | null, now: Date) {
+async function linesOf(organisationId: string, items: Item[], entries: Entry[], scope: ReadonlySet<string> | null, now: Date, ready = false) {
   const mine = new Map(entries.filter(e => e.lineId).map(e => [e.lineId!, e]))
-  const [plan, changed] = await Promise.all([
-    planFigures(organisationId, items.filter(i => !mine.get(i.lineId)?.startTime), eatToday(now.getTime())),
-    changedFigures(organisationId, entries, now),
+  const [{ out: plan, complete: planDone }, { out: changed, complete: changedDone }] = await Promise.all([
+    planFigures(organisationId, items.filter(i => !mine.get(i.lineId)?.startTime), eatToday(now.getTime()), ready),
+    changedFigures(organisationId, entries, now, ready),
   ])
-  return items.map(i => {
+  const lines = items.map(i => {
     const l = (i.line ?? {}) as Line
     const e = mine.get(i.lineId)
     const w = lineWindow(i.day, l.shiftStart ?? null, l.plannedHours ?? null)
@@ -165,13 +175,14 @@ async function linesOf(organisationId: string, items: Item[], entries: Entry[], 
       savedBy: e?.savedByName ?? null, savedAt: e?.savedAt.toISOString() ?? null,
     }
   })
+  return { lines, complete: planDone && changedDone }
 }
 
 /** The approved plan lines of from..to with their figures and entries, and the uploaded entries of those days. */
 export async function dailyOutputFor(
-  organisationId: string, from: string, to: string, scope: ReadonlySet<string> | null = null, spans = false, now = new Date(),
+  organisationId: string, from: string, to: string, scope: ReadonlySet<string> | null = null, spans = false, now = new Date(), ready = false,
 ) {
-  if (!(await hasFactory(organisationId))) return { from, to, lines: [], uploaded: [], fetchedAt: now.toISOString() }
+  if (!(await hasFactory(organisationId))) return { from, to, lines: [], uploaded: [], complete: true, fetchedAt: now.toISOString() }
   const [all, entries] = await Promise.all([
     prisma.factorySuiteWorkPlanItem.findMany({
       where: { organisationId, day: { gte: from, lte: to }, status: 'APPROVED' }, select: ITEM,
@@ -190,8 +201,8 @@ export async function dailyOutputFor(
     items = items.filter(i => given.has(`${i.day}|${machineKey(i.machine)}`))
   }
   const ids = new Set(items.map(i => i.lineId))
-  const [lines, rates] = await Promise.all([
-    linesOf(organisationId, items, entries.filter(e => e.lineId && ids.has(e.lineId)), scope, now),
+  const [{ lines, complete }, rates] = await Promise.all([
+    linesOf(organisationId, items, entries.filter(e => e.lineId && ids.has(e.lineId)), scope, now, ready),
     spans ? machineRates() : null,
   ])
   const engine = spans ? await readEngineSpans(lines.flatMap(l => {
@@ -208,6 +219,7 @@ export async function dailyOutputFor(
     uploaded: entries.filter(e => !e.lineId && e.actual != null).map(e => ({
       day: e.day, machine: e.machine, department: e.department, planned: e.planned, actual: e.actual, unit: e.unit, sheet: e.sheet, row: e.rowNumber,
     })),
+    complete,
     fetchedAt: now.toISOString(),
   }
 }
@@ -238,7 +250,10 @@ export async function saveDailyOutputFor(
     create: { organisationId, lineId, day: item.day, machine: item.machine, ...data },
     update: data,
   })
-  const [line] = await linesOf(organisationId, [item], [entry], scope, now)
+  // An output changes no figure, so its answer does not wait for them: those not here yet are left out of it
+  const { lines: [line], complete } = await linesOf(organisationId, [item], [entry], scope, now, body.start === undefined)
   const { vehicleId: _hidden, ...shown } = line!
-  return shown
+  if (complete) return shown
+  const { hours: _h, km: _k, issuedL: _i, addedL: _a, tankL: _t, usedL: _u, leftL: _l, shared: _s, ...saved } = shown
+  return saved
 }
