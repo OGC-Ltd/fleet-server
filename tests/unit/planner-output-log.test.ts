@@ -40,12 +40,12 @@ describe('who may save the output log', () => {
 })
 
 describe('saving', () => {
-  it('replaces the days the upload holds, in one transaction, and no other day', async () => {
+  it('replaces the days the upload holds, in one transaction, and no other day nor a figure typed on the page', async () => {
     const out = await saveOutputLogFor('org1', { id: 'u1', name: 'Ann' }, {
       fileName: 'log.xlsx', entries: [entry(), entry({ day: '2026-12-29', row: 9 }), entry({ machine: 'FT 01', actual: 0 })],
     })
     expect(out).toEqual({ days: 2, entries: 3, from: '2026-12-29', to: '2026-12-30' })
-    expect(p.outputLogEntry.deleteMany).toHaveBeenCalledWith({ where: { organisationId: 'org1', day: { in: ['2026-12-29', '2026-12-30'] } } })
+    expect(p.outputLogEntry.deleteMany).toHaveBeenCalledWith({ where: { organisationId: 'org1', day: { in: ['2026-12-29', '2026-12-30'] }, lineId: null } })
     expect(p.$transaction).toHaveBeenCalledWith(['delete', 'create'])
     const data = p.outputLogEntry.createMany.mock.calls[0][0].data
     expect(data).toHaveLength(3)

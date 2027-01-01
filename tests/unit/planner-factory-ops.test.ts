@@ -142,8 +142,8 @@ describe('buildFactoryOps', () => {
       plan('ROADS', '2026-11-21', 'DRAFT', null, [line({ expectedOutput: 1000, outputUnit: 'Mtrs' })]),
     ]
     expect(buildFactoryOps({ ...base, plans }).outputLines).toEqual([
-      { department: 'ROADS', day: '2026-11-20', machine: 'WB-03', activity: 'Spraying Water', unit: 'Km', quantity: 80000, plannedHours: 8, plannedKm: 200 },
-      { department: 'ROADS', day: '2026-11-20', machine: 'EX-01', activity: 'Digging', unit: 'Trips', quantity: 3, plannedHours: null, plannedKm: null },
+      { lineId: expect.any(String), department: 'ROADS', day: '2026-11-20', machine: 'WB-03', activity: 'Spraying Water', unit: 'Km', quantity: 80000, plannedHours: 8, plannedKm: 200 },
+      { lineId: expect.any(String), department: 'ROADS', day: '2026-11-20', machine: 'EX-01', activity: 'Digging', unit: 'Trips', quantity: 3, plannedHours: null, plannedKm: null },
     ])
   })
 

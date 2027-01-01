@@ -125,6 +125,27 @@ export const saveOutputLogSchema = z.object({
 })
 export type SaveOutputLog = z.infer<typeof saveOutputLogSchema>
 
+// One unit's line on the Daily Output page (planner/daily-output): its output, its working time, or both.
+// A null output clears it; null times go back to the plan's. An
+// end at or before the start is the next day's, and the same time twice is 24 hours.
+const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Time must be HH:MM')
+export const saveDailyOutputSchema = z.object({
+  actual: amount.nullable().optional(),
+  start:  clock.nullable().optional(),
+  end:    clock.nullable().optional(),
+}).strict()
+  .refine(b => b.actual !== undefined || b.start !== undefined, { message: 'Nothing to save' })
+  .refine(b => (b.start == null) === (b.end == null) && (b.start === undefined) === (b.end === undefined), { message: 'Give both times' })
+export type SaveDailyOutput = z.infer<typeof saveDailyOutputSchema>
+export const dailyOutputQuerySchema = z.object({
+  from: day,
+  to: day,
+  /** The report also asks when each engine first came on and last went off. */
+  spans: z.enum(['0', '1']).optional(),
+}).refine(q => q.from <= q.to, { message: 'from must not be after to' })
+  .refine(q => (Date.parse(q.to) - Date.parse(q.from)) / 86_400_000 <= 30, { message: 'At most 31 days' })
+export type DailyOutputQuery = z.infer<typeof dailyOutputQuerySchema>
+
 export type FactoryFuelQuery = z.infer<typeof factoryFuelQuerySchema>
 export type FuellingPlanQuery = z.infer<typeof fuellingPlanQuerySchema>
 export type FactoryFuelRefillsQuery = z.infer<typeof factoryFuelRefillsQuerySchema>

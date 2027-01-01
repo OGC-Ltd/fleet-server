@@ -4,9 +4,10 @@ import * as svc from './planner.service.js'
 import { workPlansForMap, usualPumpsFor, factoryFuelFor, factoryFuelRefillsFor, factoryFuelShiftsFor, keptShiftsFor, factoryOperatorsFor, factorySupervisorsFor, planSubmissionsFor, factoryOpsFor } from './work-plans.service.js'
 import { tankDays as tankDaysFor } from './tank-days.js'
 import { outputLogFor, saveOutputLogFor } from './output-log.js'
+import { dailyOutputFor, saveDailyOutputFor } from './daily-output.js'
 import { fuelStockFor } from './fuel-stock.service.js'
 import { workPlanUpdatesFor } from './work-plan-watch.js'
-import type { PreviewSheet, SaveSheet, PlanListQuery, StopUpdate, PlanList, CustomerFence, WorkPlansQuery, PlanSubmissionsQuery, FactoryFuelQuery, FactoryFuelRefillsQuery, FuellingPlanQuery, SaveOutputLog } from './planner.schema.js'
+import type { PreviewSheet, SaveSheet, PlanListQuery, StopUpdate, PlanList, CustomerFence, WorkPlansQuery, PlanSubmissionsQuery, FactoryFuelQuery, FactoryFuelRefillsQuery, FuellingPlanQuery, SaveOutputLog, SaveDailyOutput, DailyOutputQuery } from './planner.schema.js'
 import { buildFuellingPlan, fuellingLead, type FuellingPlan } from './fuelling-plan.js'
 import { fuellingPlanFileName } from './fuelling-plan.pdf.js'
 import { orgHeading } from '../reports/end-of-shift.data.js'
@@ -148,6 +149,22 @@ export const saveOutputLog: RequestHandler = async (req, res, next) => {
   try {
     const by = { id: req.user?.id ?? null, name: req.user?.fullName || req.user?.email || null }
     sendSuccess(res, await saveOutputLogFor(p(req, 'orgId'), by, req.body as SaveOutputLog), 201)
+  } catch (err) { next(err) }
+}
+
+/** GET …/planner/daily-output?from&to — the planned units with their figures, for the Daily Output page and its report. */
+export const dailyOutput: RequestHandler = async (req, res, next) => {
+  try {
+    const q = req.query as unknown as DailyOutputQuery
+    sendSuccess(res, await dailyOutputFor(p(req, 'orgId'), q.from, q.to, req.authz?.vehicleIds ?? null, q.spans === '1'))
+  } catch (err) { next(err) }
+}
+
+/** PUT …/planner/daily-output/:lineId — one unit's output or working time; answers with the line as it now stands. */
+export const saveDailyOutput: RequestHandler = async (req, res, next) => {
+  try {
+    const by = { id: req.user?.id ?? null, name: req.user?.fullName || req.user?.email || null }
+    sendSuccess(res, await saveDailyOutputFor(p(req, 'orgId'), p(req, 'lineId'), by, req.body as SaveDailyOutput, req.authz?.vehicleIds ?? null))
   } catch (err) { next(err) }
 }
 
