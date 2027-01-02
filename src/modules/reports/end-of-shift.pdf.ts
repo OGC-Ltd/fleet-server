@@ -117,7 +117,7 @@ export function endOfShiftDoc(r: EndOfShift, o: { orgName: string; reportNo: str
 
   // ── 3. policy breaches ──
   b.push({ kind: 'h2', title: '3. Policy breaches', aside: `${num(r.breachTotal)} in the shift · top 5 units for each` })
-  const noCam = (x: EndOfShift['breaches'][number]) => x.fromDashcam && !r.dashcam
+  const noCam = (x: EndOfShift['breaches'][number]) => x.fromDashcam && !r.dashcam && !x.total
   b.push({ kind: 'table', cols: r.breaches.map(() => ({ w: 0, align: 'center' as const })), head: r.breaches.map((x) => x.label), rows: [
     r.breaches.map((x) => ({ text: noCam(x) ? DASH : num(x.total), bold: true })),
     r.breaches.map((x) => ({ text: noCam(x) ? 'no dashcams' : plural(x.units, 'unit'), tone: 'mut' as const })),
@@ -139,7 +139,7 @@ export function endOfShiftDoc(r: EndOfShift, o: { orgName: string; reportNo: str
     return { title: x.label, aside, body }
   }
   for (let i = 0; i < r.breaches.length; i += 2) b.push({ kind: 'pair', halves: r.breaches.slice(i, i + 2).map(half) })
-  if (r.dashcam) b.push({ kind: 'note', text: 'On phone, no seatbelt and camera covered come from the dashcams, so only units with a camera are counted.' })
+  if (r.dashcam) b.push({ kind: 'note', text: 'On phone, no seatbelt and camera covered come from the dashcams and from incidents logged by operators.' })
 
   // ── 4. out of geofence ──
   b.push({ kind: 'h2', title: '4. Out of geofence', aside: `Left a geofence since ${since}` })
