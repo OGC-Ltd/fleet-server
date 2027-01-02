@@ -66,6 +66,7 @@ import { NotFoundError } from '../../core/errors/errors.js'
 import { typeHeading, ROAD_PLATE, primeMoverTest, PRIME_MOVERS } from './vehicle-kind.js'
 import { pairedCameraCount } from '../dashcam/dashcam.service.js'
 import { listedGroupOf } from './fleet-groups.js'
+import { REAL_CASES } from './driver-conduct.service.js'
 import {
   unitsOf, unitFinder, keyOf, fleetDayKey, DASHCAM_REACH_DAYS, KINDS, KIND_NAMES, type Kind,
 } from './conduct-incidents.js'
@@ -545,7 +546,7 @@ export async function getConductDashboard (orgId: string, period: PeriodInput, o
   /** The report's periodCases: a case is in the period when its fleet day is. */
   const dayInPeriod = (d: string) => (picked ? picked.has(d) : d >= firstDay && d <= lastDay)
   const rawCases = await prisma.driverConductCase.findMany({
-    where: { organisationId: orgId, day: { gte: fleetDay(ninetyFrom), lte: lastDay } },
+    where: { organisationId: orgId, ...REAL_CASES, day: { gte: fleetDay(ninetyFrom), lte: lastDay } },
     select: {
       day: true, unitKey: true, plate: true, driver: true, openedAt: true, status: true,
       action: true, actedAt: true, note: true, feedbackBy: true, sharedAt: true,

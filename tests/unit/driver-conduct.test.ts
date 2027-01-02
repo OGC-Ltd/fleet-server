@@ -91,6 +91,39 @@ describe('a report run\'s cases', () => {
     expect(all).toHaveLength(1)
   })
 
+  it('closes the pending cases left with nothing but false alarms, and no others', async () => {
+    prismaMock.driverConductCase.findMany
+      .mockResolvedValueOnce([held('KCK345G')] as never)
+      .mockResolvedValueOnce([] as never)
+    await mergeFound('org1', [found('KCK345G')], ['KDA001A|2026-11-01', 'KCK345G|2026-11-01'])
+    // Only where nobody recorded an action; a case the same run found stays open
+    expect(prismaMock.driverConductCase.updateMany).toHaveBeenCalledWith({
+      where: { organisationId: 'org1', caseKey: { in: ['KDA001A|2026-11-01'] }, status: 'pending', action: null, actedAt: null },
+      data: { status: 'false_alarm' },
+    })
+    // And the list sent back leaves closed ones out
+    expect(prismaMock.driverConductCase.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ organisationId: 'org1', status: { not: 'false_alarm' } }),
+    }))
+  })
+
+  it('closes cases when the run found none at all, and nothing when it names none', async () => {
+    prismaMock.driverConductCase.findMany.mockResolvedValue([] as never)
+    await mergeFound('org1', [], ['KDA001A|2026-11-01'])
+    expect(prismaMock.driverConductCase.updateMany).toHaveBeenCalledOnce()
+    await mergeFound('org1', [])
+    expect(prismaMock.driverConductCase.updateMany).toHaveBeenCalledOnce()
+  })
+
+  it('a case closed as a false alarm and found again is written, to be pending again', () => {
+    const { update } = planFound(storedOf(held('A', { status: 'false_alarm' }), held('B', { status: 'done' })), [found('A'), found('B')])
+    expect(update.map((u) => u.caseKey)).toEqual(['A|2026-11-01'])
+  })
+
+  it('takes a run from an older page, which names no false alarms', () => {
+    expect(foundCasesSchema.parse({ cases: [] })).toEqual({ cases: [], falseAlarms: [] })
+  })
+
   it('counts what is pending, for the sidebar', async () => {
     prismaMock.driverConductCase.count.mockResolvedValueOnce(4)
     expect(await pendingCount('org1')).toBe(4)

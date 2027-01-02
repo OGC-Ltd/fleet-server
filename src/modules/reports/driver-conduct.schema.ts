@@ -25,7 +25,11 @@ export const foundCaseSchema = z.object({
 export type FoundCase = z.infer<typeof foundCaseSchema>
 
 /** A run's cases; a week of a large fleet stays well under the cap. */
-export const foundCasesSchema = z.object({ cases: z.array(foundCaseSchema).max(5_000) })
+export const foundCasesSchema = z.object({
+  cases: z.array(foundCaseSchema).max(5_000),
+  /** Pending cases left with nothing to follow up once the alarms marked as false are out. An older page sends none. */
+  falseAlarms: z.array(z.string().min(3).max(200)).max(5_000).default([]),
+})
 
 /** A case as a browser kept it, to bring it here once (lib/followUp exportCases). */
 export const storedCaseSchema = foundCaseSchema.extend({

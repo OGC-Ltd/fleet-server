@@ -27,6 +27,7 @@ import { getFleetSnapshot } from '../telemetry/telemetry.service.js'
 import { findAllFillings, findAllThefts } from '../fuel/fuel.repository.js'
 import { speedingSummary } from '../incidents/incidents.service.js'
 import { pairedCameraCount, getAlarms } from '../dashcam/dashcam.service.js'
+import { excludedAlarmIds, withoutFalseAlarms } from '../dashcam/dashcam-feedback.js'
 import { getWeighmentDay } from '../weighments/weighment.service.js'
 import { getWeighbridges } from '../weighments/weighbridge.service.js'
 import {
@@ -232,11 +233,22 @@ async function usageOf(units: ShiftUnit[], from: number, to: number): Promise<Sh
   return out
 }
 
-async function alarmsOf(orgId: string, scope: Set<string> | null, from: number): Promise<ShiftAlarm[] | null> {
+/**
+ * The shift's dashcam alarms, less those marked "False alarm" on the Dashcam
+ * Alarms page, as the Driver conduct report counts them (operator, 2 Jan 2027).
+ * Where the marks cannot be read every alarm counts, as there.
+ */
+export async function alarmsOf(orgId: string, scope: Set<string> | null, from: number): Promise<ShiftAlarm[] | null> {
   const cams = await pairedCameraCount(orgId, scope).catch(() => 0)
   if (!cams) return null
-  const answer = await getAlarms(orgId, scope, new Date(from).toISOString())
-  return answer.incidents.map((a) => ({ code: a.code, label: a.label, occurredAt: a.occurredAt, vehicleId: a.vehicleId, plate: a.plate }))
+  const [answer, falseIds] = await Promise.all([
+    getAlarms(orgId, scope, new Date(from).toISOString()),
+    excludedAlarmIds(orgId).catch((err: unknown) => {
+      logger.warn({ err, orgId }, 'end of shift: false alarm marks not read, every alarm counted')
+      return [] as string[]
+    }),
+  ])
+  return withoutFalseAlarms(answer.incidents, falseIds).map((a) => ({ code: a.code, label: a.label, occurredAt: a.occurredAt, vehicleId: a.vehicleId, plate: a.plate }))
 }
 
 async function ticketsOf(orgId: string, days: string[], inScope: (id: string | null | undefined) => boolean): Promise<ShiftTicket[] | null> {

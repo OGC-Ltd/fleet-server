@@ -38,6 +38,16 @@ export interface ConductCase {
   sharedBy: string
 }
 
+/**
+ * A case opened on alarms since marked "False alarm", with nothing else to
+ * follow up (operator, 2 Jan 2027). Apart from 'done' on purpose: nobody acted
+ * on the driver, so it counts neither as pending nor as action taken. No page or
+ * report reads it, and a run that finds the case again puts it back to pending.
+ */
+export const FALSE_ALARM = 'false_alarm'
+/** The cases a page or a report reads: all but those. */
+export const REAL_CASES = { status: { not: FALSE_ALARM } } as const
+
 /** The most the page is sent at once; years of a fleet's cases stay under it. */
 export const MAX_CASES = 10_000
 
@@ -59,7 +69,7 @@ const counts = (f: FoundCase) => ({
 
 export async function listCases(orgId: string, q: { from?: string; to?: string } = {}): Promise<ConductCase[]> {
   const rows = await prisma.driverConductCase.findMany({
-    where: { organisationId: orgId, day: { ...(q.from ? { gte: q.from } : {}), ...(q.to ? { lte: q.to } : {}) } },
+    where: { organisationId: orgId, ...REAL_CASES, day: { ...(q.from ? { gte: q.from } : {}), ...(q.to ? { lte: q.to } : {}) } },
     orderBy: { openedAt: 'asc' },
     take: MAX_CASES,
   })
@@ -71,7 +81,7 @@ export const pendingCount = (orgId: string) =>
   prisma.driverConductCase.count({ where: { organisationId: orgId, status: 'pending' } })
 
 /** What a run writes on a case it already holds, as stored. */
-export type StoredCounts = ReturnType<typeof counts> & { openedAt: Date }
+export type StoredCounts = ReturnType<typeof counts> & { openedAt: Date; status?: string }
 
 const COUNT_KEYS = ['day', 'unitKey', 'plate', 'groupName', 'driver', 'accel', 'brake', 'seatbelt', 'phone', 'covered', 'corner'] as const
 
@@ -89,7 +99,8 @@ export function planFound(stored: Map<string, StoredCounts>, found: FoundCase[])
     const old = stored.get(f.id)
     if (!old) { create.push(f); continue }
     const data = { ...counts(f), openedAt: new Date(Math.min(old.openedAt.getTime(), f.openedAt)) }
-    const same = data.openedAt.getTime() === old.openedAt.getTime() && COUNT_KEYS.every((k) => data[k] === old[k])
+    // Closed as a false alarm and found again (the mark was changed): written, so it is pending again
+    const same = old.status !== FALSE_ALARM && data.openedAt.getTime() === old.openedAt.getTime() && COUNT_KEYS.every((k) => data[k] === old[k])
     if (!same) update.push({ caseKey: f.id, data })
   }
   return { create, update }
@@ -108,7 +119,8 @@ function updateFound(orgId: string, update: Array<{ caseKey: string; data: Store
     UPDATE driver_conduct_cases AS c
        SET day = v.day, unit_key = v.unit_key, plate = v.plate, group_name = v.group_name, driver = v.driver,
            accel = v.accel, brake = v.brake, seatbelt = v.seatbelt, phone = v.phone, covered = v.covered,
-           corner = v.corner, opened_at = v.opened_at::timestamp(3), updated_at = (now() AT TIME ZONE 'UTC')
+           corner = v.corner, opened_at = v.opened_at::timestamp(3),
+           status = CASE WHEN c.status = ${FALSE_ALARM} THEN 'pending' ELSE c.status END, updated_at = (now() AT TIME ZONE 'UTC')
       FROM unnest(
              ${update.map((u) => u.caseKey)}::text[], ${col((d) => d.day)}::text[], ${col((d) => d.unitKey)}::text[],
              ${col((d) => d.plate)}::text[], ${col((d) => d.groupName)}::text[], ${col((d) => d.driver)}::text[],
@@ -119,13 +131,24 @@ function updateFound(orgId: string, update: Array<{ caseKey: string; data: Store
      WHERE c.organisation_id = ${orgId} AND c.case_key = v.case_key`
 }
 
-export async function mergeFound(orgId: string, found: FoundCase[]): Promise<ConductCase[]> {
+/**
+ * Close the cases a run left with nothing but false alarms. Only ones still
+ * pending with no action recorded: what an operator recorded always stands.
+ */
+function closeFalseAlarms(orgId: string, ids: string[]) {
+  return prisma.driverConductCase.updateMany({
+    where: { organisationId: orgId, caseKey: { in: ids }, status: 'pending', action: null, actedAt: null },
+    data: { status: FALSE_ALARM },
+  })
+}
+
+export async function mergeFound(orgId: string, found: FoundCase[], falseAlarms: string[] = []): Promise<ConductCase[]> {
   if (found.length) {
     const stored = await prisma.driverConductCase.findMany({
       where: { organisationId: orgId, caseKey: { in: found.map((f) => f.id) } },
       select: {
         caseKey: true, openedAt: true, day: true, unitKey: true, plate: true, groupName: true, driver: true,
-        accel: true, brake: true, seatbelt: true, phone: true, covered: true, corner: true,
+        accel: true, brake: true, seatbelt: true, phone: true, covered: true, corner: true, status: true,
       },
     })
     const { create, update } = planFound(new Map(stored.map(({ caseKey, ...s }) => [caseKey, s])), found)
@@ -139,6 +162,9 @@ export async function mergeFound(orgId: string, found: FoundCase[]): Promise<Con
     ]
     if (writes.length) await prisma.$transaction(writes)
   }
+  const foundIds = new Set(found.map((f) => f.id))
+  const close = falseAlarms.filter((id) => !foundIds.has(id))
+  if (close.length) await closeFalseAlarms(orgId, close)
   return listCases(orgId)
 }
 

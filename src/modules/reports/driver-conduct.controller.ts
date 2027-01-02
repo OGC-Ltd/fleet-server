@@ -25,8 +25,8 @@ export const pendingCount: RequestHandler = async (req, res, next) => {
 /** POST …/cases/found — the cases a report run found; answers with every case. */
 export const mergeFound: RequestHandler = async (req, res, next) => {
   try {
-    const { cases } = req.body as { cases: FoundCase[] }
-    sendSuccess(res, await service.mergeFound(p(req, 'orgId'), cases))
+    const { cases, falseAlarms } = req.body as { cases: FoundCase[]; falseAlarms?: string[] }
+    sendSuccess(res, await service.mergeFound(p(req, 'orgId'), cases, falseAlarms))
   } catch (err) { next(err) }
 }
 
