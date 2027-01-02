@@ -7,6 +7,7 @@
 //   incidents speedingSummary            overspeeding, a row per unit
 //   notification reader                  HARSH_*, ZONE_EXIT / ZONE_ENTRY, SALE_DISPATCH
 //   dashcam getAlarms                    phone, seatbelt, camera covered
+//   operator_incidents                   the same three, logged by operators
 //   weighments getWeighmentDay / bridges weighbridge tickets
 //   geocode reverseGeocode               "Now near" for the units still out
 //   telemetry + fuel ledger (report db)  each unit's distance and fuel burned
@@ -31,7 +32,7 @@ import { excludedAlarmIds, withoutFalseAlarms } from '../dashcam/dashcam-feedbac
 import { getWeighmentDay } from '../weighments/weighment.service.js'
 import { getWeighbridges } from '../weighments/weighbridge.service.js'
 import {
-  buildEndOfShift, shiftStart, shiftEnd, type EndOfShift, type ShiftAlarm, type ShiftFilling, type ShiftSpeeding,
+  buildEndOfShift, shiftStart, shiftEnd, type EndOfShift, type ShiftAlarm, type ShiftFilling, type ShiftLogged, type ShiftSpeeding,
   type ShiftTheft, type ShiftTicket, type ShiftUnit, type ShiftUsage,
 } from './end-of-shift.js'
 
@@ -148,7 +149,7 @@ export async function loadEndOfShift({ orgId, vehicleIds, userId = null, now = D
   const snapshot = await getFleetSnapshot(orgId, vehicleIds).catch(note('vehicles', [] as unknown[]))
   const units = (Array.isArray(snapshot) ? snapshot : []).map(toShiftUnit)
 
-  const [fillings, thefts, speeding, harsh, alarms, zones, tickets, sales, usage] = await Promise.all([
+  const [fillings, thefts, speeding, harsh, alarms, logged, zones, tickets, sales, usage] = await Promise.all([
     allPages((cursor) => findAllFillings(orgId, { from: fromDate, to: toDate, limit: 200, cursor }))
       .then((rows) => rows.filter((r) => inScope(r.vehicleId)) as ShiftFilling[])
       .catch(note('refills', [] as ShiftFilling[])),
@@ -160,6 +161,7 @@ export async function loadEndOfShift({ orgId, vehicleIds, userId = null, now = D
       .catch(note('overspeeding', [] as ShiftSpeeding[])),
     feedOf(HARSH_TYPES).catch(note('harsh driving', [] as NotificationItem[])),
     alarmsOf(orgId, vehicleIds, from).catch(note('dashcam alarms', null)),
+    loggedOf(orgId, from, to).catch(note('incidents logged by operators', [] as ShiftLogged[])),
     feedOf(['ZONE_EXIT', 'ZONE_ENTRY']).catch(note('geofence crossings', [] as NotificationItem[])),
     ticketsOf(orgId, days, inScope).catch(note('weighbridge', null)),
     feedOf(['SALE_DISPATCH']).catch(note('sales dispatches', [] as NotificationItem[])),
@@ -173,7 +175,7 @@ export async function loadEndOfShift({ orgId, vehicleIds, userId = null, now = D
 
   if (failed.length) logger.warn({ orgId, failed }, 'end of shift: report made without some sources')
   return {
-    report: buildEndOfShift({ from, to, units, fillings, thefts, speeding, harsh, alarms, zones, tickets, sales, places, usage }),
+    report: buildEndOfShift({ from, to, units, fillings, thefts, speeding, harsh, alarms, logged, zones, tickets, sales, places, usage }),
     failed,
   }
 }
@@ -249,6 +251,14 @@ export async function alarmsOf(orgId: string, scope: Set<string> | null, from: n
     }),
   ])
   return withoutFalseAlarms(answer.incidents, falseIds).map((a) => ({ code: a.code, label: a.label, occurredAt: a.occurredAt, vehicleId: a.vehicleId, plate: a.plate }))
+}
+
+/** The incidents operators logged in the shift. The builder keeps those on the report's own units. */
+export async function loggedOf(orgId: string, from: number, to: number): Promise<ShiftLogged[]> {
+  return prisma.operatorIncident.findMany({
+    where: { organisationId: orgId, at: { gte: new Date(from), lt: new Date(to) }, kind: { in: ['phone', 'seatbelt', 'covered'] } },
+    select: { kind: true, at: true, vehicleId: true, plate: true },
+  })
 }
 
 async function ticketsOf(orgId: string, days: string[], inScope: (id: string | null | undefined) => boolean): Promise<ShiftTicket[] | null> {

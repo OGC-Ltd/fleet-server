@@ -72,6 +72,8 @@ export interface ShiftSpeeding {
 /** A feed item (notifications): harsh driving, zone crossings, sales dispatches. */
 export interface ShiftFeedItem { id: string; ts?: string; time?: string; alertType?: string | null; vehicleId?: string | null; plate?: string | null; text?: string }
 export interface ShiftAlarm { code: number; label?: string | null; occurredAt?: When; vehicleId?: string | null; plate?: string | null }
+/** An incident an operator saw on a live camera and logged by hand (operator_incidents). */
+export interface ShiftLogged { kind: string; at: When; vehicleId?: string | null; plate?: string | null }
 export interface ShiftTicket {
   id?: string | null; token?: string | null; centerCode?: number | null; centerName?: string | null
   vehicleId?: string | null; vehiclePlate?: string | null; vehicleNo?: string | null; driverName?: string | null
@@ -91,6 +93,8 @@ export interface ShiftInput {
   harsh?: ShiftFeedItem[]
   /** Null for a fleet without dashcams. */
   alarms?: ShiftAlarm[] | null
+  /** What operators logged by hand; counted with the dashcam alarms. */
+  logged?: ShiftLogged[]
   /** ZONE_EXIT and ZONE_ENTRY over the shift, any order. */
   zones?: ShiftFeedItem[]
   /** Null for a fleet without weighbridges. */
@@ -131,6 +135,9 @@ export const BREACHES: Array<{ key: BreachKey; label: string }> = [
   { key: 'covered', label: 'Camera covered' },
 ]
 const FROM_DASHCAM = new Set<BreachKey>(['phone', 'seatbelt', 'covered'])
+const isSeenKind = (k: string): k is AlarmKind => FROM_DASHCAM.has(k as BreachKey)
+/** An operator entry and a dashcam alarm of one kind this close on one vehicle are one incident (raitrack lib/fleetReports). */
+const SAME_INCIDENT_MS = 5 * 60_000
 
 const NOT_REAL = new Set(['REDISTRIBUTION', 'SENSOR_FAULT'])
 const DRAIN_STATUS: Record<string, string> = {
@@ -195,7 +202,7 @@ function ticketLoad(w: ShiftTicket) {
 export interface BreachRow { plate: string; driver: string | null; times: number; peak?: number; limit?: number; avgOver?: number; cases?: number; overSec?: number }
 
 export function buildEndOfShift({
-  from, to, units = [], fillings = [], thefts = [], speeding = [], harsh = [], alarms = null,
+  from, to, units = [], fillings = [], thefts = [], speeding = [], harsh = [], alarms = null, logged = [],
   zones = [], tickets = null, sales = [], places = new Map(), usage = null,
 }: ShiftInput) {
   const inShift = (t: number) => Number.isFinite(t) && t >= from && t <= to
@@ -257,9 +264,24 @@ export function buildEndOfShift({
     if (h.alertType === 'HARSH_BRAKING') bump('brake', h.vehicleId, h.plate)
     else if (h.alertType === 'HARSH_ACCELERATION') bump('accel', h.vehicleId, h.plate)
   }
+  const alarmTimes = new Map<string, number[]>()   // kind|plate → when each alarm was
   for (const a of alarms ?? []) {
     const k = alarmKind(a)
-    if (k && inShift(ms(a.occurredAt))) bump(k, a.vehicleId, a.plate)
+    const t = ms(a.occurredAt)
+    if (!k || !inShift(t)) continue
+    bump(k, a.vehicleId, a.plate)
+    const key = `${k}|${plateKey(plateOf(a.vehicleId, a.plate))}`
+    alarmTimes.set(key, [...(alarmTimes.get(key) ?? []), t])
+  }
+  // What operators logged by hand, as the Driver conduct report counts it
+  // (operator, 2 Jan 2027): on a unit of the report, the period's end left out,
+  // and not again where a dashcam alarm already is that incident.
+  for (const e of logged) {
+    const t = ms(e.at)
+    const unit = unitOf(e.vehicleId, e.plate)
+    if (!isSeenKind(e.kind) || !unit || !(t >= from && t < to)) continue
+    const near = (alarmTimes.get(`${e.kind}|${plateKey(unit.plate)}`) ?? []).some((a) => Math.abs(a - t) <= SAME_INCIDENT_MS)
+    if (!near) bump(e.kind, e.vehicleId, e.plate)
   }
   const breaches = BREACHES.map((b) => {
     // Overspeeding ranks by time spent over the limit; the rest by how often.
