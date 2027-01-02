@@ -69,6 +69,12 @@ export async function excludedAlarmIds(orgId: string): Promise<string[]> {
   return rows.filter((r) => r.verdict === 'false_alarm').map((r) => r.alarm_id)
 }
 
+/** The alarms a report counts: every one but those marked as false. */
+export function withoutFalseAlarms<T extends { id: string }>(alarms: T[], falseIds: Iterable<string>): T[] {
+  const out = new Set(falseIds)
+  return out.size ? alarms.filter((a) => !out.has(a.id)) : alarms
+}
+
 /** One more entry on an alarm, by the user signed in. */
 export async function addFeedback(
   orgId: string, alarmId: string, body: FeedbackBody, author: { id: string | null; name: string },

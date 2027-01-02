@@ -3621,7 +3621,7 @@ model DriverConductCase {
   corner         Int       @default(0)
   /// The first incident of the day: "open for" runs from here.
   openedAt       DateTime  @map("opened_at")
-  /// pending | done
+  /// pending | done | false_alarm (opened on alarms since marked false; no page or report reads it)
   status         String    @default("pending")
   action         String?
   note           String    @default("")
